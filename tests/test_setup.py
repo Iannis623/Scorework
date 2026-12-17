@@ -181,7 +181,12 @@ def test_pack(base):
         assert store.inspect_pack(root, "test", hashes=True)["state"] == "ready"
         original = root / "models" / filename
         original.write_bytes(b"X" * len(data))
-        assert store.inspect_pack(root, "test", hashes=True)["state"] == "incomplete"
+        result = store.inspect_pack(root, "test", hashes=True)
+        assert result["state"] == "incomplete"
+        store.remember_verification(root, "test", result["issues"])
+        assert store.inspect_pack(root, "test")["state"] == "incomplete"
+        original.write_bytes(data)
+        assert store.inspect_pack(root, "test")["state"] == "ready"
         original.write_bytes(b"x")
         with raises(FileExistsError):
             store.install(root, "test", offline=True, cache=cache)

@@ -68,6 +68,7 @@ Shared files only need to be installed once. These numbers include shared model 
 ./install --models-only --models piano,reconstruct
 ./install --verify piano
 ./install --verify all
+./install --verify all --json
 ```
 
 On a fresh system, `./install --models piano,stems` prepares the app, worker, playback bank and selected packs together. After installation, the model command works outside the checkout.

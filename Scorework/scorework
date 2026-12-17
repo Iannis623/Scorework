@@ -3343,6 +3343,12 @@ class Studio(QMainWindow):
         layout.addWidget(label("Scorework 0.1.0-alpha", "head"))
         layout.addWidget(label("© 2026 Scorework contributors  ·  GNU GPL v3 only  ·  No warranty", "sub"))
         tabs = QTabWidget()
+        tabs.setStyleSheet("""
+            QTabWidget::pane { border: 1px solid #34394a; background: #1b1e29 }
+            QTabBar::tab { background: #1b1e29; color: #b6bed4; padding: 8px 11px }
+            QTabBar::tab:selected { background: #383151; color: #eee8ff }
+            QTextBrowser { background: #1b1e29; border: 0; padding: 8px }
+        """)
         pages = {}
 
         def follow(url):
@@ -3368,6 +3374,26 @@ class Studio(QMainWindow):
                     browser.setOpenLinks(False)
                     browser.anchorClicked.connect(follow)
                     browser.setMarkdown(file.read_text())
+                    # The Markdown importer assigns dark blue even in a dark palette.
+                    doc = browser.document()
+                    links = []
+                    block = doc.begin()
+                    while block.isValid():
+                        it = block.begin()
+                        while not it.atEnd():
+                            part = it.fragment()
+                            if part.isValid() and part.charFormat().anchorHref():
+                                links.append((part.position(), part.length()))
+                            it += 1
+                        block = block.next()
+                    highlight = QTextCharFormat()
+                    highlight.setForeground(QColor("#c6acff"))
+                    highlight.setFontUnderline(True)
+                    cursor = QTextCursor(doc)
+                    for start, length in links:
+                        cursor.setPosition(start)
+                        cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+                        cursor.mergeCharFormat(highlight)
                 else:
                     browser.setPlainText(file.read_text())
                 tabs.addTab(browser, title)

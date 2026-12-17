@@ -105,6 +105,27 @@ def check(home):
     dialog.action.click()
     wait(lambda: dialog.proc is None)
     assert "Unexpected size" in dialog.log.toPlainText(), dialog.log.toPlainText()
+    # Same size as the originals, but wrong contents. A quick refresh and
+    # diagnostics should both retain a known failure instead of turning green.
+    for name, (size, _) in ui["model_store"].CATALOG["playback"]["files"].items():
+        with (models / name).open("wb") as file:
+            file.truncate(size)
+    dialog.refresh.click()
+    assert dialog.rows["playback"].text(1) == "Installed"
+    dialog.action.click()
+    wait(lambda: dialog.proc is None)
+    assert "Checksum mismatch" in dialog.log.toPlainText()
+    dialog.refresh.click()
+    assert dialog.rows["playback"].text(1) == "Check files"
+    assert dialog.summary.text().startswith("0 of")
+    dialog.list.setCurrentItem(dialog.rows["reconstruct"])
+    assert dialog.action.text() == "Check files…"
+    dialog.action.click()
+    assert dialog.key() == "playback" and dialog.proc is None
+    dialog.list.setCurrentItem(dialog.rows["computer"])
+    dialog.action.click()
+    wait(lambda: dialog.proc is None)
+    assert dialog.rows["playback"].text(1) == "Check files"
     dialog.close()
     with patch.object(dialog_class, "exec", return_value=0) as opened:
         studio.modelsButton.click()

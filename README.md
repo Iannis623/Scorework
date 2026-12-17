@@ -19,7 +19,7 @@ From the extracted source directory, run the following as your regular user.
 
 On Ubuntu, `--system` asks apt to install the desktop and media dependencies using sudo. If those are already installed, run `./install` instead. The installer sets up a private Python worker, an application menu entry, Basic Pitch and a small playback sound bank. Downloads happen during setup. Processing and playback run locally without an account.
 
-**Try a recording without downloading any extra packs.** Run `python3 examples/demo.py` to create two original example files in `~/Music/Scorework demo`. Open **Daybreak.wav**, select **Single instrument**, leave **Listen to** on **Full mix** and press **Transcribe**. You can also try **Daybreak.mid** after adding **Piano scores**.
+**Try a recording without downloading any extra packs.** Run `python3 examples/demo.py` to create two original example files in `~/Music/Scorework demo`. Open **Daybreak.wav**, select **Single instrument**, leave **Listen to** on **Full mix**, set **Tempo** to **120** and press **Transcribe**. You can also try **Daybreak.mid** after adding **Piano scores**.
 
 ## Choose a workflow
 

@@ -57,6 +57,10 @@ EXTRA = {
     ],
 }
 EXECUTABLE = {"audiocpp_cli", "abc2midi", "abcm2ps"}
+# A cheap presence check must not immediately overrule an explicit SHA-256
+# failure in the desktop. Remember only failures, and only for unchanged files.
+_bad_files = {}
+_MISMATCH = "Checksum mismatch for "
 
 
 def size_text(n):
@@ -125,6 +129,22 @@ def location(root, key):
     return root / "models"
 
 
+def _identity(status):
+    return (status.st_dev, status.st_ino, status.st_size, status.st_ctime_ns)
+
+
+def remember_verification(root, key, issues):
+    """Keep the result of the separate verifier process for this desktop session."""
+    for name in CATALOG[key]["files"]:
+        file = location(root, key) / name
+        _bad_files.pop(file, None)
+        if _MISMATCH + name in issues:
+            try:
+                _bad_files[file] = _identity(file.stat())
+            except OSError:
+                pass
+
+
 def check_files(base, key, *, hashes=False):
     found, problems = 0, []
     for name, (size, sha) in CATALOG[key]["files"].items():
@@ -134,12 +154,15 @@ def check_files(base, key, *, hashes=False):
                 problems.append(f"Missing {name}")
                 continue
             found += 1
-            if f.stat().st_size != size:
+            status = f.stat()
+            if status.st_size != size:
                 problems.append(f"Unexpected size for {name}")
             elif f.name in EXECUTABLE and not os.access(f, os.X_OK):
                 problems.append(f"Cannot execute {name}")
-            elif hashes and worker.digest(f) != sha:
-                problems.append(f"Checksum mismatch for {name}")
+            elif (hashes and worker.digest(f) != sha) or (
+                not hashes and _bad_files.get(f) == _identity(status)
+            ):
+                problems.append(_MISMATCH + name)
         except OSError as exc:
             problems.append(f"Cannot read {name} ({exc.strerror})")
     for item in EXTRA.get(key, ()):

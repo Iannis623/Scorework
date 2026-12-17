@@ -242,6 +242,24 @@ class ModelDialog(QDialog):
             if not v["ok"] and v["feature"] == "Song lead sheets"
         )
 
+    def problem_pack(self, key):
+        return next(
+            (
+                k
+                for k in store.plan([key])
+                if k != key and self.data["models"][k]["state"] == "incomplete"
+            ),
+            None,
+        )
+
+    def offer_repair(self, key):
+        problem = self.problem_pack(key)
+        if problem:
+            title = store.CATALOG[problem]["title"]
+            self.action.setText("Check files…")
+            self.action.setEnabled(True)
+            self.terms.setText(f"Check {html.escape(title)} before installing more packs.")
+
     def workflow(self, key):
         title, about, _ = store.WORKFLOWS[key]
         todo = self.todo(key)
@@ -280,6 +298,7 @@ class ModelDialog(QDialog):
         self.action.setEnabled(not todo or (has_worker and free >= total_bytes))
         if todo and not has_worker:
             self.terms.setText("Run ./install from the source folder first to prepare the worker.")
+        self.offer_repair(key)
         self.folder.setVisible(False)
 
     def changed(self, *_):
@@ -376,6 +395,7 @@ class ModelDialog(QDialog):
         self.verify_action = verify
         self.action.setText("Verify" if verify else "Install…")
         self.action.setEnabled(verify or (self.root / "env/bin/python").is_file())
+        self.offer_repair(key)
         self.folder.setEnabled(item["state"] != "missing")
         self.retire.setVisible(item["managed"] and not item["external"])
         if item["state"] == "missing" and store.saved_pack(self.root, key):
@@ -401,8 +421,12 @@ class ModelDialog(QDialog):
         if key == "computer":
             self.run(["--doctor", "--json"])
             return
+        problem = self.problem_pack(key)
+        if problem:
+            self.list.setCurrentItem(self.rows[problem])
+            return
         if self.verify_action:
-            self.run(["--verify", key])
+            self.run(["--verify", key, "--json"])
             return
         names = self.todo(key)
         rows = [
@@ -475,7 +499,8 @@ class ModelDialog(QDialog):
         self.verifying = args[0] == "--verify"
         self.raw = bytearray()
         self.diagnostic = "--doctor" in args
-        self.log.setPlainText("Checking this computer…" if self.diagnostic else "Starting…")
+        status = "Checking this computer…" if self.diagnostic else "Starting…"
+        self.log.setPlainText("Verifying local files…" if self.verifying else status)
         self.log.show()
         self.busy(True)
         self.proc = p = QProcess(self)
@@ -495,7 +520,7 @@ class ModelDialog(QDialog):
             return
         output = bytes(self.proc.readAllStandardOutput())
         errors = bytes(self.proc.readAllStandardError())
-        if self.diagnostic:
+        if self.diagnostic or self.verifying:
             self.raw.extend(output)
             output = b""
         text = (output + errors).decode(errors="replace").strip()
@@ -512,12 +537,22 @@ class ModelDialog(QDialog):
         if self.diagnostic and not self.cancelled:
             try:
                 self.data = json.loads(self.raw)
+                self.data["models"] = store.inventory(self.root)
                 self.draw()
                 self.log.setPlainText(check.summary(self.data))
             except (ValueError, KeyError):
                 self.rescan()
                 self.log.appendPlainText("Could not read the computer check.")
         else:
+            if self.verifying and not self.cancelled:
+                try:
+                    for key, item in json.loads(self.raw).items():
+                        issues = item["issues"]
+                        store.remember_verification(self.root, key, issues)
+                        message = "; ".join(issues[:3]) if issues else "Verified " + key
+                        self.log.appendPlainText(message)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    self.log.appendPlainText("Could not read the file check.")
             self.rescan()
         if self.cancelled:
             self.log.appendPlainText("Cancelled. Completed packs stay available.")

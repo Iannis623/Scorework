@@ -277,12 +277,14 @@ def parse(argv, from_source):
     )
     cli.add_argument("--cache", type=Path, help="Local model download directory")
     cli.add_argument(
-        "--json", action="store_true", help="Machine-readable output for --doctor or --list"
+        "--json",
+        action="store_true",
+        help="Machine-readable output for --doctor, --list or --verify",
     )
     args = cli.parse_args(argv)
     read = args.list or args.doctor or args.verify or args.retire or args.restore
-    if args.json and not (args.list or args.doctor):
-        cli.error("--json requires --list or --doctor")
+    if args.json and not (args.list or args.doctor or args.verify):
+        cli.error("--json requires --list, --doctor or --verify")
     if (args.models and (read or args.app_only or args.test)) or (
         args.system and (read or args.offline or args.app_only)
     ):
@@ -317,16 +319,16 @@ def run(args, from_source):
         )
         if not keys:
             raise RuntimeError("No packs installed. Use --list.")
-        bad = False
+        results = {}
         for key in keys:
-            output("Verifying " + store.CATALOG[key]["title"] + "…")
-            item = store.inspect_pack(root, key, hashes=True)
-            if item["issues"]:
-                bad = True
-                output("; ".join(item["issues"][:3]))
-            else:
-                output("Verified " + key)
-        return int(bad)
+            if not args.json:
+                output("Verifying " + store.CATALOG[key]["title"] + "…")
+            item = results[key] = store.inspect_pack(root, key, hashes=True)
+            if not args.json:
+                output("; ".join(item["issues"][:3]) if item["issues"] else "Verified " + key)
+        if args.json:
+            print(json.dumps(results, indent=2))
+        return int(any(item["issues"] for item in results.values()))
     if args.retire:
         with worker.lock(root):
             output("Moved to " + str(store.retire(root, args.retire)))
