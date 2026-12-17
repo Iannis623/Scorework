@@ -1,0 +1,56 @@
+# Developing Scorework
+
+Start with [the setup guide](docs/INSTALL.md). The desktop runs on system PyQt6. The audio worker uses a private Python 3.11 environment and a Linux socket filter. The two processes communicate over standard input/output and files. Keep downloads inside explicit setup actions.
+
+## Run checks without song or model files
+
+Install Git and the system packages in the setup guide. From the repository root, run the commands below.
+
+```sh
+./install --test
+./install --test --offline
+```
+
+The first command downloads uv, Python and the locked **test libraries** into the user cache. It leaves the desktop installation alone. The second runs again from the prepared cache. Neither command installs model packs, voicebanks, Basic Pitch or Transkun. Qt runs offscreen, playback uses dummy audio, and microphone tests substitute a synthetic input. Test files are separate processes with a temporary home. The CI job uses the same entry point.
+
+To use a prepared environment directly, supply its interpreter. The test runner accepts individual test file stems and can list selected checks.
+
+```sh
+python3 -I tests/run_all.py --list
+python3 -I tests/run_all.py --worker ~/.local/share/scorework/env/bin/python test_setup test_sheet
+python3 -I tests/run_all.py --suite assets
+python3 -I tests/run_all.py --suite all
+```
+
+The five integration files in the assets suite require installed instruments, a dictionary and singing components. Install `playback,band,nishiren,studio` first and review their [terms](THIRD_PARTY.md). These tests use synthetic sessions. They will report failures if required assets are unavailable. New tests join the core suite by default. A test that genuinely needs external assets must declare them in `tests/run_all.py`.
+
+To smoke-test a new desktop installation, use `python3 examples/demo.py` and transcribe the original examples described in the [README](README.md). Check that the generated score opens, the preview plays and the original files remain intact. The demo generator refuses to replace an existing example.
+
+## Source layout
+
+- [Scorework/scorework](Scorework/scorework) starts the Qt desktop. [engine.py](Scorework/engine.py) dispatches jobs.
+- [Editor modules](docs/MODULES.md) cover notation, word edits, reconstruction and audition.
+- [setup_cli.py](Scorework/setup_cli.py) handles installation, [worker_setup.py](Scorework/worker_setup.py) builds the isolated environments and [requirements_check.py](Scorework/requirements_check.py) checks this computer.
+- [model_store.py](Scorework/model_store.py) and [the catalog](Scorework/setup/catalog.json) control local packs. The [desktop manager](Scorework/setup_dialog.py) calls the same CLI for changes and verification.
+- [The worker lock](Scorework/setup/worker.txt), [song libraries](Scorework/setup/song.txt), [optional SoulX libraries](Scorework/setup/soul.txt) and [test lock](Scorework/setup/test.txt) pin Linux x86-64 artifacts by hash. Update the version inventories alongside the locks. The installer intentionally uses explicit package sets with `--no-deps`. When changing a dependency, review its transitive requirements, hashes and license, then exercise a fresh environment. Build tools for source distributions may still be resolved separately.
+
+## Working with packs
+
+A catalog entry includes its source URLs, licenses, prerequisites, byte counts and SHA-256 digests. Normal inventory checks file existence and size. Verify also checks expected content hashes. The application does not re-download a file automatically. Reuse an existing installation when it matches the manifest. Keep test audio and user assets out of the source tree.
+
+For an offline staging folder, use raw files named after the source SHA-256 values for catalog downloads. The standalone optional installers accept their own subdirectories under the same cache argument.
+
+| Installer | Expected layout |
+| --- | --- |
+| [Pronunciation and speech](vocal-tools/install_vocal_tools.py) | `asr/mdd/`, `asr/tts06/`, `tts/wheels/` |
+| [Lyric reader](lyric-reader/install_lyric_check.py) | `q3/`, `wheels/` |
+| [Phrase voice](phrase-voice/install_phrase_voice.py) | `ying-src/`, `ying/`, `wheels/` |
+
+The manifests next to those installers contain the exact filenames. Private Python environments and any additional SoulX dependencies must already be installed or cached. Never commit this cache.
+
+## Before committing
+
+1. Keep recordings, test sessions, derived lyrics, screenshots of real songs and trained voices private. Use synthetic input to show a bug.
+2. Stage the intended paths and run `python3 tools/check_source.py` and `git diff --cached --check`. The source check examines the Git index even for forced additions. It catches common errors and cannot guarantee that a file contains no private data. Review the diff too.
+3. Run the core tests and any affected asset checks. Keep measurement claims tied to a specific test and distinguish a reader's result from a listening evaluation.
+4. Review third-party terms when adding a model or copied code. Add the source link, attribution, applicable notice and any relevant usage limits.
