@@ -1,0 +1,43 @@
+{
+  "code": {
+    "LICENSE": "943b146ced10ef29c50c75f9fd83f8e7e53680e15a28b509d766df2815cb2126",
+    "LICENSE-STABILITY": "245a9b611c6465504418b53d111b881dc08d18c1710499870ec7c030b8f18230",
+    "README.md": "6afc4aa4d5eb8e592479a017ddbc01d30d43cfb5f5033443c76401fa4f33923f",
+    "src/YingMusicSinger/config/YingMusic_Singer.yaml": "e378b3b0891e82b0b03a2e183adca292c7c17e7fbd9bec9acfe426a3596f567d",
+    "src/YingMusicSinger/melody/Gconform.py": "a398c89e77dbb1760e7de2a73b0bc6592f8877dd26552b01113c6e47b854bf54",
+    "src/YingMusicSinger/melody/Gconv.py": "3e5b46037b69473abbfd0ccc8ad41695ec686c2233b7c868cf7ee6cc310539f2",
+    "src/YingMusicSinger/melody/SmoothMelody.py": "e4f2f23da8cb8dc128aa75d663991fab7a044688ee175c1216b4428d7e0a27b1",
+    "src/YingMusicSinger/melody/midi_extractor.py": "b5a7a8663ba9a9a8eda5fad9ca201622063deaea25415d0ee69b8e32f89fadd5",
+    "src/YingMusicSinger/models/__init__.py": "cddb4461a231b4b51634466a26af44825d30cb62fab09be0b4fa77e9739b3088",
+    "src/YingMusicSinger/models/dit.py": "9d5364223139ff517ce4734ab8c8540021497883be93217edec13a731958ee8d",
+    "src/YingMusicSinger/models/model.py": "a2e6f811955fe8795123f8f98a738f28c84717149275485e6753eeaf43dd49de",
+    "src/YingMusicSinger/models/modules.py": "f947da510fc2d490ee95614c9b98926ecf737270f674ccece10158cefc91fcb6",
+    "src/YingMusicSinger/utils/common.py": "ea03c7364c0c013ff649367a3bfda8658735ca0ee1b55fa01b62e2305e459e4e",
+    "src/YingMusicSinger/utils/f5_tts/g2p/g2p/vocab.json": "0f5c44e05f79df8ae4fd77d7772950436a8bacc83d134fdf0ae3c72412b5676a",
+    "src/YingMusicSinger/utils/lrc_align.py": "00da7d93868e7ec7443b84fd1a46bcd43dd9eab470b94f1f8cf28c1d1c5022e3",
+    "src/YingMusicSinger/utils/mel_spectrogram.py": "f47791b3100c2bf906930a6f5bcdaf58bbd52eb84a3c0b81ab1e95ca5186e346"
+  },
+  "wheels": [
+    [
+      "https://files.pythonhosted.org/packages/90/04/4a730d74fd908daad86d6b313f235cdf8e0cf1c255b392b7174ff63ea81a/einx-0.3.0-py3-none-any.whl",
+      "367d62bab8dbb8c4937308512abb6f746cc0920990589892ba0d281356d39345"
+    ],
+    [
+      "https://files.pythonhosted.org/packages/04/13/d9839089b900fa7b479cce495d62110cddc4bd5630a04d8469916c0e79c5/frozendict-2.4.6-py311-none-any.whl",
+      "d065db6a44db2e2375c23eac816f1a022feb2fa98cbb50df44a9e83700accbea"
+    ],
+    [
+      "https://files.pythonhosted.org/packages/0c/29/0348de65b8cc732daa3e33e67806420b2ae89bdce2b04af740289c5c6c8c/loguru-0.7.3-py3-none-any.whl",
+      "31a33c10c8e1e10422bfd431aeb5d351c7cf7fa671e3c4df004162264b28220c"
+    ],
+    [
+      "https://files.pythonhosted.org/packages/b9/35/537f64f2d0b3cfebaae0f903b4e3a3b239abcc99d0f73cb15b9cee9b8212/torchdiffeq-0.2.5-py3-none-any.whl",
+      "aa1db4bed13bd04952f28a53cdf4336d1ab60417c1d9698d7a239fec1cf2bcf8"
+    ],
+    [
+      "https://files.pythonhosted.org/packages/e6/9d/4a93158f25d0fd319e095eeff868349d30c7358d70cdb0c7e1fb666448a2/x_transformers-2.1.2-py3-none-any.whl",
+      "004930957d28f948dd4abe292936f1586a5f834697151b56d7ce35b63a13119e"
+    ]
+  ],
+  "weights": "b32dc225a6cfff37f2252b7d3b60cbf536f656de349eba6d5b773aa5f5b780e4"
+}

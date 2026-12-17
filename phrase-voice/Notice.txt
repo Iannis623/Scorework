@@ -1,0 +1,13 @@
+Optional phrase singer for Scorework
+Powered by Stability AI
+
+This Stability AI Model is licensed under the Stability AI Community License, Copyright ©  Stability AI Ltd. All Rights Reserved.
+
+The packaged YingMusic-Singer-Plus checkpoint includes a VAE derived from Stable Audio Open. Scorework provides a CPU implementation of its stereo waveform encoder and decoder. This uses functional PyTorch operations and precomputes weight normalization. The checkpoint is unmodified. See LICENSE-STABILITY for the Stability AI Community License.
+
+YingMusic-Singer-Plus by ASLP-lab
+https://github.com/ASLP-lab/YingMusic-Singer-Plus
+https://huggingface.co/ASLP-lab/YingMusic-Singer-Plus
+CC BY 4.0, except for the VAE component described above.
+https://creativecommons.org/licenses/by/4.0/
+The optional installer retrieves the inference components. Adaptations include removing imports for unused Mandarin processing, enabling CPU attention, using local English pronunciation, and processing short stereo takes with a timed guide. The accompanying artist recordings and trained weights are excluded from this source package.

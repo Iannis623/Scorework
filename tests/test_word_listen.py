@@ -1,0 +1,129 @@
+"""Private caching, bounded listening and section selection without models."""
+
+from pathlib import Path
+import tempfile
+import sys
+import json
+from unittest.mock import patch
+import numpy as np
+import soundfile as sf
+
+base = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(base / ("app" if (base / "app").exists() else "Scorework")))
+import word_listen as wl, word_edits as we
+
+
+def test_bounds():
+    lines = "Intro\n[00:00.15]A\n[00:00.15](echo)\n[00:02.30]B\n[01:17.55]C"
+    assert we.audition_span(lines, 0) is None
+    assert we.audition_span(lines, None) is None
+    assert np.allclose(we.audition_span(lines, 1), (0, 2.59))
+    assert np.allclose(we.audition_span(lines, 3), (1.96, 10.0))
+    assert np.allclose(we.audition_span(lines, 4), (77.21, 5.63))
+    rate = 16000
+    x = np.ones(205 * rate, dtype="f")
+    x[round(52.4 * rate) : round(52.8 * rate)] = 0
+    bounds = list(wl.sections(x, [(0.0, 132.0), (136.0, 145.0), (195.0, 201.0)]))
+    assert 52.4 < bounds[0][1] < 52.8 and len(bounds) == 4
+    assert all(0 <= a < b <= 205 and b - a < 65 for a, b in bounds)
+    assert all(b <= c for (a, b), (c, d) in zip(bounds, bounds[1:]))
+    assert list(wl.sections(x, [])) == []
+
+
+def test_retry():
+    rate = 16000
+    active = [(1, 10), (10.6, 19.5)]
+    x = np.full(20 * rate, 0.2, dtype="f")
+    x[10 * rate : int(10.6 * rate)] = 0
+
+    class Reader:
+        def __init__(self, *texts):
+            self.results = iter(texts)
+
+        def read(self, samples):
+            return next(self.results)
+
+    calls = []
+    result = wl.read_section(
+        Reader("oh", "sing one line", "and one more"),
+        x,
+        0.0,
+        20.0,
+        active,
+        calls.append,
+    )
+    assert len(result) == 2 and len(calls) == 1
+    assert result[0]["end"] == result[1]["start"] and 10 <= result[0]["end"] <= 10.6
+    # Do not silently fill a long rest with invented words.
+    sparse = wl.read_section(Reader(""), x, 0.0, 20.0, [(2, 3)], calls.append)
+    assert len(calls) == 1 and sparse[0]["text"] == ""
+    failed = wl.read_section(
+        Reader("oh", "sing sing", "sing sing"), x, 0.0, 20.0, active, calls.append
+    )
+    assert len(failed) == 1 and failed[0]["text"] == "oh"
+    # Adjacent sections may overlap the breath, never the active spans.
+    bounds = list(wl.sections(x, active, limit=12))
+    assert bounds[1][0] == 10.6 - 0.48
+    assert 10 < bounds[1][0] <= bounds[0][1] < 10.6
+
+
+def test_cached(root):
+    voice = root / "vocals.flac"
+    path = root / "models/performance" / wl.MODEL
+    path.mkdir(parents=True)
+    (path / "installed.json").write_text("{}")
+    t = np.arange(44100 * 2) / 44100
+    x = np.sin(2 * np.pi * 440 * t) * 0.2
+    sf.write(voice, x, 44100)
+    assert not wl.available(root) and wl.load(voice, root) is None
+
+    class TestReader:
+        def __init__(self, home):
+            assert root == home
+
+        def read(self, samples):
+            assert len(samples) == 32000
+            return "A new line. Another one!"
+
+    with (
+        patch.object(wl, "available", lambda app: True),
+        patch.object(wl, "Reader", TestReader),
+    ):
+        calls = []
+        result = wl.transcribe(voice, root, calls.append)
+        assert calls and wl.as_text(result) == "A new line.\nAnother one!"
+        calls.clear()
+        assert wl.transcribe(voice, root, calls.append) == result and not calls
+        assert wl.load(voice, root) == result
+        p = wl.cache_file(voice, root)
+        p.write_text(
+            json.dumps(
+                dict(version=wl.VERSION, sections=[dict(start=1, end=-1, text="bad")])
+            )
+        )
+        assert wl.load(voice, root) is None
+        p.write_text("{")
+        assert wl.load(voice, root) is None
+        assert wl.store(p, result)
+        assert wl.load(voice, root) == result
+        (path / "installed.json").write_text('{"new":true}')
+        assert wl.load(voice, root) is None
+        assert wl.store(wl.cache_file(voice, root), result)
+        sf.write(voice, x[:44100], 44100)
+        assert wl.load(voice, root) is None
+        other = root / "distinct"
+        other.mkdir()
+        (other / "vocals.flac").symlink_to(voice)
+        (other / ".lyric-checks").symlink_to(root / ".lyric-checks")
+        assert not wl.store(wl.cache_file(other / "vocals.flac", root), result)
+        assert wl.load(other / "vocals.flac", root) is None
+
+
+if __name__ == "__main__":
+    test_bounds()
+    test_retry()
+    with tempfile.TemporaryDirectory() as name:
+        test_cached(Path(name))
+    print(
+        "Vocal sections, cue playback limits, isolated reader and cache changes passed"
+    )

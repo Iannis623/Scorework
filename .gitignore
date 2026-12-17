@@ -1,0 +1,29 @@
+__pycache__/
+*.pyc
+*.flac
+*.mp3
+*.wav
+*.m4a
+*.onnx
+*.pt
+*.pth
+*.index
+*.bin
+*.emb
+.local-rvc/
+.generated-phrases/
+.word-passes/
+.word-previews/
+.lyric-checks/
+*.swp
+*.swc
+*.npy
+*.npz
+*.safetensors
+*.ckpt
+models/
+session/
+Score edits/
+Word takes/
+.env
+.venv/

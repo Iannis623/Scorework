@@ -1,0 +1,4 @@
+openai-whisper==20250625
+pyphen==0.19.0
+regex==2026.12.10
+tiktoken==0.14.0

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Scorework
+GenericName=Local Music Transcription
+Comment=Turn recordings and piano MIDI into scores, lead sheets and stems
+Exec=scorework %F
+Icon=scorework
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=Piano;SheetSage2;Transkun;DuET;MusicXML;MIDI;Demucs;Basic Pitch;
+StartupNotify=false
