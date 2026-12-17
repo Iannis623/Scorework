@@ -5,6 +5,8 @@
 *.svg text eol=lf
 *.png -text
 Scorework/rvc_core/LICENSE -text
+# Preserve upstream RVC line endings in new checkouts.
+Scorework/rvc_core/infer/module/*.py -text !eol
 install text eol=lf
 Scorework/scorework text eol=lf
 phrase-voice/Notice.txt text eol=lf
