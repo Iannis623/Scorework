@@ -143,14 +143,24 @@ def run(base):
     def button(win, label):
         return next(v for v in win.findChildren(QPushButton) if v.text() == label)
 
-    def defer(callback):
-        def checked():
+    def defer(callback, *, expect=None):
+        def checked(retries=100):
             dlg = QApplication.activeModalWidget()
             try:
+                # A retake opens the lyric editor first. Let its event loop
+                # open the nested review before interacting with that dialog.
+                if expect is not None and not isinstance(dlg, expect):
+                    if retries:
+                        QTimer.singleShot(50, lambda: checked(retries - 1))
+                        return
+                    raise AssertionError(
+                        f"Expected {expect.__name__}, got {type(dlg).__name__}"
+                    )
                 callback(dlg)
             except Exception:
                 errors.append(traceback.format_exc())
-                dlg.reject()
+                if dlg is not None:
+                    dlg.reject()
 
         QTimer.singleShot(100, checked)
 
@@ -586,7 +596,7 @@ def run(base):
         if errors:
             dlg.reject()
         else:
-            defer(reopen)
+            defer(reopen, expect=ui["word_dialog"].CutReview)
 
     def reopen(dlg):
         wait(lambda: dlg.doneBtn.isEnabled())
