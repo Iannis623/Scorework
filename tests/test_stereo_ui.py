@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import traceback
+from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["SDL_AUDIODRIVER"] = "dummy"
@@ -119,7 +120,14 @@ def test(directory):
             dialog.reject()
 
     QTimer.singleShot(60, select)
-    w.generate.click()
+    # A ready installation for the selection test, without fetching any packs.
+    # First-run and missing-pack behaviour are covered by test_setup_ui.
+    installed = dict(
+        system={}, worker=[],
+        models={key: {"state": "ready"} for key in ui["model_store"].CATALOG},
+    )
+    with patch.object(ui["setup_check"], "report", return_value=installed):
+        w.generate.click()
     assert (
         calls
         and calls[0]["mode"] == "Generate"

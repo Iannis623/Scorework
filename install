@@ -1,0 +1,11 @@
+#!/usr/bin/python3 -I
+"""Scorework user-level setup. No shell, pip or source checkout is run as root."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "Scorework"))
+from setup_cli import main
+
+if __name__ == "__main__":
+    sys.exit(main(from_source=True))

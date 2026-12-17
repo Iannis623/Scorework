@@ -375,7 +375,9 @@ def analyse(folder, words, assets, progress, predict=None):
             events = drums(x)
         elif name == "vocals":
             raw = predict(src) if words else []
-            phrases, events = vocal_score(x, raw, words, dictionary(assets / "cmudict.dict"))
+            # An instrumental or audio-only rebuild has no words to pronounce.
+            phones = dictionary(assets / "cmudict.dict") if words else {}
+            phrases, events = vocal_score(x, raw, words, phones)
             phrases, backing, events, guide_notes = backing_score(phrases, raw, score, events)
             choir = wide_vowels(phrases, src)
             if backing or choir:

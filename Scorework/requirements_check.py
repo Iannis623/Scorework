@@ -1,0 +1,277 @@
+"""Read-only checks shared by Setup, the desktop and the command line."""
+
+import ctypes
+import os
+import platform
+import shutil
+import subprocess
+
+import model_store as store
+import worker_setup
+
+PACKAGES = (
+    "python3",
+    "python3-pyqt6",
+    "libqt6svg6",
+    "ffmpeg",
+    "poppler-utils",
+    "ghostscript",
+    "lame",
+    "libseccomp2",
+    "libsdl2-2.0-0",
+    "libsndfile1",
+    "libcairo2",
+    "libpangocairo-1.0-0",
+    "fonts-dejavu-core",
+    "libstdc++6",
+    "libflite1",
+    "libespeak-ng1",
+    "libvulkan1",
+    "libgomp1",
+    "curl",
+    "ca-certificates",
+    "dpkg",
+    "pipewire-bin",
+    "util-linux",
+)
+COMMANDS = {
+    "setsid": ("util-linux", "Background jobs", True),
+    "ffmpeg": ("ffmpeg", "Audio processing", True),
+    "ffprobe": ("ffmpeg", "Audio information", True),
+    "ffplay": ("ffmpeg", "Playback", True),
+    "pdfinfo": ("poppler-utils", "Score page count", True),
+    "pdftoppm": ("poppler-utils", "Score previews", True),
+    "ps2pdf": ("ghostscript", "Song PDF export", False),
+    "lame": ("lame", "Gapless MP3 export", False),
+    "curl": ("curl", "Online setup", False),
+    "dpkg-deb": ("dpkg", "Instrument and song installation", False),
+}
+LIBS = {
+    "libseccomp.so.2": ("libseccomp2", "Offline audio worker", True),
+    "libSDL2-2.0.so.0": ("libsdl2-2.0-0", "Mixer", True),
+    "libcairo.so.2": ("libcairo2", "Score export", True),
+    "libpangocairo-1.0.so.0": ("libpangocairo-1.0-0", "Lead sheet PDF export", False),
+    "libgomp.so.1": ("libgomp1", "CPU inference", True),
+    "libflite.so.1": ("libflite1", "Unknown words", False),
+    "libflite_cmulex.so.1": ("libflite1", "English pronunciation", False),
+    "libespeak-ng.so.1": ("libespeak-ng1", "Spoken guide", False),
+    "libvulkan.so.1": ("libvulkan1", "Vulkan acceleration", False),
+}
+
+
+def song_issues():
+    """Check requirements of the pinned audio.cpp build before a large download."""
+    problems = {}
+    try:
+        family, version = platform.libc_ver()
+        glibc = family == "glibc" and tuple(map(int, version.split(".")[:2])) >= (2, 38)
+    except (ValueError, OSError):
+        glibc = False
+    if not glibc:
+        problems["glibc"] = "Song lead sheets need a distribution with glibc 2.38 or newer."
+    try:
+        # audio.cpp imports std::ios_base_library_init at GLIBCXX_3.4.32.
+        _ = ctypes.CDLL("libstdc++.so.6")._ZSt21ios_base_library_initv
+    except (AttributeError, OSError):
+        problems["libstdc++"] = "Song lead sheets need libstdc++6 with GLIBCXX_3.4.32."
+    return problems
+
+
+def system(*, detailed=False):
+    items = {}
+
+    def add(name, ok, feature, solution, required=True):
+        items[name] = {"ok": bool(ok), "feature": feature, "fix": solution, "required": required}
+
+    add(
+        "Linux x86-64",
+        platform.system() == "Linux" and platform.machine() == "x86_64",
+        "Desktop and worker",
+        "Use a 64-bit x86 Linux installation.",
+    )
+    try:
+        # The launcher uses the system interpreter with isolated imports.
+        qt = (
+            subprocess.run(
+                [
+                    "/usr/bin/python3",
+                    "-I",
+                    "-B",
+                    "-c",
+                    "from PyQt6 import QtCore, QtWidgets, QtGui; import sys; assert sys.version_info >= (3, 10) and b'svg' in QtGui.QImageReader.supportedImageFormats()",
+                ],
+                check=False,
+                capture_output=True,
+                timeout=8,
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        qt = False
+    add("PyQt6", qt, "Desktop", "Install python3-pyqt6 and libqt6svg6.")
+    for name, message in song_issues().items():
+        add(name, False, "Song lead sheets", message, False)
+    for name, (pkg, feature, required) in COMMANDS.items():
+        add(name, shutil.which(name), feature, f"Install {pkg}.", required)
+    for name, (pkg, feature, required) in LIBS.items():
+        try:
+            ctypes.CDLL(name)
+            ready = True
+        except OSError:
+            ready = False
+        add(name, ready, feature, f"Install {pkg}.", required)
+    add(
+        "pw-cat or parec",
+        shutil.which("pw-cat") or shutil.which("parec"),
+        "Microphone recording",
+        "Install pipewire-bin or pulseaudio-utils.",
+        False,
+    )
+    if detailed and items["ffmpeg"]["ok"]:
+        for name, flag, feature in [
+            ("rubberband", "-filters", "Vocal pitch adjustments"),
+            ("libmp3lame", "-encoders", "MP3 export"),
+        ]:
+            try:
+                listing = subprocess.run(
+                    ["ffmpeg", "-hide_banner", flag],
+                    timeout=10,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                )
+                found = listing.returncode == 0 and name in listing.stdout
+            except (OSError, subprocess.TimeoutExpired):
+                found = False
+            add(name, found, feature, "Install an FFmpeg build with " + name + ".", False)
+    return items
+
+
+def runtime(root, *, detailed=False):
+    worker = root / "env/bin/python"
+    present = worker.is_file() and os.access(worker, os.X_OK)
+    problems = []
+    if not present:
+        problems.append("Missing Python worker. Run ./install from the source directory.")
+    else:
+        lib = root / "env/lib/python3.11/site-packages"
+        needs = (
+            "numpy",
+            "scipy",
+            "soundfile.py",
+            "torch",
+            "torchaudio",
+            "safetensors",
+            "cairocffi",
+            "cairosvg",
+            "librosa",
+            "mido",
+            "duet",
+            "demucs",
+            "onnxruntime",
+            "music21",
+            "tinysoundfont",
+            "verovio",
+            "transkun/pretrained/2.0.pt",
+            "basic_pitch/saved_models/icassp_2022/nmp.onnx",
+        )
+        missing = [p for p in needs if not (lib / p).exists()]
+        if missing:
+            problems.append(
+                "Run ./install --rebuild-worker. Missing packages: " + ", ".join(missing)
+            )
+        if detailed:
+            try:
+                worker_setup.compatible(worker)
+            except RuntimeError as err:
+                problems.append(str(err))
+    if not present:
+        return problems
+    for label in ["whisper", "pyphen", "tiktoken", "regex"]:
+        if not (root / "song-libs" / label / "__init__.py").is_file():
+            problems.append(f"Missing lyric library {label}. Run ./install --rebuild-worker.")
+    return problems
+
+
+def report(root, *, detailed=False, hashes=False):
+    return {
+        "system": system(detailed=detailed),
+        "worker": runtime(root, detailed=detailed),
+        "models": store.inventory(root, hashes=hashes),
+    }
+
+
+def failures(data):
+    return [
+        f"{name} · {r['fix']}"
+        for name, r in data["system"].items()
+        if r["required"] and not r["ok"]
+    ] + data["worker"]
+
+
+def summary(data):
+    if failures(data):
+        return "Setup needed  ·  Open Models to check this computer"
+    n = sum(p["state"] == "ready" for p in data["models"].values())
+    if not n:
+        return "Worker ready  ·  Open Models to add instruments or voices"
+    return f"Local worker ready  ·  {n} of {len(data['models'])} model packs available"
+
+
+def _missing(keys, data):
+    return [k for k in store.plan(keys) if data["models"][k]["state"] != "ready"]
+
+
+def needs(opts, data, *, has_stems=False):
+    """Only block prerequisites with no useful fallback in this workflow."""
+    mode = opts.get("mode")
+    stem = opts.get("stem", "mix")
+    packs = []
+    if mode == "Piano" and not opts.get("reuse"):
+        packs.append("piano")
+    if mode == "Stems" or (stem != "mix" and not opts.get("reuse")):
+        packs.append("stems")
+    if mode == "Song":
+        if opts.get("full_stereo") and stem == "mix":
+            packs.extend(("stems", "band"))
+        else:
+            packs.append("song")
+    if mode == "Generate":
+        if not has_stems:
+            packs.append("stems")
+        packs.append("band")
+        if opts.get("lyrics") and not opts.get("full_stereo"):
+            # Even saved words are aligned with the acoustic model in this pack.
+            packs.append("lyrics")
+    if mode in ("Generate", "Resing", "LyricEdit") and not (
+        mode == "Generate" and (opts.get("full_stereo") or not opts.get("lyrics"))
+    ):
+        voice = opts.get("singer", "")
+        if voice == "chiaki":
+            packs.append("chiaki")
+        if voice.startswith("rvc_"):
+            packs.append("rvc")
+        if voice in ("reference", "matched", "hybrid", "word_studio", "rvc_ensemble"):
+            packs.append("studio")
+        if voice in ("studio", "clear", "hybrid", "rvc_ensemble", "rvc_parallel"):
+            packs.append("nishiren")
+    return _missing(packs, data)
+
+
+def recommended(opts, data):
+    """Selected enhancements with a usable fallback if the user declines setup."""
+    packs = []
+    mode = opts.get("mode")
+    if opts.get("companion") and mode in ("Instrument", "Piano"):
+        packs.append("song")
+    if mode == "Song" and opts.get("stem", "mix") == "mix":
+        if opts.get("full_stereo"):
+            packs.append("song")
+        if any(opts.get(k) for k in ("song_lead", "song_timing", "keep_parts")):
+            packs.append("stems")
+        if opts.get("lyrics"):
+            packs.append("lyrics")
+    if mode in ("Generate", "Song") and opts.get("full_stereo") and opts.get("lyrics"):
+        packs.extend(("lyrics", "rvc"))
+    return _missing(packs, data)

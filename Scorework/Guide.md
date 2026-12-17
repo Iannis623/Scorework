@@ -2,6 +2,18 @@
 
 Open **Scorework** in KDE or type `scorework`. It opens your most recent session. Drop a recording anywhere, or click **Add files**. Choose a workflow, adjust settings and press **Transcribe**. Audio, inference, notation and playback stay on this computer. The program needs no account or internet service.
 
+## Models and setup
+
+Open **Models → This computer → Run checks** to see whether the desktop, audio worker and media tools are available. The initial install includes Single instrument and score playback. Use **Models** to add features. The three Quick setup choices list shared requirements and additional disk space. Choose **Install** to review terms, then confirm **Download**. You can also install individual packs. Setup needs network access when downloading. Your music stays local.
+
+- **Song with lyrics** adds SheetSage2, the separated stems and English lyrics.
+- **Stereo reconstruction** also adds band instruments, CHiAKi and RVC. Use this for a new recording you want to rebuild.
+- **Edit sung words** adds the Studio words singer and voice comparison tools for a saved generated performance. The phrase voice, pronunciation reader and optional speech model are available individually.
+
+**Refresh** checks presence and sizes. **Verify** checks the selected pack against its hashes offline. **Move aside** keeps a recoverable copy of a managed pack in the retired folder. Select that pack and choose **Restore** to verify and use the saved copy without downloading it again. Saved music and manually installed assets stay where they are. Check **Help → Licenses** for the project license and third-party credits.
+
+If a selected feature is unavailable, Scorework offers setup before starting the job. For optional features you can choose **Continue without** for this run. Piano recordings can still produce performance MIDI and audio previews without DuET. Open the recording again after adding **Piano scores** to generate notation.
+
 ## Choose a workflow
 
 | Source | Start here | Results |
@@ -414,4 +426,4 @@ Use Ctrl+O to choose files, Ctrl+Return to run, Ctrl+H for history and Page Up o
 - Automatic English lyrics use Whisper medium.en, a second Whisper large-v3-turbo pass when enabled and the torchaudio WAV2VEC2_ASR_BASE_960H aligner. The main recognition model lives in `models/medium.en.pt`, the second in `models/large-v3-turbo.pt` and the aligner in `models/performance/align.pth`. Pyphen is in `song-libs`. The app uses the recording name as context for recognition. No audio or text is sent online. If a model is unavailable the basic lead sheet can still be saved.
 - **Edit review** can use the unmodified [WeSpeaker VoxCeleb ResNet34-LM ONNX model](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM) by WeSpeaker, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The optional file is `models/performance/voxceleb_resnet34_LM.onnx`. The second lyric check uses `models/medium.en.pt`.
 - On the tested Radeon RX 7800 XT, only SheetSage2 uses Vulkan. The other models use your CPU. First use of automatic tempo detection can take longer as libraries initialize.
-- App and models live under `~/.local/share/scorework`. The app uses system PyQt6, FFmpeg, FFplay, SDL2 and Poppler. MP3 export uses libmp3lame. When available, standalone LAME handles exact gapless padding on short final frames. The original SheetSage2 install remains under `~/.local/share/sheetsage2`. Removing it disables the lead sheet workflow. The app code and Python package versions are in `~/.local/share/scorework/app`.
+- App and models live under `~/.local/share/scorework`. The app uses system PyQt6, FFmpeg, FFplay, SDL2 and Poppler. MP3 export uses libmp3lame. When available, standalone LAME handles exact gapless padding on short final frames. New installations keep the song pack under `~/.local/share/scorework/models/sheetsage2`. A pre-existing runtime under `~/.local/share/sheetsage2` is used in place when no managed copy is present. The app code and Python package versions are in `~/.local/share/scorework/app`.

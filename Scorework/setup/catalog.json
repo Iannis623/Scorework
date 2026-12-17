@@ -1,0 +1,1816 @@
+{
+  "playback": {
+    "title": "Score playback",
+    "about": "Hear MIDI and notation with the small TimGM6mb General MIDI sound bank.",
+    "license": "TimGM6mb · GPL-2.0-only",
+    "terms": "https://packages.ubuntu.com/resolute/timgm6mb-soundfont",
+    "requires": [],
+    "sources": [
+      {
+        "url": "https://archive.ubuntu.com/ubuntu/pool/universe/t/timgm6mb-soundfont/timgm6mb-soundfont_1.3-5build1_all.deb",
+        "bytes": 5577184,
+        "sha256": "e34727ced73876bd5945b8104fa3a542ec752747f2b5855945edefccba09c7b9",
+        "deb": {
+          "usr/share/sounds/sf2/TimGM6mb.sf2": "TimGM6mb.sf2",
+          "usr/share/doc/timgm6mb-soundfont/copyright": "TimGM6mb.LICENSE"
+        }
+      }
+    ],
+    "files": {
+      "TimGM6mb.sf2": [
+        5969788,
+        "c5378b62028c920cb11e4803327983fee2f2cdff5dc89c708e39da417e51c854"
+      ],
+      "TimGM6mb.LICENSE": [
+        2307,
+        "6ef01652619cf29b289a9403cd2ab59550fa3e2c30844c67292eea5421f993e9"
+      ]
+    }
+  },
+  "piano": {
+    "title": "Piano scores",
+    "about": "DuET reads performance MIDI and separates the hands. Transkun is included with the worker.",
+    "license": "DuET weights · CC BY-NC 4.0",
+    "terms": "https://huggingface.co/Wayne42/DuET",
+    "requires": [
+      "playback"
+    ],
+    "sources": [
+      {
+        "url": "https://huggingface.co/Wayne42/DuET/resolve/27e1ed4d66c5e36fdc656517317ffeb65e6fc58e/LICENSE-MODEL",
+        "file": "duet/LICENSE-MODEL",
+        "bytes": 19347,
+        "sha256": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+      },
+      {
+        "url": "https://huggingface.co/Wayne42/DuET/resolve/27e1ed4d66c5e36fdc656517317ffeb65e6fc58e/README.md",
+        "file": "duet/README.md",
+        "bytes": 730,
+        "sha256": "38bde9949f24405e4c4f1d2efb34f63616cdaef78134bd4ff3946cd393499608"
+      },
+      {
+        "url": "https://huggingface.co/Wayne42/DuET/resolve/27e1ed4d66c5e36fdc656517317ffeb65e6fc58e/config.json",
+        "file": "duet/config.json",
+        "bytes": 865,
+        "sha256": "0ac449b9d9f7be4c689e9d4f85282aa97d3a0e2f31cd87de66cadf533acc5abc"
+      },
+      {
+        "url": "https://huggingface.co/Wayne42/DuET/resolve/27e1ed4d66c5e36fdc656517317ffeb65e6fc58e/model.safetensors",
+        "file": "duet/model.safetensors",
+        "bytes": 428426204,
+        "sha256": "89e07104358ca55ed3c8048c3d83b224c28e4ee0aa59e76a0ab0a9189ad114e0"
+      }
+    ],
+    "files": {
+      "duet/LICENSE-MODEL": [
+        19347,
+        "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+      ],
+      "duet/README.md": [
+        730,
+        "38bde9949f24405e4c4f1d2efb34f63616cdaef78134bd4ff3946cd393499608"
+      ],
+      "duet/config.json": [
+        865,
+        "0ac449b9d9f7be4c689e9d4f85282aa97d3a0e2f31cd87de66cadf533acc5abc"
+      ],
+      "duet/model.safetensors": [
+        428426204,
+        "89e07104358ca55ed3c8048c3d83b224c28e4ee0aa59e76a0ab0a9189ad114e0"
+      ]
+    }
+  },
+  "stems": {
+    "title": "Separate instruments",
+    "about": "Demucs separates vocals, bass, drums, guitar, piano and other sounds.",
+    "license": "Demucs · see upstream terms",
+    "terms": "https://github.com/facebookresearch/demucs",
+    "requires": [],
+    "sources": [
+      {
+        "url": "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/5c90dfd2-34c22ccb.th",
+        "file": "stems/5c90dfd2-34c22ccb.th",
+        "bytes": 54996327,
+        "sha256": "34c22ccb381c6f9fdbf324f04e1e2fe21aaaf293f5ded163a162697ff9a02ddd"
+      }
+    ],
+    "files": {
+      "stems/5c90dfd2-34c22ccb.th": [
+        54996327,
+        "34c22ccb381c6f9fdbf324f04e1e2fe21aaaf293f5ded163a162697ff9a02ddd"
+      ]
+    }
+  },
+  "song": {
+    "title": "Song lead sheets",
+    "about": "SheetSage2 with audio.cpp for melody and chords. Choose Stems as well for parts and focused analysis.",
+    "license": "SheetSage2 weights · CC BY-NC 4.0",
+    "terms": "https://huggingface.co/audio-cpp/SheetSage2-GGUF",
+    "requires": [
+      "playback"
+    ],
+    "sources": [
+      {
+        "url": "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8-mr3-acemusic/audio-v0.9.8-mr3-acemusic-bin-ubuntu-x64-vulkan-portable.tar.gz",
+        "bytes": 93586423,
+        "sha256": "fb6d918539859dd72f61f8b1db73ba10cf171e75524cefb8a17863a35a75bf4d",
+        "tar": {
+          "LICENSE": "sheetsage2/runtime/LICENSE",
+          "audiocpp_cli": "sheetsage2/runtime/audiocpp_cli",
+          "libggml-base.so": "sheetsage2/runtime/libggml-base.so",
+          "libggml-base.so.0": "sheetsage2/runtime/libggml-base.so.0",
+          "libggml-base.so.0.12.0": "sheetsage2/runtime/libggml-base.so.0.12.0",
+          "libggml-cpu-alderlake.so": "sheetsage2/runtime/libggml-cpu-alderlake.so",
+          "libggml-cpu-cannonlake.so": "sheetsage2/runtime/libggml-cpu-cannonlake.so",
+          "libggml-cpu-cascadelake.so": "sheetsage2/runtime/libggml-cpu-cascadelake.so",
+          "libggml-cpu-cooperlake.so": "sheetsage2/runtime/libggml-cpu-cooperlake.so",
+          "libggml-cpu-haswell.so": "sheetsage2/runtime/libggml-cpu-haswell.so",
+          "libggml-cpu-icelake.so": "sheetsage2/runtime/libggml-cpu-icelake.so",
+          "libggml-cpu-ivybridge.so": "sheetsage2/runtime/libggml-cpu-ivybridge.so",
+          "libggml-cpu-piledriver.so": "sheetsage2/runtime/libggml-cpu-piledriver.so",
+          "libggml-cpu-sandybridge.so": "sheetsage2/runtime/libggml-cpu-sandybridge.so",
+          "libggml-cpu-sapphirerapids.so": "sheetsage2/runtime/libggml-cpu-sapphirerapids.so",
+          "libggml-cpu-skylakex.so": "sheetsage2/runtime/libggml-cpu-skylakex.so",
+          "libggml-cpu-sse42.so": "sheetsage2/runtime/libggml-cpu-sse42.so",
+          "libggml-cpu-x64.so": "sheetsage2/runtime/libggml-cpu-x64.so",
+          "libggml-cpu-zen4.so": "sheetsage2/runtime/libggml-cpu-zen4.so",
+          "libggml-vulkan.so": "sheetsage2/runtime/libggml-vulkan.so",
+          "libggml.so": "sheetsage2/runtime/libggml.so",
+          "libggml.so.0": "sheetsage2/runtime/libggml.so.0",
+          "libggml.so.0.12.0": "sheetsage2/runtime/libggml.so.0.12.0",
+          "model_specs/sheetsage2.json": "sheetsage2/runtime/model_specs/sheetsage2.json"
+        }
+      },
+      {
+        "url": "https://archive.ubuntu.com/ubuntu/pool/universe/a/abcmidi/abcmidi_20250627+ds-1.1build1_amd64.deb",
+        "bytes": 325782,
+        "sha256": "b6f698884681094202069967e598cb6a8905ce206e047cc04e8cde882dca379b",
+        "deb": {
+          "usr/bin/abc2midi": "sheetsage2/runtime/abc2midi",
+          "usr/share/doc/abcmidi/copyright": "sheetsage2/runtime/abcmidi.copyright"
+        }
+      },
+      {
+        "url": "https://archive.ubuntu.com/ubuntu/pool/universe/a/abcm2ps/abcm2ps_8.14.17-3_amd64.deb",
+        "bytes": 239092,
+        "sha256": "2a113dc0d3bb7cec155a23a911a1b3a9e3ebdc33634c263e5bef0d26c16890ec",
+        "deb": {
+          "usr/bin/abcm2ps": "sheetsage2/runtime/abcm2ps",
+          "usr/share/doc/abcm2ps/copyright": "sheetsage2/runtime/abcm2ps.copyright"
+        }
+      },
+      {
+        "url": "https://huggingface.co/audio-cpp/SheetSage2-GGUF/resolve/4e88814450385334524e50df43724af583f74206/sheetsage2-orig.gguf",
+        "file": "sheetsage2/models/sheetsage2-orig.gguf",
+        "bytes": 2708224256,
+        "sha256": "d858bfdf5ac7be16261ac6ee38754d6fca502149131b44a5262b4039fb72876e"
+      }
+    ],
+    "files": {
+      "sheetsage2/runtime/LICENSE": [
+        10277,
+        "b9523d48ad1651a1ad4d14764212cf224eea3dc350061e6cf701afd586610af7"
+      ],
+      "sheetsage2/runtime/audiocpp_cli": [
+        65674992,
+        "d82dd8195d73d36a4b5cabd31738ea17f1655142200b9d983b6616c65c51da55"
+      ],
+      "sheetsage2/runtime/libggml-base.so": [
+        956112,
+        "79b03bb502894669f20deff21c0b413d4516c5add0eef86e67e80f28b19b2418"
+      ],
+      "sheetsage2/runtime/libggml-base.so.0": [
+        956112,
+        "79b03bb502894669f20deff21c0b413d4516c5add0eef86e67e80f28b19b2418"
+      ],
+      "sheetsage2/runtime/libggml-base.so.0.12.0": [
+        956112,
+        "79b03bb502894669f20deff21c0b413d4516c5add0eef86e67e80f28b19b2418"
+      ],
+      "sheetsage2/runtime/libggml-cpu-alderlake.so": [
+        1358576,
+        "7fb2ca1215356096489d4198104a4efd1f8efff24e5e78c43fd04df78cd78780"
+      ],
+      "sheetsage2/runtime/libggml-cpu-cannonlake.so": [
+        1605384,
+        "c6f62e860460bf801f09f50fac851ded3480e0ba2ae4d659d511ab7dbb57bfa6"
+      ],
+      "sheetsage2/runtime/libggml-cpu-cascadelake.so": [
+        1601288,
+        "d7faf9cc34c875fbdaad33ab728d1793141dcc48f979d83ea13de03bc100d6cf"
+      ],
+      "sheetsage2/runtime/libggml-cpu-cooperlake.so": [
+        1601448,
+        "22507bbec8ebca33621af1594d15d9f8ae118e65cd27dece735d7ed7034b135a"
+      ],
+      "sheetsage2/runtime/libggml-cpu-haswell.so": [
+        1358576,
+        "c512ac39cb2d95110d380e2fd831ad6e3b5306711dc1337db91ab54271bf86b1"
+      ],
+      "sheetsage2/runtime/libggml-cpu-icelake.so": [
+        1601288,
+        "2dd82be30194f48b2321e028e560fd5a6c4843dd47164f2a1d60d20d6aa580bf"
+      ],
+      "sheetsage2/runtime/libggml-cpu-ivybridge.so": [
+        1283720,
+        "12c3f40f27fa9bff790b83508f4cc441b03a27899b2752ee845ebaa3f72d6511"
+      ],
+      "sheetsage2/runtime/libggml-cpu-piledriver.so": [
+        1279584,
+        "05e517a83a8c84e6f85363a3fbce6f2df36cf3c5d7a883867d222529f3e9342b"
+      ],
+      "sheetsage2/runtime/libggml-cpu-sandybridge.so": [
+        1274408,
+        "79d6f017b1c04fd63c7a5ede095f88d88dd1cb195a69a3d7af8bc28ca4ba2f90"
+      ],
+      "sheetsage2/runtime/libggml-cpu-sapphirerapids.so": [
+        1847152,
+        "c44711c1827f6af7d3a014d79e342542f666acd447620f8c9fe07df07495db29"
+      ],
+      "sheetsage2/runtime/libggml-cpu-skylakex.so": [
+        1605384,
+        "44c72109490952537f5546c2496f78f65a48e9dd5ddfbcfdde5ab15db6cba9c2"
+      ],
+      "sheetsage2/runtime/libggml-cpu-sse42.so": [
+        1100216,
+        "523bba9e11df50d8d2af4298a38b6efc8ceb1051ccc660b0f0defc7101de5be5"
+      ],
+      "sheetsage2/runtime/libggml-cpu-x64.so": [
+        1088048,
+        "f0bf804f83056f37968fc479696ed9ae1d5df8c41fee31ab50971d201d4e6c3e"
+      ],
+      "sheetsage2/runtime/libggml-cpu-zen4.so": [
+        1601448,
+        "feb66f082ef11220356a7d7f81034609386f11fa81a4284024746f1672315cc4"
+      ],
+      "sheetsage2/runtime/libggml-vulkan.so": [
+        46120024,
+        "b812d3ba6c882fdc77a23c790315e4444ee827596062bd50c768b390b9ef60ab"
+      ],
+      "sheetsage2/runtime/libggml.so": [
+        55768,
+        "14fa6f6355283c577beb18311b440c597b7077681ad452267ab80e86fbf8a7d3"
+      ],
+      "sheetsage2/runtime/libggml.so.0": [
+        55768,
+        "14fa6f6355283c577beb18311b440c597b7077681ad452267ab80e86fbf8a7d3"
+      ],
+      "sheetsage2/runtime/libggml.so.0.12.0": [
+        55768,
+        "14fa6f6355283c577beb18311b440c597b7077681ad452267ab80e86fbf8a7d3"
+      ],
+      "sheetsage2/runtime/model_specs/sheetsage2.json": [
+        2915,
+        "f8dcd799c11b578611647bf3ab9543b4674ef54615e3a577d67a450b0e9854b0"
+      ],
+      "sheetsage2/runtime/abc2midi": [
+        167056,
+        "7b6e56497cc855c496c01958ad4d57be06627d5d11022f7924c726afff40795a"
+      ],
+      "sheetsage2/runtime/abcmidi.copyright": [
+        2837,
+        "ff6eafcf42e20a05f16ba83f86c8b714c4e94a20fa6330e6238b78325be96f1b"
+      ],
+      "sheetsage2/runtime/abcm2ps": [
+        453968,
+        "a48b384615d32bdfb9169841bbcf92188c4d17d7a874f53c8764d97a5d44c25f"
+      ],
+      "sheetsage2/runtime/abcm2ps.copyright": [
+        1749,
+        "3414b9912c046547cd32943ed23cd3005c9633ed4f65a802912c2f9204ac39a4"
+      ],
+      "sheetsage2/models/sheetsage2-orig.gguf": [
+        2708224256,
+        "d858bfdf5ac7be16261ac6ee38754d6fca502149131b44a5262b4039fb72876e"
+      ]
+    }
+  },
+  "band": {
+    "title": "Band instruments",
+    "about": "FluidR3 supplies the General MIDI instruments used in band and sheet previews.",
+    "license": "FluidR3 · see the included sound bank notice",
+    "terms": "https://packages.ubuntu.com/resolute/fluid-soundfont-gm",
+    "requires": [],
+    "sources": [
+      {
+        "url": "https://archive.ubuntu.com/ubuntu/pool/universe/f/fluid-soundfont/fluid-soundfont-gm_3.1-5.3build1_all.deb",
+        "bytes": 128465768,
+        "sha256": "eb1aefa53bed8973d3d75bd7fdc6ada4eaf85f09d35585057efa5071595438f9",
+        "deb": {
+          "usr/share/sounds/sf2/FluidR3_GM.sf2": "performance/FluidR3_GM.sf2",
+          "usr/share/doc/fluid-soundfont-gm/copyright": "performance/FluidR3.LICENSE"
+        }
+      }
+    ],
+    "files": {
+      "performance/FluidR3_GM.sf2": [
+        148398306,
+        "74594e8f4250680adf590507a306655a299935343583256f3b722c48a1bc1cb0"
+      ],
+      "performance/FluidR3.LICENSE": [
+        2132,
+        "f2f5e6358fc7c1fe62aafc6c8229c4c5898e5afb0d4ce1322b15362a8cbd600e"
+      ]
+    }
+  },
+  "dictionary": {
+    "title": "English pronunciation",
+    "about": "CMUdict provides word pronunciations to the local singers.",
+    "license": "CMUdict · BSD-style",
+    "terms": "https://github.com/cmusphinx/cmudict/blob/master/LICENSE",
+    "requires": [],
+    "sources": [
+      {
+        "url": "https://raw.githubusercontent.com/cmusphinx/cmudict/74790861f652b15e4ac49015a90074ad62a27690/cmudict.dict",
+        "file": "performance/cmudict.dict",
+        "bytes": 3618488,
+        "sha256": "81917843c7f44ce2b094ac63873c2c7a4cf802040792c455ba3ca406891c3d22"
+      },
+      {
+        "url": "https://raw.githubusercontent.com/cmusphinx/cmudict/74790861f652b15e4ac49015a90074ad62a27690/LICENSE",
+        "file": "performance/cmudict.LICENSE",
+        "bytes": 1754,
+        "sha256": "bd4ce8e44170a5f9f481310ca85c51de3c4f851a65e679b40e603b143bd3542a"
+      }
+    ],
+    "files": {
+      "performance/cmudict.dict": [
+        3618488,
+        "81917843c7f44ce2b094ac63873c2c7a4cf802040792c455ba3ca406891c3d22"
+      ],
+      "performance/cmudict.LICENSE": [
+        1754,
+        "bd4ce8e44170a5f9f481310ca85c51de3c4f851a65e679b40e603b143bd3542a"
+      ]
+    }
+  },
+  "lyrics": {
+    "title": "English lyrics",
+    "about": "Whisper medium.en reads the vocal stem. Includes the word aligner.",
+    "license": "OpenAI Whisper · MIT · see aligner terms in notices",
+    "terms": "https://github.com/openai/whisper#license",
+    "requires": [
+      "stems",
+      "dictionary"
+    ],
+    "sources": [
+      {
+        "url": "https://openaipublic.azureedge.net/main/whisper/models/d7440d1dc186f76616474e0ff0b3b6b879abc9d1a4926b7adfa41db2d497ab4f/medium.en.pt",
+        "file": "medium.en.pt",
+        "bytes": 1528006491,
+        "sha256": "d7440d1dc186f76616474e0ff0b3b6b879abc9d1a4926b7adfa41db2d497ab4f"
+      },
+      {
+        "url": "https://download.pytorch.org/torchaudio/models/wav2vec2_fairseq_base_ls960_asr_ls960.pth",
+        "file": "performance/align.pth",
+        "bytes": 377664473,
+        "sha256": "488fd4f16de84438ffc945334278c1b9fb9b7159a806c1080b16111a958c945d"
+      }
+    ],
+    "files": {
+      "medium.en.pt": [
+        1528006491,
+        "d7440d1dc186f76616474e0ff0b3b6b879abc9d1a4926b7adfa41db2d497ab4f"
+      ],
+      "performance/align.pth": [
+        377664473,
+        "488fd4f16de84438ffc945334278c1b9fb9b7159a806c1080b16111a958c945d"
+      ]
+    }
+  },
+  "turbo": {
+    "title": "Second lyric pass",
+    "about": "Whisper large-v3-turbo checks uncertain English lyrics.",
+    "license": "OpenAI Whisper · MIT · see aligner terms in notices",
+    "terms": "https://github.com/openai/whisper#license",
+    "requires": [
+      "lyrics"
+    ],
+    "sources": [
+      {
+        "url": "https://openaipublic.azureedge.net/main/whisper/models/aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a/large-v3-turbo.pt",
+        "file": "large-v3-turbo.pt",
+        "bytes": 1617941637,
+        "sha256": "aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a"
+      }
+    ],
+    "files": {
+      "large-v3-turbo.pt": [
+        1617941637,
+        "aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a"
+      ]
+    }
+  },
+  "chiaki": {
+    "title": "CHiAKi guide",
+    "about": "Unmodified CHiAKi v1.8.1. Credit CHiAKi (DiffSinger) as vocal or guide vocal as appropriate.",
+    "license": "CHiAKi voicebank terms",
+    "terms": "https://chiaki.ch/en/character/chiaki#chiaki-terms",
+    "requires": [
+      "dictionary"
+    ],
+    "sources": [
+      {
+        "url": "https://huggingface.co/chiakic/chiaki-diffsinger/resolve/507f6be1e8275c59522da86e8727a561b207a5e9/Chiaki.zip",
+        "bytes": 451351649,
+        "sha256": "3fed3be7766f8f5c87be031fa808f74b7fdfa87a5db5fc3577839dcb84668ef8",
+        "zip": {
+          "Chiaki/character.txt": "performance/Chiaki/character.txt",
+          "Chiaki/character.yaml": "performance/Chiaki/character.yaml",
+          "Chiaki/credits.txt": "performance/Chiaki/credits.txt",
+          "Chiaki/dsconfig.yaml": "performance/Chiaki/dsconfig.yaml",
+          "Chiaki/dsdur/dsconfig.yaml": "performance/Chiaki/dsdur/dsconfig.yaml",
+          "Chiaki/dsdur/dsdict-ar.yaml": "performance/Chiaki/dsdur/dsdict-ar.yaml",
+          "Chiaki/dsdur/dsdict-be.yaml": "performance/Chiaki/dsdur/dsdict-be.yaml",
+          "Chiaki/dsdur/dsdict-bg.yaml": "performance/Chiaki/dsdur/dsdict-bg.yaml",
+          "Chiaki/dsdur/dsdict-brapa.yaml": "performance/Chiaki/dsdur/dsdict-brapa.yaml",
+          "Chiaki/dsdur/dsdict-ca.yaml": "performance/Chiaki/dsdur/dsdict-ca.yaml",
+          "Chiaki/dsdur/dsdict-de-marzipan.yaml": "performance/Chiaki/dsdur/dsdict-de-marzipan.yaml",
+          "Chiaki/dsdur/dsdict-de.yaml": "performance/Chiaki/dsdur/dsdict-de.yaml",
+          "Chiaki/dsdur/dsdict-en-tgm.yaml": "performance/Chiaki/dsdur/dsdict-en-tgm.yaml",
+          "Chiaki/dsdur/dsdict-en.yaml": "performance/Chiaki/dsdur/dsdict-en.yaml",
+          "Chiaki/dsdur/dsdict-eo.yaml": "performance/Chiaki/dsdur/dsdict-eo.yaml",
+          "Chiaki/dsdur/dsdict-es.yaml": "performance/Chiaki/dsdur/dsdict-es.yaml",
+          "Chiaki/dsdur/dsdict-fi.yaml": "performance/Chiaki/dsdur/dsdict-fi.yaml",
+          "Chiaki/dsdur/dsdict-fil.yaml": "performance/Chiaki/dsdur/dsdict-fil.yaml",
+          "Chiaki/dsdur/dsdict-fr-millefeuille.yaml": "performance/Chiaki/dsdur/dsdict-fr-millefeuille.yaml",
+          "Chiaki/dsdur/dsdict-fr.yaml": "performance/Chiaki/dsdur/dsdict-fr.yaml",
+          "Chiaki/dsdur/dsdict-gl.yaml": "performance/Chiaki/dsdur/dsdict-gl.yaml",
+          "Chiaki/dsdur/dsdict-haw.yaml": "performance/Chiaki/dsdur/dsdict-haw.yaml",
+          "Chiaki/dsdur/dsdict-hbs.yaml": "performance/Chiaki/dsdur/dsdict-hbs.yaml",
+          "Chiaki/dsdur/dsdict-id.yaml": "performance/Chiaki/dsdur/dsdict-id.yaml",
+          "Chiaki/dsdur/dsdict-it.yaml": "performance/Chiaki/dsdur/dsdict-it.yaml",
+          "Chiaki/dsdur/dsdict-ja.yaml": "performance/Chiaki/dsdur/dsdict-ja.yaml",
+          "Chiaki/dsdur/dsdict-ko.yaml": "performance/Chiaki/dsdur/dsdict-ko.yaml",
+          "Chiaki/dsdur/dsdict-la.yaml": "performance/Chiaki/dsdur/dsdict-la.yaml",
+          "Chiaki/dsdur/dsdict-lo.yaml": "performance/Chiaki/dsdur/dsdict-lo.yaml",
+          "Chiaki/dsdur/dsdict-mi.yaml": "performance/Chiaki/dsdur/dsdict-mi.yaml",
+          "Chiaki/dsdur/dsdict-mk.yaml": "performance/Chiaki/dsdur/dsdict-mk.yaml",
+          "Chiaki/dsdur/dsdict-ms.yaml": "performance/Chiaki/dsdur/dsdict-ms.yaml",
+          "Chiaki/dsdur/dsdict-pl.yaml": "performance/Chiaki/dsdur/dsdict-pl.yaml",
+          "Chiaki/dsdur/dsdict-pt.yaml": "performance/Chiaki/dsdur/dsdict-pt.yaml",
+          "Chiaki/dsdur/dsdict-ru.yaml": "performance/Chiaki/dsdur/dsdict-ru.yaml",
+          "Chiaki/dsdur/dsdict-sw.yaml": "performance/Chiaki/dsdur/dsdict-sw.yaml",
+          "Chiaki/dsdur/dsdict-th.yaml": "performance/Chiaki/dsdur/dsdict-th.yaml",
+          "Chiaki/dsdur/dsdict-uk.yaml": "performance/Chiaki/dsdur/dsdict-uk.yaml",
+          "Chiaki/dsdur/dsdict-vi.yaml": "performance/Chiaki/dsdur/dsdict-vi.yaml",
+          "Chiaki/dsdur/dsdict-zh.yaml": "performance/Chiaki/dsdur/dsdict-zh.yaml",
+          "Chiaki/dsdur/dsdict.yaml": "performance/Chiaki/dsdur/dsdict.yaml",
+          "Chiaki/dsdur/embeds/chiaki.emb": "performance/Chiaki/dsdur/embeds/chiaki.emb",
+          "Chiaki/dspitch/dsconfig.yaml": "performance/Chiaki/dspitch/dsconfig.yaml",
+          "Chiaki/dspitch/dsdict.yaml": "performance/Chiaki/dspitch/dsdict.yaml",
+          "Chiaki/dspitch/embeds/chiaki.emb": "performance/Chiaki/dspitch/embeds/chiaki.emb",
+          "Chiaki/dsvariance/dsconfig.yaml": "performance/Chiaki/dsvariance/dsconfig.yaml",
+          "Chiaki/dsvariance/dsdict.yaml": "performance/Chiaki/dsvariance/dsdict.yaml",
+          "Chiaki/dsvariance/embeds/chiaki.emb": "performance/Chiaki/dsvariance/embeds/chiaki.emb",
+          "Chiaki/dsvocoder/LICENSE": "performance/Chiaki/dsvocoder/LICENSE",
+          "Chiaki/dsvocoder/NOTICE.txt": "performance/Chiaki/dsvocoder/NOTICE.txt",
+          "Chiaki/dsvocoder/chiaki_vocoder_2026.12.1.onnx": "performance/Chiaki/dsvocoder/chiaki_vocoder_2026.12.1.onnx",
+          "Chiaki/dsvocoder/vocoder.yaml": "performance/Chiaki/dsvocoder/vocoder.yaml",
+          "Chiaki/embeds/chiaki.emb": "performance/Chiaki/embeds/chiaki.emb",
+          "Chiaki/files/acoustic.onnx": "performance/Chiaki/files/acoustic.onnx",
+          "Chiaki/files/dictionary-ar.txt": "performance/Chiaki/files/dictionary-ar.txt",
+          "Chiaki/files/dictionary-de.txt": "performance/Chiaki/files/dictionary-de.txt",
+          "Chiaki/files/dictionary-en.txt": "performance/Chiaki/files/dictionary-en.txt",
+          "Chiaki/files/dictionary-es.txt": "performance/Chiaki/files/dictionary-es.txt",
+          "Chiaki/files/dictionary-fr.txt": "performance/Chiaki/files/dictionary-fr.txt",
+          "Chiaki/files/dictionary-it.txt": "performance/Chiaki/files/dictionary-it.txt",
+          "Chiaki/files/dictionary-ja.txt": "performance/Chiaki/files/dictionary-ja.txt",
+          "Chiaki/files/dictionary-ko.txt": "performance/Chiaki/files/dictionary-ko.txt",
+          "Chiaki/files/dictionary-pl.txt": "performance/Chiaki/files/dictionary-pl.txt",
+          "Chiaki/files/dictionary-pt.txt": "performance/Chiaki/files/dictionary-pt.txt",
+          "Chiaki/files/dictionary-ru.txt": "performance/Chiaki/files/dictionary-ru.txt",
+          "Chiaki/files/dictionary-th.txt": "performance/Chiaki/files/dictionary-th.txt",
+          "Chiaki/files/dictionary-uk.txt": "performance/Chiaki/files/dictionary-uk.txt",
+          "Chiaki/files/dictionary-zh.txt": "performance/Chiaki/files/dictionary-zh.txt",
+          "Chiaki/files/dur.onnx": "performance/Chiaki/files/dur.onnx",
+          "Chiaki/files/languages.json": "performance/Chiaki/files/languages.json",
+          "Chiaki/files/linguistic-dur.onnx": "performance/Chiaki/files/linguistic-dur.onnx",
+          "Chiaki/files/linguistic-pitch.onnx": "performance/Chiaki/files/linguistic-pitch.onnx",
+          "Chiaki/files/linguistic-variance.onnx": "performance/Chiaki/files/linguistic-variance.onnx",
+          "Chiaki/files/phonemes-variance.json": "performance/Chiaki/files/phonemes-variance.json",
+          "Chiaki/files/phonemes.json": "performance/Chiaki/files/phonemes.json",
+          "Chiaki/files/pitch.onnx": "performance/Chiaki/files/pitch.onnx",
+          "Chiaki/files/variance.onnx": "performance/Chiaki/files/variance.onnx",
+          "Chiaki/icon.png": "performance/Chiaki/icon.png",
+          "Chiaki/portrait.png": "performance/Chiaki/portrait.png",
+          "Chiaki/readme.txt": "performance/Chiaki/readme.txt",
+          "Chiaki/terms.txt": "performance/Chiaki/terms.txt"
+        }
+      }
+    ],
+    "files": {
+      "performance/Chiaki/character.txt": [
+        34,
+        "f3c7e375b61519a5a6226b8e16e42c85dedf761af91401aba4d66f9698824342"
+      ],
+      "performance/Chiaki/character.yaml": [
+        291,
+        "4d4fd851115362942981e6242f592ee68804b11e8c8dd7b18affd6e74f384a53"
+      ],
+      "performance/Chiaki/credits.txt": [
+        940,
+        "17de5001772d77eaec01d9603ebe5206b486da3b4d29857ff3860cf8bc7f1743"
+      ],
+      "performance/Chiaki/dsconfig.yaml": [
+        1127,
+        "1600e1286a013bd6905dd0ca4e0540e6919d4a925e3a8580629856d89a839f14"
+      ],
+      "performance/Chiaki/dsdur/dsconfig.yaml": [
+        822,
+        "4965fc40a15a00e2f62124b9a55433a1e8996dc9b4f72fb1ef8cb1b10aaeb446"
+      ],
+      "performance/Chiaki/dsdur/dsdict-ar.yaml": [
+        31936,
+        "7eea5ee2d211b5ac3e6a36e92614e2f54576bfe6b85036a95dc7f7be9391e22b"
+      ],
+      "performance/Chiaki/dsdur/dsdict-be.yaml": [
+        3263,
+        "71e8b9007d464c631ab476939429ee638dc76e9ab94d600c93aaaf7b8813094c"
+      ],
+      "performance/Chiaki/dsdur/dsdict-bg.yaml": [
+        3206,
+        "20072f732850d528b5ba1bfbc14cd83e8d12cb5aa4bf14f12b8caff8a198b9a3"
+      ],
+      "performance/Chiaki/dsdur/dsdict-brapa.yaml": [
+        31933,
+        "840700dbb54ebfbac371d688d459d1f50e7633ab57e3b3bcd9b0d98a9ce3c299"
+      ],
+      "performance/Chiaki/dsdur/dsdict-ca.yaml": [
+        2183,
+        "6e55628f73d48f663c17480e2293284d3f370426f01f30a0ca60119ea474c0a6"
+      ],
+      "performance/Chiaki/dsdur/dsdict-de-marzipan.yaml": [
+        32992,
+        "399e710de273cc344b56f9771747e9e05f5b942b03679789dac9de3d6be92c06"
+      ],
+      "performance/Chiaki/dsdur/dsdict-de.yaml": [
+        33178,
+        "437c2eee54de04ffbc8013a842e17929dcecde41cc25e067a9e5f1199e9f4714"
+      ],
+      "performance/Chiaki/dsdur/dsdict-en-tgm.yaml": [
+        38184,
+        "2c6459e514539ffddbd9d48ebf5e43475b5c818ed9ac6a7c7a5cbdefe763b7ea"
+      ],
+      "performance/Chiaki/dsdur/dsdict-en.yaml": [
+        616602,
+        "54828c43a3c504d8460ceed44caf3d68f7c51288be8de4f595a68b4277ecf06b"
+      ],
+      "performance/Chiaki/dsdur/dsdict-eo.yaml": [
+        2064,
+        "ef6816e3c63d3ea982d5849288fa59c65484b7008a9f4c854e31b946cc28b3f6"
+      ],
+      "performance/Chiaki/dsdur/dsdict-es.yaml": [
+        32682,
+        "9fe5bbf721812b7ddb68493ab2c609465ddfec37471de7f39b167bbbd2c71d44"
+      ],
+      "performance/Chiaki/dsdur/dsdict-fi.yaml": [
+        2522,
+        "835594ff7e99d23c1652846565fe46a2198b4b5848d22e3217cc042c81cc4c7c"
+      ],
+      "performance/Chiaki/dsdur/dsdict-fil.yaml": [
+        32575,
+        "56fa85f9ae741102364c0437fc776a145822c06ec67fdc6fdbb41b32e9e91edd"
+      ],
+      "performance/Chiaki/dsdur/dsdict-fr-millefeuille.yaml": [
+        32916,
+        "bfcb884361c5339c4fd1065e2e7392b63c00d492a3025425e6af475c0cdd139f"
+      ],
+      "performance/Chiaki/dsdur/dsdict-fr.yaml": [
+        32916,
+        "bfcb884361c5339c4fd1065e2e7392b63c00d492a3025425e6af475c0cdd139f"
+      ],
+      "performance/Chiaki/dsdur/dsdict-gl.yaml": [
+        2078,
+        "4bc0537eebc380d9ad5540491b0a9d91fff0318622ab126fb805bc4805a09da4"
+      ],
+      "performance/Chiaki/dsdur/dsdict-haw.yaml": [
+        1370,
+        "07e9b6ef27aac296ace82074d3b83d152f963539ce75d9092895c36ef7fd6df2"
+      ],
+      "performance/Chiaki/dsdur/dsdict-hbs.yaml": [
+        2465,
+        "4a344a78bc6fafb5961d4ac1121213710546a1db0a488a578d5300a116f8bbde"
+      ],
+      "performance/Chiaki/dsdur/dsdict-id.yaml": [
+        2180,
+        "633d4ebb0b4858c36317ddbd32d32f29b55fc19fe83190c2d22fe5961246986f"
+      ],
+      "performance/Chiaki/dsdur/dsdict-it.yaml": [
+        33018,
+        "879d62395772bc6b5b00ed81fca18030d4f58834c2d947cb09fbfc1e73e93a33"
+      ],
+      "performance/Chiaki/dsdur/dsdict-ja.yaml": [
+        49595,
+        "a95cf278e5ddb827cce18fc4dcc1697fd314a25827c3c4a36eb6ba5b585cd819"
+      ],
+      "performance/Chiaki/dsdur/dsdict-ko.yaml": [
+        746107,
+        "85dc6c3128a05261478d2a5c87a4c923d912702f2f7cf0fbddb57a6c9be0e736"
+      ],
+      "performance/Chiaki/dsdur/dsdict-la.yaml": [
+        2303,
+        "3cbfd4ddb637af0cd07049c63b7f1dc601506a41835d45bafec1e249f5ca767d"
+      ],
+      "performance/Chiaki/dsdur/dsdict-lo.yaml": [
+        2541,
+        "8cafdf0d0c196297fda18b1f58a572dea3b20c71c3cb2410940cc3bee4ab0d80"
+      ],
+      "performance/Chiaki/dsdur/dsdict-mi.yaml": [
+        1496,
+        "459e6063aff9fdb055444dfc80a8bc61887b363919ccfa7998e843890b6f4028"
+      ],
+      "performance/Chiaki/dsdur/dsdict-mk.yaml": [
+        2384,
+        "6183a596ddd19b1414facedce4711da0354823d453d933bbfb30de5d76072017"
+      ],
+      "performance/Chiaki/dsdur/dsdict-ms.yaml": [
+        2175,
+        "024c0bfebbdb34b090faa39b3171c6ea57a62859cd64c5c32622e5f853a2f017"
+      ],
+      "performance/Chiaki/dsdur/dsdict-pl.yaml": [
+        32909,
+        "6dbfccdd6876859fd8b5dff186ccb23305957aa1f085b0074cbfac1f4f370724"
+      ],
+      "performance/Chiaki/dsdur/dsdict-pt.yaml": [
+        32806,
+        "421e2626d6aaf95abae9e502cec65239aebc66867b2baa4ece868666d1696cb0"
+      ],
+      "performance/Chiaki/dsdur/dsdict-ru.yaml": [
+        33144,
+        "7c157367b86e8d20123c741ee30d86d52064a43012d304f9469c14ea1093a7c4"
+      ],
+      "performance/Chiaki/dsdur/dsdict-sw.yaml": [
+        2217,
+        "16d9ee295ff120bd7440de5f4c7ff90550cfbb03125328396570ae91aa3ab0cf"
+      ],
+      "performance/Chiaki/dsdur/dsdict-th.yaml": [
+        32824,
+        "0d30b30a15eea2835cec86f810e7de3292b99014675902ffaa5585c5f184c225"
+      ],
+      "performance/Chiaki/dsdur/dsdict-uk.yaml": [
+        31933,
+        "840700dbb54ebfbac371d688d459d1f50e7633ab57e3b3bcd9b0d98a9ce3c299"
+      ],
+      "performance/Chiaki/dsdur/dsdict-vi.yaml": [
+        278192,
+        "d935562c4e9592f99f9eb7faaa2d7df42e70016cc1da887dd15a0bd70f65fe9d"
+      ],
+      "performance/Chiaki/dsdur/dsdict-zh.yaml": [
+        59890,
+        "7791e99e642b00dc4ac00712ce59a83501bccfb3c6af70f2e3c909b914a6b3aa"
+      ],
+      "performance/Chiaki/dsdur/dsdict.yaml": [
+        49599,
+        "72a05e9ed4e9891ed46ef58ad34da13316641f5d204ef51c48de01001746cc80"
+      ],
+      "performance/Chiaki/dsdur/embeds/chiaki.emb": [
+        1536,
+        "10cdf3359258a59a701b53f6dea2a4b9871dd295acd6367f057c22178fcdeecd"
+      ],
+      "performance/Chiaki/dspitch/dsconfig.yaml": [
+        959,
+        "5def0209afb60864eb28c9070f285af280dc46a7e73e0e4cfb8fc9fd11f9477a"
+      ],
+      "performance/Chiaki/dspitch/dsdict.yaml": [
+        33348,
+        "b66e4da8c39e912e858b0122ecdfc8ce0307a7cc8915f4fd0f67b4333f5f826f"
+      ],
+      "performance/Chiaki/dspitch/embeds/chiaki.emb": [
+        1536,
+        "708a1820ebedd8db8a81435f2cd88581401feded3bb7f10e7667df68ca7d8b6e"
+      ],
+      "performance/Chiaki/dsvariance/dsconfig.yaml": [
+        946,
+        "7d65295aaf7af852cb50e0685b645d9607c45227768f2ea61ae8b83a890fd3d1"
+      ],
+      "performance/Chiaki/dsvariance/dsdict.yaml": [
+        33348,
+        "b66e4da8c39e912e858b0122ecdfc8ce0307a7cc8915f4fd0f67b4333f5f826f"
+      ],
+      "performance/Chiaki/dsvariance/embeds/chiaki.emb": [
+        1536,
+        "45033694d3d93c587dfb4f69129ec635c270dbe3be80577ceabf0863b6caecf4"
+      ],
+      "performance/Chiaki/dsvocoder/LICENSE": [
+        11358,
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      ],
+      "performance/Chiaki/dsvocoder/NOTICE.txt": [
+        1043,
+        "55e8482a0c454e599aac03864a863cca11895092d2a1e34161148bae5780a195"
+      ],
+      "performance/Chiaki/dsvocoder/chiaki_vocoder_2026.12.1.onnx": [
+        56762629,
+        "3880a7bf207da0f02b1f33c5db790f00e62a1cf15789d80298a3652e1fed71eb"
+      ],
+      "performance/Chiaki/dsvocoder/vocoder.yaml": [
+        233,
+        "5a05b9f53aa671fc244f11839293cb1d287c1fffc3dbb3ccbac896e0ec60af34"
+      ],
+      "performance/Chiaki/embeds/chiaki.emb": [
+        1536,
+        "69061a90eb0b079ade03ca6daca26a85eed28e72d7b09607c58fab992ecf95c2"
+      ],
+      "performance/Chiaki/files/acoustic.onnx": [
+        205018663,
+        "0d628df9a59071eef625162e1217541d3722841d6dd1f8d7678a199b2a0fac5c"
+      ],
+      "performance/Chiaki/files/dictionary-ar.txt": [
+        192,
+        "70309c9af9c0a38da74626868f0aeaedcd700c3c0a3a8fee2c5a0dfbb1dd4118"
+      ],
+      "performance/Chiaki/files/dictionary-de.txt": [
+        303,
+        "29443f7965a850b4e4b826ceebc5667de1149c302c57e32c1a3e5d295e81e5df"
+      ],
+      "performance/Chiaki/files/dictionary-en.txt": [
+        260,
+        "1d25cb2bd2db126d05871a2a003e58a9311f96a8238624a2af07bbd4a2d8c973"
+      ],
+      "performance/Chiaki/files/dictionary-es.txt": [
+        246,
+        "775d3d0d6567801301af8910655ec866fba535ef85de33cf12cc21b70f523cc1"
+      ],
+      "performance/Chiaki/files/dictionary-fr.txt": [
+        200,
+        "266543358ec002d02c9c9b6e52f49bb9e1dfd6c220527d602201b1a05d7f4223"
+      ],
+      "performance/Chiaki/files/dictionary-it.txt": [
+        250,
+        "b980513d0e6ffc8bd42ce0caa08b406c1a7a0d3d9f6afc422fb29fe71afe811b"
+      ],
+      "performance/Chiaki/files/dictionary-ja.txt": [
+        211,
+        "708304cb3869320d84bd8abe34fdcf027135d497bcea13683546aac378d1dca1"
+      ],
+      "performance/Chiaki/files/dictionary-ko.txt": [
+        210,
+        "536d7f53977a1a6b2edae9e8bb6358b36c0dd807d630c97a2d1f7ae5f4d44c35"
+      ],
+      "performance/Chiaki/files/dictionary-pl.txt": [
+        224,
+        "4c1e69203f85935116ec785d53856be08a5e3b701eda04a8390c8de1361ca3c5"
+      ],
+      "performance/Chiaki/files/dictionary-pt.txt": [
+        302,
+        "906cc7ffc880d22e7ea1f071cafd61fdb122b3b651bb0c81b215aab273bb2dba"
+      ],
+      "performance/Chiaki/files/dictionary-ru.txt": [
+        328,
+        "d09ff93e77fc189bdd68a127857ca0b92d9c73f53e007b4f5e26fe48bef1fc8c"
+      ],
+      "performance/Chiaki/files/dictionary-th.txt": [
+        211,
+        "2aea517ca54efa590703afe01134ba2164b746df84fe3b9a68cf5be4a9b2363d"
+      ],
+      "performance/Chiaki/files/dictionary-uk.txt": [
+        300,
+        "e82abb8e8faa0f93b80639ef1f1eb282ca7f116569baedcdd6b676bb03f145db"
+      ],
+      "performance/Chiaki/files/dictionary-zh.txt": [
+        281,
+        "a443fbb25e80fc19c85d94c9c45966960f6996cdfa2f80f58495bad561a47806"
+      ],
+      "performance/Chiaki/files/dur.onnx": [
+        15193643,
+        "9b94413fa5c93b4a58fa811d0d58b560d7f45a3e94cc9d27a10213111e718ac7"
+      ],
+      "performance/Chiaki/files/languages.json": [
+        315,
+        "866441da3093cf9b5e65544465222d224b4280986900aebf16093a6ff717f90a"
+      ],
+      "performance/Chiaki/files/linguistic-dur.onnx": [
+        54572750,
+        "c8a966ab4d9951c720f0f3093f26613744216648cb8a2894eb0e32cd6a9e2c7d"
+      ],
+      "performance/Chiaki/files/linguistic-pitch.onnx": [
+        54567034,
+        "48a48035d6d3f986a3478d34e99d8337c363ffa1a07fd1b75d702c31a83306a3"
+      ],
+      "performance/Chiaki/files/linguistic-variance.onnx": [
+        54567034,
+        "8a9fc2499ec8a0d25b80136bd6d870fd68b9c740fee7dc9e2be0b9e2afecf433"
+      ],
+      "performance/Chiaki/files/phonemes-variance.json": [
+        15526,
+        "e26a102bf7c99ccbf1ee6448b972b9c2927969d382c505e770f9237920db4bf9"
+      ],
+      "performance/Chiaki/files/phonemes.json": [
+        15526,
+        "e26a102bf7c99ccbf1ee6448b972b9c2927969d382c505e770f9237920db4bf9"
+      ],
+      "performance/Chiaki/files/pitch.onnx": [
+        23680444,
+        "76ae38cf332284304e02719633c26269c981b0569d09c93341a32a5169a3fc4d"
+      ],
+      "performance/Chiaki/files/variance.onnx": [
+        47383648,
+        "213eb9e1858e49769be5dd70fa6956430f7dada7c188e990631dabd5bce09f12"
+      ],
+      "performance/Chiaki/icon.png": [
+        97067,
+        "6f2f97923312e8c1a6c6308ff49bea2c5c5d783f405d176f3e25f65d036365d6"
+      ],
+      "performance/Chiaki/portrait.png": [
+        596400,
+        "ad110d935e2bba1075ed69297484e196a468c4416c698dd67d7770e4a61bbe1e"
+      ],
+      "performance/Chiaki/readme.txt": [
+        9028,
+        "867a61a50bd5727b88415505f22da3e3a92233c3c0a609869ea9f6bf63c8ab71"
+      ],
+      "performance/Chiaki/terms.txt": [
+        19358,
+        "11b1030d2e58f17b7156003a9883d4395687011346acb6acef35ec7544502cf1"
+      ]
+    }
+  },
+  "nishiren": {
+    "title": "Clear words",
+    "about": "Nishiren Gard AI DiffSinger v2.1. Credit the voicebank. Its terms prohibit using it as input to singing voice conversion.",
+    "license": "Nishiren terms · content and commercial restrictions",
+    "terms": "https://github.com/Gardanana/Nishiren-AI-Diffsinger/blob/main/terms-of-service.md",
+    "requires": [
+      "dictionary"
+    ],
+    "sources": [
+      {
+        "url": "https://github.com/Gardanana/Nishiren-AI-Diffsinger/releases/download/v2.1/Nishiren.Diffsinger.v2.1.zip",
+        "bytes": 623822790,
+        "sha256": "138baf89820fc9084fc8b2313cb80b3f6ab0974009e2b3638646d7036f73a5c7",
+        "zip": {
+          "Nishiren Diffsinger v2.1/Kaeru.wav": "performance/Nishiren/Kaeru.wav",
+          "Nishiren Diffsinger v2.1/README.txt": "performance/Nishiren/README.txt",
+          "Nishiren Diffsinger v2.1/art/Kayama(2P) AI by Gardanana.png": "performance/Nishiren/art/Kayama(2P) AI by Gardanana.png",
+          "Nishiren Diffsinger v2.1/art/Kayama(2P) AI by Miroslav Haslerka.png": "performance/Nishiren/art/Kayama(2P) AI by Miroslav Haslerka.png",
+          "Nishiren Diffsinger v2.1/art/Kayama(2P) AI by turboking.png": "performance/Nishiren/art/Kayama(2P) AI by turboking.png",
+          "Nishiren Diffsinger v2.1/art/Nishiren AI by Chadee.png": "performance/Nishiren/art/Nishiren AI by Chadee.png",
+          "Nishiren Diffsinger v2.1/art/Nishiren AI by Gardanana.png": "performance/Nishiren/art/Nishiren AI by Gardanana.png",
+          "Nishiren Diffsinger v2.1/art/Nishiren AI by Miroslav Haslerka.png": "performance/Nishiren/art/Nishiren AI by Miroslav Haslerka.png",
+          "Nishiren Diffsinger v2.1/art/Nishiren AI by UpTown-P.png": "performance/Nishiren/art/Nishiren AI by UpTown-P.png",
+          "Nishiren Diffsinger v2.1/art/Nishiren AI by morinopome.png": "performance/Nishiren/art/Nishiren AI by morinopome.png",
+          "Nishiren Diffsinger v2.1/art/Nishiren AI by wormwood_prod (new).png": "performance/Nishiren/art/Nishiren AI by wormwood_prod (new).png",
+          "Nishiren Diffsinger v2.1/art/Nishiren AI by wormwood_prod.png": "performance/Nishiren/art/Nishiren AI by wormwood_prod.png",
+          "Nishiren Diffsinger v2.1/art/Nishiren AI chibi by NarzumR.png": "performance/Nishiren/art/Nishiren AI chibi by NarzumR.png",
+          "Nishiren Diffsinger v2.1/art/Nishiren AI chibi by sesamii_seed.png": "performance/Nishiren/art/Nishiren AI chibi by sesamii_seed.png",
+          "Nishiren Diffsinger v2.1/art/Nishiren AI ref sheet.png": "performance/Nishiren/art/Nishiren AI ref sheet.png",
+          "Nishiren Diffsinger v2.1/art/Nishiren base ref sheet.png": "performance/Nishiren/art/Nishiren base ref sheet.png",
+          "Nishiren Diffsinger v2.1/art/Nishiren logo.png": "performance/Nishiren/art/Nishiren logo.png",
+          "Nishiren Diffsinger v2.1/character.txt": "performance/Nishiren/character.txt",
+          "Nishiren Diffsinger v2.1/character.yaml": "performance/Nishiren/character.yaml",
+          "Nishiren Diffsinger v2.1/dsconfig.yaml": "performance/Nishiren/dsconfig.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsconfig.yaml": "performance/Nishiren/dsdur/dsconfig.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-brapa.yaml": "performance/Nishiren/dsdur/dsdict-brapa.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-de-marzipan.yaml": "performance/Nishiren/dsdur/dsdict-de-marzipan.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-en.yaml": "performance/Nishiren/dsdur/dsdict-en.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-es.yaml": "performance/Nishiren/dsdur/dsdict-es.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-fil.yaml": "performance/Nishiren/dsdur/dsdict-fil.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-fr-millefeuille.yaml": "performance/Nishiren/dsdur/dsdict-fr-millefeuille.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-id-printmov.yaml": "performance/Nishiren/dsdur/dsdict-id-printmov.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-it.yaml": "performance/Nishiren/dsdur/dsdict-it.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-ja.yaml": "performance/Nishiren/dsdur/dsdict-ja.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-ko.yaml": "performance/Nishiren/dsdur/dsdict-ko.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-pt.yaml": "performance/Nishiren/dsdur/dsdict-pt.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-ru-lunai.yaml": "performance/Nishiren/dsdur/dsdict-ru-lunai.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-ru.yaml": "performance/Nishiren/dsdur/dsdict-ru.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-th.yaml": "performance/Nishiren/dsdur/dsdict-th.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict-zh.yaml": "performance/Nishiren/dsdur/dsdict-zh.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dsdict.yaml": "performance/Nishiren/dsdur/dsdict.yaml",
+          "Nishiren Diffsinger v2.1/dsdur/dur.onnx": "performance/Nishiren/dsdur/dur.onnx",
+          "Nishiren Diffsinger v2.1/dsdur/embeds/2P.emb": "performance/Nishiren/dsdur/embeds/2P.emb",
+          "Nishiren Diffsinger v2.1/dsdur/embeds/Emotional.emb": "performance/Nishiren/dsdur/embeds/Emotional.emb",
+          "Nishiren Diffsinger v2.1/dsdur/embeds/Power.emb": "performance/Nishiren/dsdur/embeds/Power.emb",
+          "Nishiren Diffsinger v2.1/dsdur/embeds/Screamo.emb": "performance/Nishiren/dsdur/embeds/Screamo.emb",
+          "Nishiren Diffsinger v2.1/dsdur/embeds/Soft.emb": "performance/Nishiren/dsdur/embeds/Soft.emb",
+          "Nishiren Diffsinger v2.1/dsdur/embeds/Standard.emb": "performance/Nishiren/dsdur/embeds/Standard.emb",
+          "Nishiren Diffsinger v2.1/dsdur/embeds/Sweet.emb": "performance/Nishiren/dsdur/embeds/Sweet.emb",
+          "Nishiren Diffsinger v2.1/dsdur/languages.json": "performance/Nishiren/dsdur/languages.json",
+          "Nishiren Diffsinger v2.1/dsdur/linguistic.onnx": "performance/Nishiren/dsdur/linguistic.onnx",
+          "Nishiren Diffsinger v2.1/dsdur/phonemes.json": "performance/Nishiren/dsdur/phonemes.json",
+          "Nishiren Diffsinger v2.1/dsmain/acoustic.onnx": "performance/Nishiren/dsmain/acoustic.onnx",
+          "Nishiren Diffsinger v2.1/dsmain/dsdict.yaml": "performance/Nishiren/dsmain/dsdict.yaml",
+          "Nishiren Diffsinger v2.1/dsmain/embeds/2P.emb": "performance/Nishiren/dsmain/embeds/2P.emb",
+          "Nishiren Diffsinger v2.1/dsmain/embeds/Emotional.emb": "performance/Nishiren/dsmain/embeds/Emotional.emb",
+          "Nishiren Diffsinger v2.1/dsmain/embeds/Power.emb": "performance/Nishiren/dsmain/embeds/Power.emb",
+          "Nishiren Diffsinger v2.1/dsmain/embeds/Screamo.emb": "performance/Nishiren/dsmain/embeds/Screamo.emb",
+          "Nishiren Diffsinger v2.1/dsmain/embeds/Soft.emb": "performance/Nishiren/dsmain/embeds/Soft.emb",
+          "Nishiren Diffsinger v2.1/dsmain/embeds/Standard.emb": "performance/Nishiren/dsmain/embeds/Standard.emb",
+          "Nishiren Diffsinger v2.1/dsmain/embeds/Sweet.emb": "performance/Nishiren/dsmain/embeds/Sweet.emb",
+          "Nishiren Diffsinger v2.1/dsmain/languages.json": "performance/Nishiren/dsmain/languages.json",
+          "Nishiren Diffsinger v2.1/dsmain/phonemes.json": "performance/Nishiren/dsmain/phonemes.json",
+          "Nishiren Diffsinger v2.1/dspitch/dsconfig.yaml": "performance/Nishiren/dspitch/dsconfig.yaml",
+          "Nishiren Diffsinger v2.1/dspitch/dsdict.yaml": "performance/Nishiren/dspitch/dsdict.yaml",
+          "Nishiren Diffsinger v2.1/dspitch/embeds/2P.emb": "performance/Nishiren/dspitch/embeds/2P.emb",
+          "Nishiren Diffsinger v2.1/dspitch/embeds/Emotional.emb": "performance/Nishiren/dspitch/embeds/Emotional.emb",
+          "Nishiren Diffsinger v2.1/dspitch/embeds/Power.emb": "performance/Nishiren/dspitch/embeds/Power.emb",
+          "Nishiren Diffsinger v2.1/dspitch/embeds/Screamo.emb": "performance/Nishiren/dspitch/embeds/Screamo.emb",
+          "Nishiren Diffsinger v2.1/dspitch/embeds/Soft.emb": "performance/Nishiren/dspitch/embeds/Soft.emb",
+          "Nishiren Diffsinger v2.1/dspitch/embeds/Standard.emb": "performance/Nishiren/dspitch/embeds/Standard.emb",
+          "Nishiren Diffsinger v2.1/dspitch/embeds/Sweet.emb": "performance/Nishiren/dspitch/embeds/Sweet.emb",
+          "Nishiren Diffsinger v2.1/dspitch/languages.json": "performance/Nishiren/dspitch/languages.json",
+          "Nishiren Diffsinger v2.1/dspitch/linguistic.onnx": "performance/Nishiren/dspitch/linguistic.onnx",
+          "Nishiren Diffsinger v2.1/dspitch/phonemes.json": "performance/Nishiren/dspitch/phonemes.json",
+          "Nishiren Diffsinger v2.1/dspitch/pitch.onnx": "performance/Nishiren/dspitch/pitch.onnx",
+          "Nishiren Diffsinger v2.1/dsvariance/dsconfig.yaml": "performance/Nishiren/dsvariance/dsconfig.yaml",
+          "Nishiren Diffsinger v2.1/dsvariance/dsdict.yaml": "performance/Nishiren/dsvariance/dsdict.yaml",
+          "Nishiren Diffsinger v2.1/dsvariance/embeds/2P.emb": "performance/Nishiren/dsvariance/embeds/2P.emb",
+          "Nishiren Diffsinger v2.1/dsvariance/embeds/Emotional.emb": "performance/Nishiren/dsvariance/embeds/Emotional.emb",
+          "Nishiren Diffsinger v2.1/dsvariance/embeds/Power.emb": "performance/Nishiren/dsvariance/embeds/Power.emb",
+          "Nishiren Diffsinger v2.1/dsvariance/embeds/Screamo.emb": "performance/Nishiren/dsvariance/embeds/Screamo.emb",
+          "Nishiren Diffsinger v2.1/dsvariance/embeds/Soft.emb": "performance/Nishiren/dsvariance/embeds/Soft.emb",
+          "Nishiren Diffsinger v2.1/dsvariance/embeds/Standard.emb": "performance/Nishiren/dsvariance/embeds/Standard.emb",
+          "Nishiren Diffsinger v2.1/dsvariance/embeds/Sweet.emb": "performance/Nishiren/dsvariance/embeds/Sweet.emb",
+          "Nishiren Diffsinger v2.1/dsvariance/languages.json": "performance/Nishiren/dsvariance/languages.json",
+          "Nishiren Diffsinger v2.1/dsvariance/linguistic.onnx": "performance/Nishiren/dsvariance/linguistic.onnx",
+          "Nishiren Diffsinger v2.1/dsvariance/phonemes.json": "performance/Nishiren/dsvariance/phonemes.json",
+          "Nishiren Diffsinger v2.1/dsvariance/variance.onnx": "performance/Nishiren/dsvariance/variance.onnx",
+          "Nishiren Diffsinger v2.1/dsvocoder/credit.txt": "performance/Nishiren/dsvocoder/credit.txt",
+          "Nishiren Diffsinger v2.1/dsvocoder/gda_pc-hifigan.onnx": "performance/Nishiren/dsvocoder/gda_pc-hifigan.onnx",
+          "Nishiren Diffsinger v2.1/dsvocoder/vocoder.yaml": "performance/Nishiren/dsvocoder/vocoder.yaml",
+          "Nishiren Diffsinger v2.1/icon.png": "performance/Nishiren/icon.png",
+          "Nishiren Diffsinger v2.1/phonemizers/OU_BrapaPhonemizer.dll": "performance/Nishiren/phonemizers/OU_BrapaPhonemizer.dll",
+          "Nishiren Diffsinger v2.1/phonemizers/PRINTmovPhonemizers.dll": "performance/Nishiren/phonemizers/PRINTmovPhonemizers.dll",
+          "Nishiren Diffsinger v2.1/phonemizers/credit.txt": "performance/Nishiren/phonemizers/credit.txt",
+          "Nishiren Diffsinger v2.1/portrait.png": "performance/Nishiren/portrait.png"
+        }
+      },
+      {
+        "url": "https://raw.githubusercontent.com/Gardanana/Nishiren-AI-Diffsinger/487dfecf0ee2ca6fbc01a2dbfad7f94110336178/terms-of-service.md",
+        "file": "performance/Nishiren-terms.md",
+        "bytes": 2573,
+        "sha256": "aa82ed8f05b5d550777fa23760f34f5e4a245876d742868e4270406264dfe90c"
+      }
+    ],
+    "files": {
+      "performance/Nishiren/Kaeru.wav": [
+        1083238,
+        "5cf90c422dccce3db6f83397e9f728a2e5be8a6c45904891a9f0eb892fa5dd4d"
+      ],
+      "performance/Nishiren/README.txt": [
+        4594,
+        "0db2ae7d091ca74f62428bb30e0fa0bda897180aaf00bf4a12c936b432546207"
+      ],
+      "performance/Nishiren/art/Kayama(2P) AI by Gardanana.png": [
+        948821,
+        "2f4c2e8ded4989019ff12aee88a8d76a3b216b23eaa1f51e4ab9527285b01820"
+      ],
+      "performance/Nishiren/art/Kayama(2P) AI by Miroslav Haslerka.png": [
+        1013565,
+        "83d52453070699d2b811e16a7d12c7a6293fe85c4ba28ba9e2832c842301bfa2"
+      ],
+      "performance/Nishiren/art/Kayama(2P) AI by turboking.png": [
+        2066688,
+        "76495f929ed1fdd5d8deedf157eb2c66f25ad8f4f77906f923d4f07f88fe15aa"
+      ],
+      "performance/Nishiren/art/Nishiren AI by Chadee.png": [
+        1908790,
+        "40ec297a774c95602d3f4552242aeab51a98d6d55fa89a601fe0cced4f80ddc0"
+      ],
+      "performance/Nishiren/art/Nishiren AI by Gardanana.png": [
+        869084,
+        "2e18030e9e35d8db78d3c50900f1923e36d10baa8f0b76c0decff9dd39b0c512"
+      ],
+      "performance/Nishiren/art/Nishiren AI by Miroslav Haslerka.png": [
+        1017831,
+        "261af9b144ce1e84d27dc01a2cbd20985072ede4a49fbe3e78fd4907aadfd210"
+      ],
+      "performance/Nishiren/art/Nishiren AI by UpTown-P.png": [
+        1913952,
+        "7ef438386658e714b3a1a6e8b3f9d1ae9466a7a700321ecfe799f08c0ee4fba3"
+      ],
+      "performance/Nishiren/art/Nishiren AI by morinopome.png": [
+        1927291,
+        "8982b7afdb29a390f55fdaed8cd587d4d16f5f07374749fb6e879e7a4ad38048"
+      ],
+      "performance/Nishiren/art/Nishiren AI by wormwood_prod (new).png": [
+        6683207,
+        "70114eac794da2f82d38399eaf84c23e17dfad2b39d41fd7c5258ead400a264d"
+      ],
+      "performance/Nishiren/art/Nishiren AI by wormwood_prod.png": [
+        1806156,
+        "7e7e5a1bb71eed8d0b49fccbac0874d27a3a8e3bc33707a2c42365682e5b30ae"
+      ],
+      "performance/Nishiren/art/Nishiren AI chibi by NarzumR.png": [
+        3245855,
+        "ec2f342e257cd8bec8a5a3e30e3a9bebf4a0e3dbe8f40b2eed529bb841b33a4e"
+      ],
+      "performance/Nishiren/art/Nishiren AI chibi by sesamii_seed.png": [
+        2304956,
+        "c1bbcace62035c9b90c747822afe1217ec3f8876143eb8dfd8d56ba14b5e32b5"
+      ],
+      "performance/Nishiren/art/Nishiren AI ref sheet.png": [
+        1320296,
+        "7c247598ef04be1041914941b82eb361e0e207294623e5cd0e16abd9baa72bf4"
+      ],
+      "performance/Nishiren/art/Nishiren base ref sheet.png": [
+        1262963,
+        "30f290682d6f92e66530d00ca8fae99152d055f47cbe655052187ecd573c2b08"
+      ],
+      "performance/Nishiren/art/Nishiren logo.png": [
+        456044,
+        "91a0ee6e349e546448100a6f45d2a4d185a4d2a4315cce43c4482aca2e42ef13"
+      ],
+      "performance/Nishiren/character.txt": [
+        142,
+        "c6cf4c045e87683cd4450e33a827926f2942ea43969686c8416fe9a626bfcf97"
+      ],
+      "performance/Nishiren/character.yaml": [
+        489,
+        "9f4849530bf0d332a94982c300f9f22ae1046d6c307a48a1b59297cd86074309"
+      ],
+      "performance/Nishiren/dsconfig.yaml": [
+        874,
+        "cc6a59f5f32833ada856a48d5dfc0dd4a128935e10e695c5a7c32ebb54c12fb9"
+      ],
+      "performance/Nishiren/dsdur/dsconfig.yaml": [
+        359,
+        "4ec1fc178f3264d36918933b188e2d87499370e7b50daace7741bc55d6b1215d"
+      ],
+      "performance/Nishiren/dsdur/dsdict-brapa.yaml": [
+        17701,
+        "feb80c7a8366215cde0a85baa9964f8fb322c2b08305673be3d2218e160262e3"
+      ],
+      "performance/Nishiren/dsdur/dsdict-de-marzipan.yaml": [
+        18432,
+        "f44da8afdcbc533f314b6c27f17134866c66c0b4026bc88465ee9cd717ad34a1"
+      ],
+      "performance/Nishiren/dsdur/dsdict-en.yaml": [
+        3090483,
+        "2258e73dea331e46d7605085a8e3186be82d5aa119633f376158ea9b27441c1a"
+      ],
+      "performance/Nishiren/dsdur/dsdict-es.yaml": [
+        17606,
+        "1c284c8091ccecfa62342a17b10054e78e11c5b3383fbaf78f36184da2ccc0da"
+      ],
+      "performance/Nishiren/dsdur/dsdict-fil.yaml": [
+        17841,
+        "63514e81884188a22f9e6a82d73877cc93c65fff3292c7431c9ae7aa44230761"
+      ],
+      "performance/Nishiren/dsdur/dsdict-fr-millefeuille.yaml": [
+        17788,
+        "b289731b884d298d36a781888cec16fd46048d1d172dce569a4a9bacb2099568"
+      ],
+      "performance/Nishiren/dsdur/dsdict-id-printmov.yaml": [
+        17329,
+        "5981f07e7a6b61a2143cb55cc629655f3f6ef7a6262cceb64fd64700c30071fe"
+      ],
+      "performance/Nishiren/dsdur/dsdict-it.yaml": [
+        17497,
+        "0deb13e886c12c46456280fc78028a3ff31b8fa5d908be9cfb2db7e6382b2324"
+      ],
+      "performance/Nishiren/dsdur/dsdict-ja.yaml": [
+        37430,
+        "11bdf989272448cb5960ebcccfb1a68af4c39f34f64d3d19e6a9fe54d451abff"
+      ],
+      "performance/Nishiren/dsdur/dsdict-ko.yaml": [
+        758097,
+        "40b82157339c175db924a742001db2c33955ef04bfcdfa6cd7d9bdf904b1348c"
+      ],
+      "performance/Nishiren/dsdur/dsdict-pt.yaml": [
+        18733,
+        "c6f78d613218f4337de342f2182ab61b63beb6fc6b9a2a29026f81451a33fb66"
+      ],
+      "performance/Nishiren/dsdur/dsdict-ru-lunai.yaml": [
+        17726,
+        "57554c8f4cead450e348a461aa5ab9857ef4fe4cb31de0e87d125113404ef9f7"
+      ],
+      "performance/Nishiren/dsdur/dsdict-ru.yaml": [
+        18991,
+        "de4fc0ef143344a243d13651162e17422942298a4e6eae1fbba10082ac5964c5"
+      ],
+      "performance/Nishiren/dsdur/dsdict-th.yaml": [
+        17891,
+        "93d7b2e400be9c37af9b521619fb003175890d60645cd350dd1d4a949fabc736"
+      ],
+      "performance/Nishiren/dsdur/dsdict-zh.yaml": [
+        45981,
+        "5478ebade2c9a96304b67f3ddebd2ecc85342ea76d4df6abe99af36175b7dee3"
+      ],
+      "performance/Nishiren/dsdur/dsdict.yaml": [
+        52486,
+        "48575e5e256e0e5046b60835a6989290d7f624f69c0c82dbb665b4e632e5a676"
+      ],
+      "performance/Nishiren/dsdur/dur.onnx": [
+        13122791,
+        "1dde7a43b96ec87c4d8f9ecae130b57b71af76fdc9d60730455a5c2c9eaba409"
+      ],
+      "performance/Nishiren/dsdur/embeds/2P.emb": [
+        1024,
+        "b577c467d55b37a7bfe0cfb436dab48320d8d959379cbd32bbd79cf79599ee66"
+      ],
+      "performance/Nishiren/dsdur/embeds/Emotional.emb": [
+        1024,
+        "ad96047bd018641cba73d191936b1dce5eac2be775d3df584962696c9697d504"
+      ],
+      "performance/Nishiren/dsdur/embeds/Power.emb": [
+        1024,
+        "a7fee5e4836b07c42fceaf95973135a79d0acaa9ee5bb7ee67fed6063b423682"
+      ],
+      "performance/Nishiren/dsdur/embeds/Screamo.emb": [
+        1024,
+        "f9b5cb84702c60ba035afbd95c60b96de38e8680d72b7a222701fc19b8385e94"
+      ],
+      "performance/Nishiren/dsdur/embeds/Soft.emb": [
+        1024,
+        "4f434ab0dc20b61ac0efa0747407d9a4676bef3bdb4816f7b87ce3fcef57a4c9"
+      ],
+      "performance/Nishiren/dsdur/embeds/Standard.emb": [
+        1024,
+        "3969b13feb169fa31734d6e68ca5d863415e7af793d2361c563d698fa09e5d20"
+      ],
+      "performance/Nishiren/dsdur/embeds/Sweet.emb": [
+        1024,
+        "6bf7bf7ea9e87b6efceafee0dfc347785e4ecaa10664bc3d4cdbcbadfc9ad888"
+      ],
+      "performance/Nishiren/dsdur/languages.json": [
+        190,
+        "90a0986754120b0cfa594b6d4d1c24270a9b26fe03c0683cb952d0cda1c571a9"
+      ],
+      "performance/Nishiren/dsdur/linguistic.onnx": [
+        59386401,
+        "2e53ae750b1aa8312c9e48703eb68edead1a2fa573335fc18351fee8b54be426"
+      ],
+      "performance/Nishiren/dsdur/phonemes.json": [
+        8243,
+        "3525bd52260175d03c49bfbe708205c7d1fe10bb526be7afc1bed8d02d7ad85b"
+      ],
+      "performance/Nishiren/dsmain/acoustic.onnx": [
+        248178862,
+        "3909ceffef8f2c3eb00137af4b292a3683ff951b791e0c92f035c8099a256696"
+      ],
+      "performance/Nishiren/dsmain/dsdict.yaml": [
+        52486,
+        "48575e5e256e0e5046b60835a6989290d7f624f69c0c82dbb665b4e632e5a676"
+      ],
+      "performance/Nishiren/dsmain/embeds/2P.emb": [
+        1536,
+        "415838f64143ab40d2eb909b3147d4ec87cd4383d27fe924c7a55c14ee6b7a83"
+      ],
+      "performance/Nishiren/dsmain/embeds/Emotional.emb": [
+        1536,
+        "5a1e11117f2d083775b9ad60432bdb11335109e4b60c40872072203b2571bb62"
+      ],
+      "performance/Nishiren/dsmain/embeds/Power.emb": [
+        1536,
+        "6a167d025b420bb0fdc82ecbdf7b32c035ce85b5886aa576d2bed2293069d4f3"
+      ],
+      "performance/Nishiren/dsmain/embeds/Screamo.emb": [
+        1536,
+        "ab21270e740731a7f16ade65f741b1bf9d79daddffd674cf0d9d0060303220d8"
+      ],
+      "performance/Nishiren/dsmain/embeds/Soft.emb": [
+        1536,
+        "1365919f08f7f6c6818bab56894867b7888b0d2f0641fec78deb10f57472598d"
+      ],
+      "performance/Nishiren/dsmain/embeds/Standard.emb": [
+        1536,
+        "0839ef86f71bacf0a34310172e428bb35e70305658e12ffb08cd6d48530ca3a4"
+      ],
+      "performance/Nishiren/dsmain/embeds/Sweet.emb": [
+        1536,
+        "e8f39dc58d25ab1ec0eaf8f3963c3cd3e4ffdbdb87728c10179f708853cc5793"
+      ],
+      "performance/Nishiren/dsmain/languages.json": [
+        190,
+        "90a0986754120b0cfa594b6d4d1c24270a9b26fe03c0683cb952d0cda1c571a9"
+      ],
+      "performance/Nishiren/dsmain/phonemes.json": [
+        8243,
+        "fdc3fd7427ab11ae6c3c489ed009fb235bd6211e6dd038fc2ee0fc8ed94143c9"
+      ],
+      "performance/Nishiren/dspitch/dsconfig.yaml": [
+        385,
+        "a43ffd9f7d253a049a3218060918726dc0abb12d1ad5c27509a0f02ec1629d92"
+      ],
+      "performance/Nishiren/dspitch/dsdict.yaml": [
+        52486,
+        "48575e5e256e0e5046b60835a6989290d7f624f69c0c82dbb665b4e632e5a676"
+      ],
+      "performance/Nishiren/dspitch/embeds/2P.emb": [
+        1024,
+        "603e6544892819caee868f96628f757eb4028ec4be853b27c5d9d1ac548d28d1"
+      ],
+      "performance/Nishiren/dspitch/embeds/Emotional.emb": [
+        1024,
+        "838465d7282630e00336f4bf66f26990c30227241480fa5e8208cdc93520b100"
+      ],
+      "performance/Nishiren/dspitch/embeds/Power.emb": [
+        1024,
+        "f75f8b2ff63507db829f5abdf321a1cfba745e555ec08055313b210685e40f47"
+      ],
+      "performance/Nishiren/dspitch/embeds/Screamo.emb": [
+        1024,
+        "2f67e62f374f3b23b50093176fe91bd0f0949d49a1d3e7b56fb39c1e314b42df"
+      ],
+      "performance/Nishiren/dspitch/embeds/Soft.emb": [
+        1024,
+        "c2d082c28ff68b1f90407d4b18acb3ae7965da1ddc0ce9b8497fea91bbca2ce6"
+      ],
+      "performance/Nishiren/dspitch/embeds/Standard.emb": [
+        1024,
+        "79dd69e5524bf65e056d5078ffa4e167bf6df584b9189f6d02de2ede7ef0e151"
+      ],
+      "performance/Nishiren/dspitch/embeds/Sweet.emb": [
+        1024,
+        "85844de655c2ec70d37fa488b5a8263784010bcdbac9585bf607cf66be0b81c1"
+      ],
+      "performance/Nishiren/dspitch/languages.json": [
+        190,
+        "90a0986754120b0cfa594b6d4d1c24270a9b26fe03c0683cb952d0cda1c571a9"
+      ],
+      "performance/Nishiren/dspitch/linguistic.onnx": [
+        58916462,
+        "a70e50d842200d991bfceb5f536528c2bb9ecb5ee19163ffe18a688795ac1893"
+      ],
+      "performance/Nishiren/dspitch/phonemes.json": [
+        7837,
+        "67bb95ae819015a4dde0dda705cc6a5baa5542a81248ac7b3f01143d08761d54"
+      ],
+      "performance/Nishiren/dspitch/pitch.onnx": [
+        91328173,
+        "a793e0171f21309dd943a14c5f0d472a98105a75176ad0b1b81fe068c824ca78"
+      ],
+      "performance/Nishiren/dsvariance/dsconfig.yaml": [
+        448,
+        "d7ed21ee042806d67af23d2030449355e9ea8fef5ff2e381fbad4069817d791a"
+      ],
+      "performance/Nishiren/dsvariance/dsdict.yaml": [
+        52486,
+        "48575e5e256e0e5046b60835a6989290d7f624f69c0c82dbb665b4e632e5a676"
+      ],
+      "performance/Nishiren/dsvariance/embeds/2P.emb": [
+        1024,
+        "f84309b7dd395d52e20d1c0130702e0ad895e2f9fbd42827e24352498562ce7d"
+      ],
+      "performance/Nishiren/dsvariance/embeds/Emotional.emb": [
+        1024,
+        "246028438c604cc7f42ae116bddd69a8223698f869dd6f903bc8e9921d797cf2"
+      ],
+      "performance/Nishiren/dsvariance/embeds/Power.emb": [
+        1024,
+        "54fc77e66f9589602ff865621f8335f458db5bc3418aaac2dd014a48af5bd0c0"
+      ],
+      "performance/Nishiren/dsvariance/embeds/Screamo.emb": [
+        1024,
+        "e4cd6b41559a39010c9f388ba7207c1f33f6525650e13d5eb76218981f94f678"
+      ],
+      "performance/Nishiren/dsvariance/embeds/Soft.emb": [
+        1024,
+        "71730a117c6136576760ac2f4f7355e199a65bdf29eb2c244d25d7cb88210e1f"
+      ],
+      "performance/Nishiren/dsvariance/embeds/Standard.emb": [
+        1024,
+        "688c32600e44f384f211f24e07efca747a6577f9d49706c292751d4d2fb8b440"
+      ],
+      "performance/Nishiren/dsvariance/embeds/Sweet.emb": [
+        1024,
+        "18896d0d2ff85007ff0260ab13db43ccb227a05de55b1fb35c48f539acde9816"
+      ],
+      "performance/Nishiren/dsvariance/languages.json": [
+        190,
+        "90a0986754120b0cfa594b6d4d1c24270a9b26fe03c0683cb952d0cda1c571a9"
+      ],
+      "performance/Nishiren/dsvariance/linguistic.onnx": [
+        59381400,
+        "704b42b57c45817199f8b40c24799517acab0555166261fd444c79ea03883075"
+      ],
+      "performance/Nishiren/dsvariance/phonemes.json": [
+        8243,
+        "dfdc01925b8d4fd4fc2b9a57f915cd4fcc05eee2d16132cb69e1500e8fae11a4"
+      ],
+      "performance/Nishiren/dsvariance/variance.onnx": [
+        54528169,
+        "528065e6147195a92d0c89526990775c51e8e1389bd7e896c6ef4abdd101c976"
+      ],
+      "performance/Nishiren/dsvocoder/credit.txt": [
+        109,
+        "22f532565ad90a6582f43903f111f38a4c1354047b811b8546013cfa8378ce4f"
+      ],
+      "performance/Nishiren/dsvocoder/gda_pc-hifigan.onnx": [
+        56616583,
+        "dba2bbab24362eccb814ce0b925f4f0faa85c0a61c97a8b6c0b032f5c22429a1"
+      ],
+      "performance/Nishiren/dsvocoder/vocoder.yaml": [
+        217,
+        "1aa114d53fde1ac32fb64a55bf2fd5454d75aee3316a32dffa72d712a48a4a61"
+      ],
+      "performance/Nishiren/icon.png": [
+        224863,
+        "7cc53702aae677c5554f64504f0f4d4b2a70c33f620b6b92c7d9abc1e37bdcde"
+      ],
+      "performance/Nishiren/phonemizers/OU_BrapaPhonemizer.dll": [
+        1464320,
+        "4766c47bbec35efd8f11614ec0ba96626574da3647ab5b4cc153742678b55ce1"
+      ],
+      "performance/Nishiren/phonemizers/PRINTmovPhonemizers.dll": [
+        17055232,
+        "b61cb02454c16cbc9975679478f3828125942fabecd01fd74b0e1b89626d7973"
+      ],
+      "performance/Nishiren/phonemizers/credit.txt": [
+        170,
+        "c40c4e647d45517da36ecc9eeaf5038058c7f2eda5235a951a6247599c250b73"
+      ],
+      "performance/Nishiren/portrait.png": [
+        141110,
+        "82f6f6705e8db85116e43c3a7055d8d737087f492bc417780dd4e169bdb2873b"
+      ],
+      "performance/Nishiren-terms.md": [
+        2573,
+        "aa82ed8f05b5d550777fa23760f34f5e4a245876d742868e4270406264dfe90c"
+      ]
+    }
+  },
+  "pitch": {
+    "title": "Vocal pitch",
+    "about": "RMVPE follows the singing pitch during word edits and voice conversion.",
+    "license": "RVC model repository · MIT",
+    "terms": "https://huggingface.co/lj1995/VoiceConversionWebUI",
+    "requires": [],
+    "sources": [
+      {
+        "url": "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/e6d0c1a17da07c33557852f9dfa2bd44cc75737d/rmvpe.onnx",
+        "file": "performance/RVC/rmvpe.onnx",
+        "bytes": 361688443,
+        "sha256": "5370e71ac80af8b4b7c793d27efd51fd8bf962de3a7ede0766dac0befa3660fd"
+      }
+    ],
+    "files": {
+      "performance/RVC/rmvpe.onnx": [
+        361688443,
+        "5370e71ac80af8b4b7c793d27efd51fd8bf962de3a7ede0766dac0befa3660fd"
+      ]
+    }
+  },
+  "rvc": {
+    "title": "Voice conversion",
+    "about": "RVC v2 and HuBERT for local conversion of a CHiAKi guide. Only use authorized voice material.",
+    "license": "RVC · MIT · see HuBERT notice",
+    "terms": "https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI",
+    "requires": [
+      "pitch",
+      "chiaki"
+    ],
+    "sources": [
+      {
+        "url": "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/e6d0c1a17da07c33557852f9dfa2bd44cc75737d/pretrained_v2/f0G32k.pth",
+        "file": "performance/RVC/G.pth",
+        "bytes": 73950049,
+        "sha256": "2332611297b8d88c7436de8f17ef5f07a2119353e962cd93cda5806d59a1133d"
+      },
+      {
+        "url": "https://download.pytorch.org/torchaudio/models/hubert_fairseq_base_ls960.pth",
+        "file": "performance/RVC/hubert.pth",
+        "bytes": 377565405,
+        "sha256": "2809382725ea3b9b3d62c8e94168d7587923603cca5e05e50ed3fb65502c5b75"
+      }
+    ],
+    "files": {
+      "performance/RVC/G.pth": [
+        73950049,
+        "2332611297b8d88c7436de8f17ef5f07a2119353e962cd93cda5806d59a1133d"
+      ],
+      "performance/RVC/hubert.pth": [
+        377565405,
+        "2809382725ea3b9b3d62c8e94168d7587923603cca5e05e50ed3fb65502c5b75"
+      ]
+    }
+  },
+  "studio": {
+    "title": "Studio words",
+    "about": "SoulX-Singer and its English runtime let you re-sing a word inside a generated performance.",
+    "license": "SoulX-Singer · Apache-2.0",
+    "terms": "https://huggingface.co/Soul-AILab/SoulX-Singer",
+    "requires": [
+      "dictionary",
+      "pitch",
+      "band"
+    ],
+    "sources": [
+      {
+        "url": "https://huggingface.co/Soul-AILab/SoulX-Singer/resolve/40493ad90286056c7a9095035164434a79daa8c9/model.pt",
+        "file": "performance/SoulX/model.pt",
+        "bytes": 2818092278,
+        "sha256": "447eaf41f91a6b6659d55e9ec3c9b809221724fb8592aebaec35a23751a5b500"
+      },
+      {
+        "url": "https://huggingface.co/Soul-AILab/SoulX-Singer/resolve/40493ad90286056c7a9095035164434a79daa8c9/config.yaml",
+        "file": "performance/SoulX/config.yaml",
+        "bytes": 579,
+        "sha256": "d164c978dde6f57e1075bc21ef5f9b7b27895267f35b735cebe863418492be38"
+      },
+      {
+        "url": "https://api.github.com/repos/Soul-AILab/SoulX-Singer/tarball/81aeb3ae772c70093c3de74dc23c92d983801ae4",
+        "bytes": 12975406,
+        "sha256": "d2f62c288896186a0d98a9338d0e6be58f168689cc1cb4827e063393720eb6b5",
+        "tar": {
+          "Soul-AILab-SoulX-Singer-81aeb3a/LICENSE": "performance/SoulX/LICENSE",
+          "Soul-AILab-SoulX-Singer-81aeb3a/README.md": "performance/SoulX/README.md",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/__init__.py": "performance/SoulX/lib/soulxsinger/__init__.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/config/soulxsinger.yaml": "performance/SoulX/lib/soulxsinger/config/soulxsinger.yaml",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/models/modules/convnext.py": "performance/SoulX/lib/soulxsinger/models/modules/convnext.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/models/modules/decoder.py": "performance/SoulX/lib/soulxsinger/models/modules/decoder.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/models/modules/flow_matching.py": "performance/SoulX/lib/soulxsinger/models/modules/flow_matching.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/models/modules/llama.py": "performance/SoulX/lib/soulxsinger/models/modules/llama.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/models/modules/mel_transform.py": "performance/SoulX/lib/soulxsinger/models/modules/mel_transform.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/models/modules/vocoder.py": "performance/SoulX/lib/soulxsinger/models/modules/vocoder.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/models/modules/whisper_encoder.py": "performance/SoulX/lib/soulxsinger/models/modules/whisper_encoder.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/models/soulxsinger.py": "performance/SoulX/lib/soulxsinger/models/soulxsinger.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/models/soulxsinger_svc.py": "performance/SoulX/lib/soulxsinger/models/soulxsinger_svc.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/utils/audio_utils.py": "performance/SoulX/lib/soulxsinger/utils/audio_utils.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/utils/data_processor.py": "performance/SoulX/lib/soulxsinger/utils/data_processor.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/utils/file_utils.py": "performance/SoulX/lib/soulxsinger/utils/file_utils.py",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/utils/phoneme/phone_set.json": "performance/SoulX/lib/soulxsinger/utils/phoneme/phone_set.json",
+          "Soul-AILab-SoulX-Singer-81aeb3a/soulxsinger/utils/pitch_utils.py": "performance/SoulX/lib/soulxsinger/utils/pitch_utils.py"
+        }
+      }
+    ],
+    "files": {
+      "performance/SoulX/model.pt": [
+        2818092278,
+        "447eaf41f91a6b6659d55e9ec3c9b809221724fb8592aebaec35a23751a5b500"
+      ],
+      "performance/SoulX/config.yaml": [
+        579,
+        "d164c978dde6f57e1075bc21ef5f9b7b27895267f35b735cebe863418492be38"
+      ],
+      "performance/SoulX/LICENSE": [
+        11357,
+        "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      ],
+      "performance/SoulX/README.md": [
+        10296,
+        "886dc06a01a442c863498adf32aa0ef90108726eb0866661af86082ac8f5163a"
+      ],
+      "performance/SoulX/lib/soulxsinger/__init__.py": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ],
+      "performance/SoulX/lib/soulxsinger/config/soulxsinger.yaml": [
+        579,
+        "d164c978dde6f57e1075bc21ef5f9b7b27895267f35b735cebe863418492be38"
+      ],
+      "performance/SoulX/lib/soulxsinger/models/modules/convnext.py": [
+        1517,
+        "8aa5109a43499f38658f0b48a64302794d8b8df760e870118bd6a15360358a83"
+      ],
+      "performance/SoulX/lib/soulxsinger/models/modules/decoder.py": [
+        1021,
+        "e46bdbcb4be86ff6cc212e4d90788034e435070e7a18ab1ed73dabf183eb72dc"
+      ],
+      "performance/SoulX/lib/soulxsinger/models/modules/flow_matching.py": [
+        15214,
+        "c6aa218264e46c9c9ff95ee1274c994742169e2aabb17aa98f4ec347a72243e4"
+      ],
+      "performance/SoulX/lib/soulxsinger/models/modules/llama.py": [
+        13762,
+        "f033577faa1351cc80ec1ba263cb70d4741489a6139ade0a5442e77ed56abbc8"
+      ],
+      "performance/SoulX/lib/soulxsinger/models/modules/mel_transform.py": [
+        4429,
+        "d0bbc1907611e03f49f5756d7b4aa0f53340d309acdb1388d92bdfc959f2c015"
+      ],
+      "performance/SoulX/lib/soulxsinger/models/modules/vocoder.py": [
+        36065,
+        "ce8c1dd848a981eca42af4df78db01bd0da5eed8f27621e73eb2ea742757aa45"
+      ],
+      "performance/SoulX/lib/soulxsinger/models/modules/whisper_encoder.py": [
+        2668,
+        "1d7e8f8be199a8e3664842541241c31f47c259d836047f7a188527a8035a8683"
+      ],
+      "performance/SoulX/lib/soulxsinger/models/soulxsinger.py": [
+        8015,
+        "7571a7baf845a02c5a2f4f4b891783e7dcbcad1d5772fa205685cf8e4e4a4405"
+      ],
+      "performance/SoulX/lib/soulxsinger/models/soulxsinger_svc.py": [
+        14973,
+        "6358e79823d5cd49794c9484f78bf27ccd8338df13c8f8a74e4ff1c9b8240655"
+      ],
+      "performance/SoulX/lib/soulxsinger/utils/audio_utils.py": [
+        628,
+        "bc9c5dd6914702eca911b0845879b40849b3a6ee111ab6846e6ab837622f62cb"
+      ],
+      "performance/SoulX/lib/soulxsinger/utils/data_processor.py": [
+        6679,
+        "14baf4c7784cea85bd58f0c29bd504d3ae46809931c0d40b16183a39581290cb"
+      ],
+      "performance/SoulX/lib/soulxsinger/utils/file_utils.py": [
+        2396,
+        "92d85ccfba78b03a14dc8cbe4ebbcb24390ef0f21c0b74308fea2aae751f96d5"
+      ],
+      "performance/SoulX/lib/soulxsinger/utils/phoneme/phone_set.json": [
+        44629,
+        "1f28c4fdf8e9b68af42ef706b92b7fa86eb857555610ba271d84148776d5c3b8"
+      ],
+      "performance/SoulX/lib/soulxsinger/utils/pitch_utils.py": [
+        4630,
+        "9efd749c7d3df17f27f39c8a73ee4228c713e3202359fe1411bc12a482c73023"
+      ]
+    },
+    "libraries": "soul.txt"
+  },
+  "tone": {
+    "title": "Match tone",
+    "about": "WavLM helps balance vocal colour. Its score is a fit of that adjustment.",
+    "license": "See WavLM model card",
+    "terms": "https://huggingface.co/microsoft/wavlm-base-plus-sv",
+    "requires": [],
+    "sources": [
+      {
+        "url": "https://huggingface.co/microsoft/wavlm-base-plus-sv/resolve/feb593a6c23c1cc3d9510425c29b0a14d2b07b1e/config.json",
+        "file": "performance/WavLM/config.json",
+        "bytes": 58639,
+        "sha256": "c6ac8c0ce55b18d4612677931036fe5ce78093e87361c552a173f00a0bb07514"
+      },
+      {
+        "url": "https://huggingface.co/microsoft/wavlm-base-plus-sv/resolve/feb593a6c23c1cc3d9510425c29b0a14d2b07b1e/pytorch_model.bin",
+        "file": "performance/WavLM/pytorch_model.bin",
+        "bytes": 404547053,
+        "sha256": "e906bce2fa42fb497a1d1a9ecf81548adb7e03b12a5644e32d2f42f0d6500fad"
+      }
+    ],
+    "files": {
+      "performance/WavLM/config.json": [
+        58639,
+        "c6ac8c0ce55b18d4612677931036fe5ce78093e87361c552a173f00a0bb07514"
+      ],
+      "performance/WavLM/pytorch_model.bin": [
+        404547053,
+        "e906bce2fa42fb497a1d1a9ecf81548adb7e03b12a5644e32d2f42f0d6500fad"
+      ]
+    }
+  },
+  "review": {
+    "title": "Voice comparison",
+    "about": "WeSpeaker compares a replacement to the reference separately from the tone filter.",
+    "license": "WeSpeaker · CC BY 4.0",
+    "terms": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM",
+    "requires": [],
+    "sources": [
+      {
+        "url": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/f0c48c298fd835726c27956a5d617bad7115627e/voxceleb_resnet34_LM.onnx",
+        "file": "performance/voxceleb_resnet34_LM.onnx",
+        "bytes": 26530309,
+        "sha256": "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"
+      }
+    ],
+    "files": {
+      "performance/voxceleb_resnet34_LM.onnx": [
+        26530309,
+        "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"
+      ]
+    }
+  },
+  "phones": {
+    "title": "Pronunciation checks",
+    "about": "Compare an English recording with its intended phonemes.",
+    "license": "Apache-2.0",
+    "terms": "https://huggingface.co/vksbhandary/pronunciation-en",
+    "requires": [],
+    "sources": [],
+    "files": {
+      "performance/WordPhones/LICENSE": [
+        11358,
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      ],
+      "performance/WordPhones/NOTICE": [
+        612,
+        "571b1274605a081b37843bfe08a4455ce03b23d647df28b34da1117ed837593e"
+      ],
+      "performance/WordPhones/README.md": [
+        4728,
+        "f9308c0c551fd2bde5dfeb0ca1fbf1ef285b753e878514fee252bad437353b0d"
+      ],
+      "performance/WordPhones/installed.json": [
+        661,
+        "b9fee98e141440331cba481ec54e526d559f0423af8cdce911a2f0f9a9623a05"
+      ],
+      "performance/WordPhones/model.int8.onnx": [
+        317184449,
+        "ca77c146b9cb568ae173d327ef3cf72e7f09a147ab829d572f8eba2ad28b2508"
+      ],
+      "performance/WordPhones/model_config.json": [
+        1042,
+        "d7a7e662b14e96d26802e4153eaa0e900b5bfe2f6c7aa18abc1952bddb9bd3f8"
+      ],
+      "performance/WordPhones/vocab.json": [
+        1587,
+        "f5481b0a50d50e024233be364e5518270ccc5447dea9e0fd01525f0478cab458"
+      ]
+    },
+    "installer": "vocal-tools/install_vocal_tools.py",
+    "directory": "performance/WordPhones"
+  },
+  "speech": {
+    "title": "Pronunciation from speech",
+    "about": "Qwen3-TTS Base can supply an optional spoken guide for the singer.",
+    "license": "Apache-2.0",
+    "terms": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+    "requires": [
+      "phones"
+    ],
+    "sources": [],
+    "files": {
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/README.md": [
+        3640,
+        "181187b6057906bd960bc7f938d0b7a16652509776a0d52c4885b4ae5ccda0ea"
+      ],
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/config.json": [
+        4494,
+        "2e714c787c8edb98b05432685cddb634add2de4d4e645f653d68251ef72ba011"
+      ],
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/generation_config.json": [
+        245,
+        "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa"
+      ],
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/installed.json": [
+        2781,
+        "e69e07b6f408546de27e449f9fbd5e579f9afbd059c4cb3150246abe13728b80"
+      ],
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/merges.txt": [
+        1671839,
+        "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"
+      ],
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/model.safetensors": [
+        1829344272,
+        "180b3b10eb1c9f1b4db7806d5475bae3071c0243c299d49926bab1da3b6946f6"
+      ],
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/preprocessor_config.json": [
+        127,
+        "efdde1022ea9d76928bf7a9cd53139138f5ba2e466e837f08f6105ab1af1c119"
+      ],
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/speech_tokenizer/config.json": [
+        2336,
+        "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167"
+      ],
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/speech_tokenizer/configuration.json": [
+        76,
+        "6bc26d64eb5024b4d1dab5a52371958b429256d6c9d59787f1f5294a54e0cebd"
+      ],
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/speech_tokenizer/model.safetensors": [
+        682293092,
+        "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
+      ],
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/speech_tokenizer/preprocessor_config.json": [
+        234,
+        "fcb3805e597e786d4067706e602f6688524640f8d3396790e2e09b5942fcbdfb"
+      ],
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/tokenizer_config.json": [
+        7344,
+        "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670"
+      ],
+      "performance/Qwen3-TTS-12Hz-0.6B-Base/vocab.json": [
+        2776833,
+        "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+      ]
+    },
+    "installer": "vocal-tools/install_vocal_tools.py",
+    "directory": "performance/Qwen3-TTS-12Hz-0.6B-Base"
+  },
+  "reader": {
+    "title": "Independent lyric check",
+    "about": "Qwen3-ASR reads selected clips on the CPU.",
+    "license": "Apache-2.0",
+    "terms": "https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf",
+    "requires": [],
+    "sources": [],
+    "files": {
+      "performance/Qwen3-ASR-1.7B-hf/installed.json": [
+        1682,
+        "e83b5c4abb8e8dc1a000e3ed487cc59e660a225d69330fd5dd38de817268663e"
+      ],
+      "performance/Qwen3-ASR-1.7B-hf/model/README.md": [
+        16538,
+        "427b9a6a4a32477e9df8790ef92f5cbcde790ee148ee5dd8c36f77d9556998a2"
+      ],
+      "performance/Qwen3-ASR-1.7B-hf/model/chat_template.jinja": [
+        1434,
+        "f50e6b694fbf4a683206e37869990d68333fe95d285730f084c838a34b0d98c2"
+      ],
+      "performance/Qwen3-ASR-1.7B-hf/model/config.json": [
+        2399,
+        "117ac8e63e2af7cae3665e5a632d6eb03f5f384915519ceb6403c15ec6533f63"
+      ],
+      "performance/Qwen3-ASR-1.7B-hf/model/generation_config.json": [
+        165,
+        "9939fc9388b79bd70757f938b87381e817173d6a6158f5af6506c0b73e775c3c"
+      ],
+      "performance/Qwen3-ASR-1.7B-hf/model/model.safetensors": [
+        4076193080,
+        "2db53c7d81bd9b8cbc6a074e89be2c968a0d373fb4ee68bb1b1e14f7042dfee1"
+      ],
+      "performance/Qwen3-ASR-1.7B-hf/model/processor_config.json": [
+        487,
+        "bc0b230081b44e629dd5b9045b78495615c1831b4b9f4cffe97bd37e82a6156a"
+      ],
+      "performance/Qwen3-ASR-1.7B-hf/model/tokenizer.json": [
+        11429653,
+        "fe1fad59be22a41ee293363fcf95fdedbc7c93f3b49270b1d2e18bd1399a7a05"
+      ],
+      "performance/Qwen3-ASR-1.7B-hf/model/tokenizer_config.json": [
+        998,
+        "945e980986de2ca7768f3326bfdbb4fbea3406f972b8ae0be233089f2b253c11"
+      ]
+    },
+    "installer": "lyric-reader/install_lyric_check.py",
+    "directory": "performance/Qwen3-ASR-1.7B-hf"
+  },
+  "guide": {
+    "title": "Phrase voice",
+    "about": "YingMusic-Singer-Plus by ASLP-lab. Powered by Stability AI. Review the separate VAE terms.",
+    "license": "CC BY 4.0 · Stability AI Community License for VAE",
+    "terms": "https://github.com/ASLP-lab/YingMusic-Singer-Plus",
+    "requires": [
+      "studio"
+    ],
+    "sources": [],
+    "files": {
+      "performance/YingMusic-Singer-Plus/LICENSE-STABILITY": [
+        11851,
+        "245a9b611c6465504418b53d111b881dc08d18c1710499870ec7c030b8f18230"
+      ],
+      "performance/YingMusic-Singer-Plus/Notice.txt": [
+        1117,
+        "8197f4c435e0c2f720cd8e81fda090ba5227069c9bd05be5fd6b99d3d58a3e71"
+      ],
+      "performance/YingMusic-Singer-Plus/YingMusic-LICENSE": [
+        1292,
+        "943b146ced10ef29c50c75f9fd83f8e7e53680e15a28b509d766df2815cb2126"
+      ],
+      "performance/YingMusic-Singer-Plus/installed.json": [
+        93,
+        "92b95911584bfaaea8377d731506e5f29e6009f008cf4f8b2a9a7122aa5893bf"
+      ],
+      "performance/YingMusic-Singer-Plus/model.safetensors": [
+        2910134776,
+        "b32dc225a6cfff37f2252b7d3b60cbf536f656de349eba6d5b773aa5f5b780e4"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/LICENSE": [
+        1292,
+        "943b146ced10ef29c50c75f9fd83f8e7e53680e15a28b509d766df2815cb2126"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/LICENSE-STABILITY": [
+        11851,
+        "245a9b611c6465504418b53d111b881dc08d18c1710499870ec7c030b8f18230"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/README.md": [
+        12740,
+        "6afc4aa4d5eb8e592479a017ddbc01d30d43cfb5f5033443c76401fa4f33923f"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/config/YingMusic_Singer.yaml": [
+        2417,
+        "e378b3b0891e82b0b03a2e183adca292c7c17e7fbd9bec9acfe426a3596f567d"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/melody/Gconform.py": [
+        8909,
+        "2da196104e95bb6e91e516b750ed1180d8ea9b066f1d207dcad772b792430314"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/melody/Gconv.py": [
+        1727,
+        "3e5b46037b69473abbfd0ccc8ad41695ec686c2233b7c868cf7ee6cc310539f2"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/melody/SmoothMelody.py": [
+        4984,
+        "e4f2f23da8cb8dc128aa75d663991fab7a044688ee175c1216b4428d7e0a27b1"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/melody/midi_extractor.py": [
+        7068,
+        "b5a7a8663ba9a9a8eda5fad9ca201622063deaea25415d0ee69b8e32f89fadd5"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/models/__init__.py": [
+        21,
+        "cddb4461a231b4b51634466a26af44825d30cb62fab09be0b4fa77e9739b3088"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/models/dit.py": [
+        15474,
+        "9d5364223139ff517ce4734ab8c8540021497883be93217edec13a731958ee8d"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/models/model.py": [
+        14819,
+        "a2e6f811955fe8795123f8f98a738f28c84717149275485e6753eeaf43dd49de"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/models/modules.py": [
+        30910,
+        "f947da510fc2d490ee95614c9b98926ecf737270f674ccece10158cefc91fcb6"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/utils/common.py": [
+        10471,
+        "2c21a189c732607a788f645f11665bbcea59fe3df6761f92f2db41eba2983025"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/utils/f5_tts/g2p/g2p/vocab.json": [
+        5802,
+        "0f5c44e05f79df8ae4fd77d7772950436a8bacc83d134fdf0ae3c72412b5676a"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/utils/lrc_align.py": [
+        2642,
+        "00da7d93868e7ec7443b84fd1a46bcd43dd9eab470b94f1f8cf28c1d1c5022e3"
+      ],
+      "performance/YingMusic-Singer-Plus/runtime/src/YingMusicSinger/utils/mel_spectrogram.py": [
+        3002,
+        "f47791b3100c2bf906930a6f5bcdaf58bbd52eb84a3c0b81ab1e95ca5186e346"
+      ]
+    },
+    "installer": "phrase-voice/install_phrase_voice.py",
+    "directory": "performance/YingMusic-Singer-Plus"
+  }
+}

@@ -9,6 +9,7 @@ HERE = Path(__file__).resolve().parent
 # The isolated launcher does not add the application's own directory.
 sys.path.insert(0,str(HERE))
 import stem_audio
+import setup_dialog, requirements_check as setup_check, model_store
 import word_edits, word_dialog, word_report, sheet_editor, word_library, word_samples
 sys.path.pop(0)
 APP = Path.home() / ".local/share/scorework"
@@ -1176,7 +1177,9 @@ class Studio(QMainWindow):
         self.recent = button("History", self.openHistory, "ghost")
         self.add = button("＋  Add files", self.pick, "primary")
         self.help = button("Help", self.showHelp, "ghost")
-        for w in (self.help, self.recent, self.add):
+        self.modelsButton = button("Models", self.openModels, "ghost",
+                                   "Check this computer, install packs or verify files")
+        for w in (self.modelsButton, self.help, self.recent, self.add):
             top.addWidget(w)
         root.addWidget(bar)
         body = box(gap=0, h=True)
@@ -1320,7 +1323,7 @@ class Studio(QMainWindow):
             "Compute",
             combo([("Auto", "auto"), ("Vulkan", "vulkan"), ("CPU", "cpu")]),
             "S",
-            "Auto uses your Radeon GPU first, with CPU fallback.",
+            "Auto tries Vulkan first, then falls back to CPU.",
         )
         self.song_options = {}
         for key, title, tip in [
@@ -1528,8 +1531,9 @@ class Studio(QMainWindow):
         main.addWidget(self.progress)
         main.addLayout(row((self.status, 1), self.queueBtn, self.cancel))
         self.player.hide()
-        self.select("Piano")
-        self.message("All models installed  ·  No network required")
+        self.setupInfo = setup_check.report(APP)
+        self.select("Piano" if self.setupInfo["models"]["piano"]["state"] == "ready" else "Instrument")
+        self.message(setup_check.summary(self.setupInfo))
         self.fitTimer = QTimer(self)
         self.fitTimer.setSingleShot(True)
         self.fitTimer.timeout.connect(self.render)
@@ -2213,10 +2217,10 @@ class Studio(QMainWindow):
         self.batch = self.options()
         self.player.pause()
         if quick.isChecked():
-            self.begin(dict(mode="Resing",session=str(self.result),source=str(self.source),singer="rvc_ref"))
+            self.startChecked(dict(mode="Resing",session=str(self.result),source=str(self.source),singer="rvc_ref"))
             return
         stereo=detail.isChecked()
-        self.begin(dict(mode="Resing" if reuse.isChecked() else "Generate", session=str(self.result), source=str(self.source),
+        self.startChecked(dict(mode="Resing" if reuse.isChecked() else "Generate", session=str(self.result), source=str(self.source),
                         lyrics=choice.currentData()!="off",fresh_lyrics=choice.currentData()=="fresh",
                         automatic_words=choice.currentData()=="automatic",latest_words=choice.currentData()=="latest",full_stereo=stereo,
                         double_check=self.song_options["double_check"].isChecked(),
@@ -2659,14 +2663,18 @@ class Studio(QMainWindow):
                     except (ValueError,OSError,KeyError,TypeError) as exc:
                         notice.setText(str(exc))
                         return
+                request = dict(mode="LyricEdit",source=str(self.source),session=str(self.result),new_text=text,
+                    sheet_melody=chosenMelody(),
+                    keep_from=keepSource if keepAudio.isChecked() and editVoice.currentData()=="word_studio" else None,
+                    words_only=narrow.isChecked(),singer=editVoice.currentData(),cuts=cuts,match_tone=fit.isChecked(),check_words=checkWords.isChecked())
+                if not self.checkSetup(request):
+                    notice.setText("Setup incomplete. Your edits are still here.")
+                    return
                 dialog.accept()
                 self.errors=[]
                 self.batch=self.options()
                 self.player.pause()
-                self.begin(dict(mode="LyricEdit",source=str(self.source),session=str(self.result),new_text=text,
-                    sheet_melody=chosenMelody(),
-                    keep_from=keepSource if keepAudio.isChecked() and editVoice.currentData()=="word_studio" else None,
-                    words_only=narrow.isChecked(),singer=editVoice.currentData(),cuts=cuts,match_tone=fit.isChecked(),check_words=checkWords.isChecked()))
+                self.begin(request)
             helpText=label("","sub",True)
             applyMelody=QCheckBox("Use sheet pitches")
             applyMelody.setToolTip("Change the lead pitch on existing lyric notes, using the original word timing. The instrumental parts stay unchanged.")
@@ -3061,12 +3069,79 @@ class Studio(QMainWindow):
         self.zoom = max(0.45, min(3, self.zoom * factor)) if factor else 1
         self.render()
 
+    def openModels(self, key=None):
+        if self.job:
+            self.message("Finish or cancel the current job before changing model packs.")
+            return
+        dialog = setup_dialog.ModelDialog(self, APP, key if isinstance(key, str) else None)
+        dialog.exec()
+        self.setupInfo = setup_check.report(APP)
+        self.message(setup_check.summary(self.setupInfo))
+        dialog.deleteLater()
+
+    def checkSetup(self, options):
+        self.setupInfo = setup_check.report(APP)
+        if setup_check.failures(self.setupInfo):
+            self.openModels("computer")
+            if setup_check.failures(self.setupInfo):
+                return False
+        mode = options["mode"]
+        has_stems = mode == "Generate" and self.result and stem_audio.complete(self.result)
+        seen = set()
+        while True:
+            missing = setup_check.needs(options, self.setupInfo, has_stems=has_stems)
+            extras = setup_check.recommended(options, self.setupInfo)
+            if not missing and not extras:
+                return True
+            state = (tuple(missing), tuple(extras))
+            if state in seen:
+                return False
+            seen.add(state)
+            pack = (missing or extras)[-1]
+            if mode == "Song" and options.get("stem", "mix") == "mix" and options.get("lyrics"):
+                pack = "reconstruct" if options.get("full_stereo") else "song-lyrics"
+            elif mode == "Generate" and options.get("full_stereo") and options.get("lyrics"):
+                pack = "reconstruct"
+            elif options.get("singer") == "word_studio":
+                pack = "edit-words"
+            piano_only = missing == ["piano"] and not self.midi()
+            if not missing or piano_only:
+                names = ", ".join(model_store.CATALOG[k]["title"] for k in (missing or extras))
+                box = QMessageBox(self)
+                box.setWindowTitle("Optional models")
+                box.setText("Missing packs · " + names)
+                box.setInformativeText(
+                    "You can still export performance MIDI from the recording." if piano_only else
+                    "You can continue without the unavailable features. This applies to this run only.")
+                setup = box.addButton("Open Models", QMessageBox.ButtonRole.AcceptRole)
+                partial = box.addButton("MIDI only" if piano_only else "Continue without", QMessageBox.ButtonRole.ActionRole)
+                box.addButton(QMessageBox.StandardButton.Cancel)
+                box.setDefaultButton(setup)
+                box.exec()
+                if box.clickedButton() is partial:
+                    if piano_only:
+                        options["performance_only"] = True
+                    if "song" in extras:
+                        options["companion"] = False
+                    if "stems" in extras:
+                        options.update(keep_parts=False, song_timing=False, song_lead=False)
+                    if "lyrics" in extras:
+                        options["lyrics"] = False
+                    return True
+                if box.clickedButton() is not setup:
+                    return False
+            self.openModels(pack)
+
     def launch(self):
         if self.job or not self.source:
             return
         self.errors = []
         self.batch = self.options()
-        self.begin(self.batch)
+        self.startChecked(self.batch)
+
+    def startChecked(self, options):
+        if self.checkSetup(options):
+            self.begin(options)
 
     def begin(self, o):
         self.editCues.setEnabled(False)
@@ -3176,6 +3251,7 @@ class Studio(QMainWindow):
             self.countQueue()
             o = dict(self.batch, source=str(self.source))
             o.pop("reuse", None)
+            o.pop("performance_only", None)
             if self.midi():
                 o.update(mode="Piano", stem="mix", companion=False)
             for k, (_, w, modes) in self.fields.items():
@@ -3188,7 +3264,7 @@ class Studio(QMainWindow):
                 else:
                     w.setValue(o[k])
             self.select(o["mode"])
-            self.begin(o)
+            self.startChecked(o)
         elif self.errors:
             self.message("Review export details")
             QMessageBox.warning(
@@ -3243,7 +3319,7 @@ class Studio(QMainWindow):
             ),
             (
                 "Local models",
-                "SheetSage2 uses Vulkan or CPU. The other engines run on CPU. SheetSage2 and DuET weights are licensed for noncommercial use with attribution.",
+                "Open Models to check this computer and add only the packs you need. Downloads require your confirmation. SheetSage2 can use Vulkan or CPU. The other engines use CPU. The SheetSage2 and DuET weights require attribution and noncommercial use.",
             ),
         ]:
             topics.addWidget(label(title, "purple"))
@@ -3252,11 +3328,52 @@ class Studio(QMainWindow):
         b.addLayout(
             row(
                 button("Open guide", lambda: reveal(HERE / "Guide.md"), "ghost"),
+                button("Licenses", lambda: self.licenses(d), "ghost"),
                 None,
                 button("Close", d.accept, "primary"),
             )
         )
         d.exec()
+
+    def licenses(self, parent):
+        dialog = QDialog(parent)
+        dialog.setWindowTitle("Scorework · Licenses")
+        dialog.resize(740, 560)
+        layout = box(dialog, pad=18, gap=10)
+        layout.addWidget(label("Scorework 0.1.0-alpha", "head"))
+        layout.addWidget(label("© 2026 Scorework contributors  ·  GNU GPL v3 only  ·  No warranty", "sub"))
+        tabs = QTabWidget()
+        pages = {}
+
+        def follow(url):
+            if url.scheme() == "https":
+                QDesktopServices.openUrl(url)
+            elif url.isRelative():
+                target = url.path().removeprefix("Scorework/")
+                if target in pages:
+                    tabs.setCurrentWidget(pages[target])
+                elif target in ("setup", "setup/catalog.json"):
+                    reveal(HERE / target)
+
+        for title, path in (("Credits", "THIRD_PARTY.md"), ("GNU GPL v3", "LICENSE"),
+                            ("RVC", "rvc_core/LICENSE"), ("Phrase singer", "phrase-voice/Notice.txt"),
+                            ("YingMusic", "phrase-voice/YingMusic-LICENSE"),
+                            ("Stability AI", "phrase-voice/LICENSE-STABILITY")):
+            browser = QTextBrowser()
+            options = (HERE / path, HERE / "setup" / path, HERE.parent / path)
+            file = next((f for f in options if f.is_file()), None)
+            if file:
+                pages[path] = browser
+                if file.suffix == ".md":
+                    browser.setOpenLinks(False)
+                    browser.anchorClicked.connect(follow)
+                    browser.setMarkdown(file.read_text())
+                else:
+                    browser.setPlainText(file.read_text())
+                tabs.addTab(browser, title)
+        layout.addWidget(tabs)
+        layout.addLayout(row(None, button("Close", dialog.accept, "primary")))
+        dialog.exec()
 
     def closeEvent(self, e):
         if self.sheet.unsaved:

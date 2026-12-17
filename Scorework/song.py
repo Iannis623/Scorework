@@ -18,6 +18,12 @@ def render(folder, abc, times, bin, call):
     if times is not None:
         pulse.retime(mid, times)
         mid.save(folder / "score.mid")
+    render_pdf(folder, bin, call)
+    return sum(m.type == "note_on" and m.velocity > 0 for tr in mid.tracks for m in tr)
+
+
+def render_pdf(folder, bin, call):
+    """Retry dense systems at progressively smaller staff scales."""
     for scale in (".70", ".65", ".60"):
         try:
             call(
@@ -52,7 +58,7 @@ def render(folder, abc, times, bin, call):
             if scale == ".60":
                 raise
     call(["ps2pdf", "-sPAPERSIZE=a4", "score.ps", "score.pdf"], folder)
-    return sum(m.type == "note_on" and m.velocity > 0 for tr in mid.tracks for m in tr)
+
 
 
 def enhance(out, folder, title, opts, info, warnings, app, bin, call, tell):

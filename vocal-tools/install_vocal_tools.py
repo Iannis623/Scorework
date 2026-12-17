@@ -144,10 +144,12 @@ if __name__ == "__main__":
         type=Path,
         help="Use pre-downloaded model files from this local staging folder.",
     )
+    args.add_argument("--speech-only", action="store_true", help="Install only the speech pack.")
     opts = args.parse_args()
     base = opts.cache
-    install(opts.target, "WordPhones", base / "asr/mdd" if base else None)
-    if opts.speech:
+    if not opts.speech_only:
+        install(opts.target, "WordPhones", base / "asr/mdd" if base else None)
+    if opts.speech or opts.speech_only:
         install(
             opts.target,
             "Qwen3-TTS-12Hz-0.6B-Base",

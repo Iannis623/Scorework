@@ -41,7 +41,8 @@ def offline_worker():
 
 offline_worker()
 APP = Path.home() / ".local/share/scorework"
-SAGE = Path.home() / ".local/share/sheetsage2"
+from model_store import song_home
+SAGE = song_home(APP)
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "scorework"
 os.environ.update(
     HF_HUB_OFFLINE="1",
@@ -136,7 +137,10 @@ def split(wav, target, out, shifts=0):
 
 
 def pdf(xml, dest, pedals=False):
-    import verovio, cairosvg, pymupdf
+    import verovio
+    import cairocffi as cairo
+    from cairosvg.parser import Tree
+    from cairosvg.surface import PDFSurface
 
     root = ET.parse(xml).getroot()
     # Do not depend on SMuFL text fonts in Cairo. Leave source MusicXML untouched.
@@ -184,24 +188,34 @@ def pdf(xml, dest, pedals=False):
                 break
         if not tk.getPageCount():
             raise ValueError("No engraved pages were returned.")
-    doc = pymupdf.open()
-    for i in range(1, tk.getPageCount() + 1):
-        svg = tk.renderToSVG(i)
-        with pymupdf.open(stream=cairosvg.svg2pdf(bytestring=svg.encode()), filetype="pdf") as page:
-            p = doc.new_page(width=595, height=842)
-            p.show_pdf_page(p.rect, page, 0)
-            p.insert_textbox(
-                (42, 816, 553, 838),
-                f"{i}  /  {tk.getPageCount()}",
-                fontsize=9,
-                align=1,
-                color=(0.32,) * 3,
-            )
-    doc.set_metadata(
-        {"title": root.findtext(".//work-title", "Score"), "creator": "Scorework · Verovio"}
-    )
-    doc.save(dest, garbage=4, deflate=True)
-    doc.close()
+    # Let Cairo write all pages to a single vector PDF. Keep the point size
+    # and page-number footer identical without a second PDF editing engine.
+    width, height = 595, 842
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        target = Path(tmp) / "score.pdf"
+        doc = cairo.PDFSurface(str(target), width, height)
+
+        class Page(PDFSurface):
+            def _create_surface(self, w, h):
+                return doc, w, h
+
+        try:
+            doc.set_metadata(cairo.PDF_METADATA_TITLE, root.findtext(".//work-title", "Score"))
+            doc.set_metadata(cairo.PDF_METADATA_CREATOR, "Scorework · Verovio")
+            pages = tk.getPageCount()
+            for i in range(1, pages + 1):
+                tree = Tree(bytestring=tk.renderToSVG(i).encode())
+                Page(tree, None, 96, output_width=width * 96 / 72, output_height=height * 96 / 72)
+                pen = cairo.Context(doc)
+                pen.set_source_rgb(0.32, 0.32, 0.32)
+                pen.set_font_size(9)
+                caption = f"{i}  /  {pages}"
+                pen.move_to((width - pen.text_extents(caption)[2]) / 2, 826)
+                pen.show_text(caption)
+                pen.show_page()
+        finally:
+            doc.finish()
+        target.replace(dest)
 
 
 def synth(mid, path, channel=None):
@@ -378,6 +392,9 @@ def piano(audio, out, title, opts, is_midi):
             from duet.audio import audio_to_midi
 
             audio_to_midi(audio, out / "Performance.mid")
+            if opts.get("performance_only"):
+                mid = mido.MidiFile(out / "Performance.mid")
+                return dict(notes=sum(e.type == "note_on" and e.velocity > 0 for e in mid))
         tell(52, "DuET  ·  Estimating meter and hand assignments")
         from duet import DuET
 
@@ -465,18 +482,51 @@ def instrument(wav, out, title, opts):
     return dict(notes=len(events), meter=sig, bpm=round(bpm))
 
 
-def lead(audio, out, opts):
-    answer = call(
-        [SAGE / "sheetsage2", "--backend", opts.get("backend", "auto"), "-o", out / ".lead", audio]
-    )
-    result = Path(answer.splitlines()[-1])
-    for f in result.iterdir():
-        if f.suffix in (".abc", ".pdf", ".mid"):
-            shutil.move(f, out / ("Lead sheet" + f.suffix))
-    shutil.rmtree(out / ".lead")
-    if not (out / "Lead sheet.mid").is_file():
-        raise ValueError("SheetSage2 did not produce MIDI.")
-    text = (out / "Lead sheet.abc").read_text()
+def lead(audio, out, opts, warnings=None):
+    """Run the same portable audio.cpp build in new and standalone installations."""
+    import song
+
+    runtime = SAGE / "runtime"
+    model = SAGE / "models/sheetsage2-orig.gguf"
+    if not model.is_file() or not (runtime / "audiocpp_cli").is_file():
+        raise ValueError("Open Models and install Song lead sheets.")
+    backend = opts.get("backend", "auto")
+    if backend not in ("auto", "cpu", "vulkan"):
+        raise ValueError("Choose Auto, CPU or Vulkan.")
+    with tempfile.TemporaryDirectory(dir=out, prefix=".lead-") as tmp:
+        folder = Path(tmp)
+        call(["ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file",
+              "-i", audio, "-map", "0:a:0", "-ac", "1", "-ar", "24000",
+              "-c:a", "pcm_s16le", "input.wav"], folder)
+        score = folder / "score.abc"
+        for device in (["vulkan", "cpu"] if backend == "auto" else [backend]):
+            try:
+                call([runtime / "audiocpp_cli", "--family", "sheetsage2", "--task", "midi",
+                      "--model", model, "--threads", str(min(12, os.cpu_count() or 1)),
+                      "--backend", device, "--session-option", "attention_tile_rows=1024",
+                      "--audio", "input.wav", "--out", score], folder)
+                if not score.is_file() or not score.read_text().startswith("X:"):
+                    raise RuntimeError("The model did not return an ABC score.")
+                break
+            except RuntimeError:
+                if backend != "auto" or device != "vulkan":
+                    raise
+                score.unlink(missing_ok=True)
+        title = re.sub(r"[^\w .,&()+’'\-]", " ", audio.stem).strip()[:65] or "Song"
+        text = re.sub(r"(?m)^T:[ \t]*$", lambda m: "T:" + title, score.read_text(), count=1)
+        score.write_text(text)
+        call([runtime / "abc2midi", "score.abc", "-o", "score.mid"], folder)
+        mido.MidiFile(folder / "score.mid")
+        shutil.copyfile(score, out / "Lead sheet.abc")
+        shutil.copyfile(folder / "score.mid", out / "Lead sheet.mid")
+        try:
+            song.render_pdf(folder, runtime, call)
+            if not (folder / "score.pdf").read_bytes().startswith(b"%PDF-"):
+                raise RuntimeError("Invalid lead sheet PDF.")
+            shutil.copyfile(folder / "score.pdf", out / "Lead sheet.pdf")
+        except (OSError, RuntimeError) as err:
+            if warnings is not None:
+                warnings.append("Lead sheet PDF export failed. " + str(err))
     sig = re.search(r"^M:(.*)", text, re.M)
     return dict(
         meter=sig[1] if sig else "",
@@ -551,7 +601,7 @@ def transcribe(opts,tell):
                 opts.setdefault("keep_parts", True)
             tell(19, "SheetSage2  ·  Listening for melody and chords")
             try:
-                info = lead(audio, out, opts)
+                info = lead(audio, out, opts, warnings)
             except Exception as exc:
                 if not opts.get("full_stereo") or stem!="mix":
                     raise
@@ -614,7 +664,7 @@ def transcribe(opts,tell):
             if opts.get("companion") and not is_midi:
                 tell(84, "SheetSage2  ·  Making a companion lead sheet")
                 try:
-                    lead(src, out, opts)
+                    lead(src, out, opts, warnings)
                 except Exception as e:
                     warnings.append("Companion: " + str(e))
         if mode in ("Song", "Stems"):
