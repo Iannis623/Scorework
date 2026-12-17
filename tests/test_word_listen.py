@@ -9,6 +9,9 @@ import numpy as np
 import soundfile as sf
 
 base = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(base / "tests"))
+from link_support import make_link
+
 sys.path.insert(0, str(base / ("app" if (base / "app").exists() else "Scorework")))
 import word_listen as wl, word_edits as we
 
@@ -113,10 +116,11 @@ def test_cached(root):
         assert wl.load(voice, root) is None
         other = root / "distinct"
         other.mkdir()
-        (other / "vocals.flac").symlink_to(voice)
-        (other / ".lyric-checks").symlink_to(root / ".lyric-checks")
-        assert not wl.store(wl.cache_file(other / "vocals.flac", root), result)
-        assert wl.load(other / "vocals.flac", root) is None
+        if make_link(other / "vocals.flac", voice) and make_link(
+            other / ".lyric-checks", root / ".lyric-checks"
+        ):
+            assert not wl.store(wl.cache_file(other / "vocals.flac", root), result)
+            assert wl.load(other / "vocals.flac", root) is None
 
 
 if __name__ == "__main__":

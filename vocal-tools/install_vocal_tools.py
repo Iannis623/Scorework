@@ -1,12 +1,13 @@
 """Install optional pronunciation recognition and local speech for Scorework.
 
-Run with Python 3.11 on Linux x86_64. Uses HTTPS and pinned SHA256 hashes.
+Run with Python 3.11 on Linux or Windows x64. Uses HTTPS and pinned SHA256 hashes.
 Already installed models are never overwritten.
 """
 
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,6 +15,10 @@ import tempfile
 import zipfile
 
 HERE = Path(__file__).resolve().parent
+WINDOWS = os.name == "nt"
+APP = (Path(os.environ["LOCALAPPDATA"]) / "Scorework" if WINDOWS
+       else Path.home() / ".local/share/scorework")
+CURL = str(Path(os.environ["SystemRoot"]) / "System32/curl.exe") if WINDOWS else "curl"
 PROJECTS = {
     "WordPhones": "vksbhandary/pronunciation-en",
     "Qwen3-TTS-12Hz-0.6B-Base": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
@@ -31,7 +36,7 @@ def fetch(url, path, digest, source=None):
     else:
         subprocess.run(
             [
-                "curl",
+                CURL,
                 "-q",
                 "--proto",
                 "=https",
@@ -64,9 +69,27 @@ def checked(name, parent):
     return path
 
 
+def windows_speech_module(data):
+    """Keep the unused 25 Hz tokenizer from probing a system SoX executable."""
+    statement = b"import sox\n"
+    use = b"        self.tfm = sox.Transformer()"
+    if data.count(statement) != 1 or data.count(use) != 1:
+        raise ValueError("Check the pinned Qwen speech tokenizer before updating it.")
+    notice = b"# Scorework Windows modification: defer SoX to the 25 Hz tokenizer only.\n"
+    return data.replace(statement, notice).replace(use, b"        import sox\n" + use)
+
+
 def install(target, name, source=None, wheels=None):
     versions = json.loads((HERE / "versions.json").read_text())
     spec = versions[name]
+    if WINDOWS and name != "WordPhones":
+        manifest = HERE.parent / "windows-models.json"
+        if not manifest.is_file():
+            manifest = HERE.parent / "Scorework/setup/windows-models.json"
+        wheel = json.loads(manifest.read_bytes())["tokenizers"]
+        old = next(k for k in spec["wheels"] if k.startswith("tokenizers-"))
+        del spec["wheels"][old]
+        spec["wheels"][wheel["name"]] = [wheel["url"], wheel["sha256"]]
     if spec["repository"] != PROJECTS[name]:
         raise ValueError("Unexpected repository.")
     dest = target / name
@@ -119,8 +142,11 @@ def install(target, name, source=None, wheels=None):
                         raise ValueError("Unexpected Python package member.")
                     output = checked(p, stage / "packages")
                     output.parent.mkdir(exist_ok=True, parents=True)
-                    output.write_bytes(z.read(item))
-        (stage / "installed.json").write_text(json.dumps(spec, indent=2))
+                    data = z.read(item)
+                    if WINDOWS and item.filename == "qwen_tts/core/tokenizer_25hz/vq/speech_vq.py":
+                        data = windows_speech_module(data)
+                    output.write_bytes(data)
+        (stage / "installed.json").write_bytes(json.dumps(spec, indent=2).encode())
         if dest.exists() or dest.is_symlink():
             raise FileExistsError(dest)
         stage.rename(dest)
@@ -132,7 +158,7 @@ if __name__ == "__main__":
     args.add_argument(
         "--target",
         type=Path,
-        default=Path.home() / ".local/share/scorework/models/performance",
+        default=APP / "models/performance",
     )
     args.add_argument(
         "--speech",

@@ -176,7 +176,14 @@ def local_read(lang, tokens):
         isinstance(w, str) and len(w) <= 56 and we.TOKEN.fullmatch(w) for w in tokens
     ):
         raise ValueError("Use simple words or a short spelling in Sing as.")
-    lib = c.CDLL("libespeak-ng.so.1")
+    data_path = None
+    if sys.platform == "win32":
+        import espeakng_loader
+
+        lib = c.CDLL(espeakng_loader.get_library_path())
+        data_path = str(Path(espeakng_loader.get_data_path()).parent).encode("utf-8")
+    else:
+        lib = c.CDLL("libespeak-ng.so.1")
     init = lib.espeak_Initialize
     init.argtypes = [c.c_int, c.c_int, c.c_char_p, c.c_int]
     init.restype = c.c_int
@@ -187,7 +194,8 @@ def local_read(lang, tokens):
     read.argtypes = [c.POINTER(c.c_void_p), c.c_int, c.c_int]
     read.restype = c.c_char_p
     # Synchronous callback mode, no playback. DONT_EXIT keeps errors local.
-    if init(2, 0, None, 0x8000) <= 0 or voice(lang.encode("ascii")) != 0:
+    local_voice = "en-us" if lang == "en" else lang
+    if init(2, 0, data_path, 0x8000) <= 0 or voice(local_voice.encode("ascii")) != 0:
         raise RuntimeError("The local pronunciation language is unavailable.")
     answers = []
     for token in tokens:
@@ -210,7 +218,7 @@ def pronounce(lang, words):
                 raise ValueError("Check the spelling for this language or use Sing as.")
     try:
         job = subprocess.run(
-            [sys.executable, "-I", "-B", str(Path(__file__).resolve())],
+            [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve())],
             input=json.dumps([lang, words]).encode(),
             capture_output=True,
             timeout=8,

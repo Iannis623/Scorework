@@ -10,6 +10,9 @@ import soundfile as sf
 from unittest.mock import patch
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "tests"))
+from link_support import make_link
+
 sys.path.insert(0, str(root / ("app" if (root / "app").exists() else "Scorework")))
 import stem_audio
 import word_samples as ws
@@ -66,8 +69,8 @@ def store(home):
     invalid(ws.assignment, dict(sample=dict(ws.recording(long), window=[-1, 2])))
     invalid(ws.location, home, "..")
     fake = ws.folder(home) / ("0" * 32)
-    fake.symlink_to(ws.location(home, long["id"]), target_is_directory=True)
-    invalid(ws.load, home, fake.name)
+    if make_link(fake, ws.location(home, long["id"])):
+        invalid(ws.load, home, fake.name)
     invalid(wr.decode, b"\0" * (4 * R))
     invalid(wr.check_phones, ["P", "B"])
     invalid(wr.check_phones, ["A?"])

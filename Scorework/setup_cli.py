@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Install or check Scorework for the current Linux desktop user."""
+"""Install or check Scorework for the current desktop user."""
 
 import argparse
 import json
@@ -19,8 +19,9 @@ if __name__ == "__main__":
 import model_store as store
 import requirements_check as check
 import worker_setup as worker
+import platform_support as host
 
-ROOT = Path.home() / ".local/share/scorework"
+ROOT = host.app_dir()
 SOURCE = HERE.parent
 VERSION = "0.1.0-alpha"
 
@@ -104,7 +105,7 @@ def _copy_sources(folder):
                 dest = folder / "setup" / name / f.name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(f, dest)
-    for name in ("LICENSE", "THIRD_PARTY.md", "docs/INSTALL.md"):
+    for name in ("LICENSE", "THIRD_PARTY.md", "docs/INSTALL.md", "docs/WINDOWS.md"):
         if (SOURCE / name).is_file():
             shutil.copyfile(SOURCE / name, folder / Path(name).name)
     for executable in ("scorework", "setup_cli.py"):
@@ -130,11 +131,19 @@ def _desktop(home, template):
 def deploy(root):
     """Update app files only. Keep the previous working tree available for rollback."""
     app = store.safe(root, "app")
-    home = root.parents[2]
-    bin_dir = home / ".local/bin"
-    menu = home / ".local/share/applications/scorework.desktop"
-    desired = _desktop(home, (HERE / "scorework.desktop").read_text())
-    links = {"scorework": app / "scorework", "scorework-models": app / "setup_cli.py"}
+    if host.WINDOWS:
+        import windows_setup
+
+        bin_dir = root
+        menu = store.safe(root, "Scorework.cmd")
+        desired = (SOURCE / "Scorework.cmd").read_text(encoding="ascii")
+        links = {}
+    else:
+        home = root.parents[2]
+        bin_dir = home / ".local/bin"
+        menu = home / ".local/share/applications/scorework.desktop"
+        desired = _desktop(home, (HERE / "scorework.desktop").read_text())
+        links = {"scorework": app / "scorework", "scorework-models": app / "setup_cli.py"}
     if app.exists() and not (app / "scorework").is_file():
         raise FileExistsError(f"Unrecognized installation at {app}. No application files replaced.")
     for name, target in links.items():
@@ -188,12 +197,18 @@ def deploy(root):
             raise
     if backup:
         output(f"Previous application saved at {backup}")
-    output(f"Scorework {VERSION} · {bin_dir / 'scorework'}")
+    if host.WINDOWS:
+        windows_setup.shortcut(root, output)
+    output(f"Scorework {VERSION} · {bin_dir / ('Scorework.cmd' if host.WINDOWS else 'scorework')}")
 
 
-def test_env(offline):
+def test_env(offline, cache=None):
     if not (SOURCE / "tests/run_all.py").is_file():
-        raise RuntimeError("Run ./install --test in a source checkout.")
+        raise RuntimeError(f"Run {host.INSTALL} --test in a source checkout.")
+    if host.WINDOWS:
+        import windows_setup
+
+        return windows_setup.test_environment(SOURCE, offline, cache)
     env = worker.cache_dir() / ("tests-" + worker.digest(worker.LOCKS / "test.txt")[:16])
     with worker.lock(env):
         py = worker.prepare(env, tests=True, offline=offline)
@@ -250,13 +265,18 @@ def parse(argv, from_source):
             help="Stage a clean Python worker and keep a backup of the old one",
         )
         action.add_argument(
-            "--test", action="store_true", help="Prepare and run the isolated model-free checks"
+            "--test", action="store_true",
+            help="Run isolated checks with the playback bank" if host.WINDOWS else
+            "Prepare and run the isolated model-free checks",
         )
-        cli.add_argument(
-            "--system",
-            action="store_true",
-            help="Also ask apt to install Linux system dependencies using sudo",
-        )
+        if host.WINDOWS:
+            cli.set_defaults(system=False)
+        else:
+            cli.add_argument(
+                "--system",
+                action="store_true",
+                help="Also ask apt to install Linux system dependencies using sudo",
+            )
         cli.add_argument(
             "--models-only", action="store_true", help="Only add the selected model packs"
         )
@@ -275,7 +295,7 @@ def parse(argv, from_source):
     cli.add_argument(
         "--offline", action="store_true", help="Only use existing files and local caches"
     )
-    cli.add_argument("--cache", type=Path, help="Local model download directory")
+    cli.add_argument("--cache", type=Path, help="Local download directory keyed by SHA-256")
     cli.add_argument(
         "--json",
         action="store_true",
@@ -302,6 +322,7 @@ def parse(argv, from_source):
 
 def run(args, from_source):
     root = ROOT
+    host.configure(root)
     if args.list or args.doctor:
         status = check.report(root, detailed=args.doctor)
         if args.json:
@@ -346,7 +367,7 @@ def run(args, from_source):
         display_plan(root, keys)
     if args.dry_run:
         if not args.models_only:
-            output("Would set up the private worker and desktop app under ~/.local.")
+            output(f"Would set up the private worker and desktop app under {root}.")
         if args.system:
             output("Would ask apt to install " + " ".join(check.PACKAGES))
         return 0
@@ -357,33 +378,42 @@ def run(args, from_source):
             )
         subprocess.run(["sudo", "apt-get", "install", *check.PACKAGES], check=True)
     if args.test:
-        return test_env(args.offline)
+        return test_env(args.offline, args.cache)
     if not args.models_only and not args.app_only:
-        missing = [k for k, v in check.system().items() if v["required"] and not v["ok"]]
+        missing = [k for k, v in check.system(bootstrap=True).items() if v["required"] and not v["ok"]]
         if missing:
+            if host.WINDOWS:
+                raise RuntimeError("Use Windows 10 or 11 x64. See docs/WINDOWS.md.")
             raise RuntimeError(
                 "Missing " + ", ".join(missing) + ". See docs/INSTALL.md or use ./install --system."
             )
     with worker.lock(root):
         if not args.models_only:
             if not args.app_only:
-                worker.prepare(root, offline=args.offline, rebuild=args.rebuild_worker)
+                worker.prepare(root, offline=args.offline, rebuild=args.rebuild_worker, cache=args.cache)
                 issues = check.runtime(root)
                 if issues:
                     raise RuntimeError(" ".join(issues))
             deploy(root)
-        elif not (root / "env/bin/python").is_file():
-            raise RuntimeError("Install the worker first with ./install.")
+        elif not host.interpreter(root).is_file():
+            raise RuntimeError(f"Install the worker first with {host.INSTALL}.")
         for key in keys:
             store.install(root, key, offline=args.offline, cache=args.cache, log=output)
     if not args.models_only:
-        output("Open Scorework from your application menu or run ~/.local/bin/scorework.")
+        if host.WINDOWS:
+            output("Open Scorework from Start or double-click Scorework.cmd.")
+        else:
+            output("Open Scorework from your application menu or run ~/.local/bin/scorework.")
     return 0
 
 
 def main(argv=None, *, from_source=False):
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
+        if host.WINDOWS and not from_source:
+            import windows_worker
+
+            windows_worker.own_children()
         return run(parse(argv, from_source), from_source)
     except KeyboardInterrupt:
         output("Setup cancelled.")

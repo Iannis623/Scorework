@@ -15,6 +15,15 @@ dist/
 .idea/
 .vscode/
 .DS_Store
+Desktop.ini
+desktop.ini
+Thumbs.db
+*.lnk
+*.exe
+*.dll
+*.pyd
+Setup files/
+settings.ini
 .env
 .env.*
 *.pem

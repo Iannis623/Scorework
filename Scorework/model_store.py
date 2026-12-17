@@ -8,12 +8,36 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
+import platform_support as host
 import worker_setup as worker
 
 HERE = Path(__file__).resolve().parent
-CATALOG = json.loads((HERE / "setup/catalog.json").read_text())
+
+
+def catalog(windows):
+    packs = json.loads((HERE / "setup/catalog.json").read_text(encoding="utf-8"))
+    if windows:
+        native = json.loads((HERE / "setup/windows-models.json").read_text(encoding="utf-8"))
+        song = packs["song"]
+        weights = [s for s in song["sources"] if "file" in s]
+        song["sources"] = native["song"]["sources"] + weights
+        song["files"] = {
+            **native["song"]["files"],
+            **{s["file"]: song["files"][s["file"]] for s in weights},
+        }
+        for key in ("reader", "speech"):
+            pack = packs[key]
+            pack["files"][pack["directory"] + "/installed.json"] = native[key]
+        speech = packs["speech"]
+        speech["files"][
+            speech["directory"] + "/packages/qwen_tts/core/tokenizer_25hz/vq/speech_vq.py"
+        ] = native["speech_vq"]
+    return packs
+
+
+CATALOG = catalog(host.WINDOWS)
 WORKFLOWS = {
     "song-lyrics": (
         "Song with lyrics",
@@ -56,7 +80,7 @@ EXTRA = {
         for n in ("qwen_tts", "transformers", "tokenizers", "accelerate", "huggingface_hub")
     ],
 }
-EXECUTABLE = {"audiocpp_cli", "abc2midi", "abcm2ps"}
+EXECUTABLE = {host.executable(name) for name in ("audiocpp_cli", "abc2midi", "abcm2ps")}
 # A cheap presence check must not immediately overrule an explicit SHA-256
 # failure in the desktop. Remember only failures, and only for unchanged files.
 _bad_files = {}
@@ -104,12 +128,17 @@ def plan(keys):
 def safe(base, name):
     """Confine all writes to the selected root, without following nested links."""
     path = Path(name)
-    if path.is_absolute() or not path.parts or ".." in path.parts or "\\" in str(name):
+    if (
+        path.anchor or not path.parts or ".." in path.parts or "\\" in str(name)
+        or ":" in str(name)
+        or any(p.endswith((".", " ")) or PureWindowsPath(p).is_reserved() for p in path.parts)
+    ):
         raise ValueError(f"Unsafe destination {name!r}")
     dest = base
     for part in path.parts:
         dest = dest / part
-        if dest.is_symlink():
+        if dest.is_symlink() or (host.WINDOWS and dest.exists()
+                and dest.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise ValueError(f"Refusing to write through a link: {dest}")
     return dest
 
@@ -130,7 +159,7 @@ def location(root, key):
 
 
 def _identity(status):
-    return (status.st_dev, status.st_ino, status.st_size, status.st_ctime_ns)
+    return (status.st_dev, status.st_ino, status.st_size, status.st_ctime_ns, status.st_mtime_ns)
 
 
 def remember_verification(root, key, issues):
@@ -240,6 +269,10 @@ def unpack(file, source, info, stage):
             raise ValueError("Files are missing from the downloaded archive.")
 
     if "deb" in source:
+        if host.WINDOWS:
+            import windows_setup
+
+            return windows_setup.read_soundbank(file, read_tar, source["deb"])
         # Read data.tar only. No package scripts, elevation or system changes.
         with subprocess.Popen(
             ["dpkg-deb", "--fsys-tarfile", file], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL
@@ -268,7 +301,7 @@ def roots(key):
         elif path.parts[1] == "RVC":
             targets.add(filename)
         else:
-            targets.add(str(Path(*path.parts[:2])))
+            targets.add(Path(*path.parts[:2]).as_posix())
     return sorted(targets)
 
 
@@ -295,7 +328,7 @@ def _provider(root, key, stage, offline, cache):
         tool = HERE.parent / pack["installer"]
     base = stage / "performance"
     base.mkdir(exist_ok=True, parents=True)
-    args = [root / "env/bin/python", "-I", "-B", tool, "--target", base]
+    args = [host.interpreter(root), "-I", "-B", "-X", "utf8", tool, "--target", base]
     if key == "speech":
         args += ["--speech-only"]
     if cache:
@@ -356,9 +389,10 @@ def install(root, key, *, offline=False, cache=None, log=print):
             worker.packages(
                 root,
                 offline,
-                root / "env/bin/python",
+                host.interpreter(root),
                 pack["libraries"],
                 stage / "performance/SoulX/lib",
+                cache=cache,
             )
         log("Checking files…")
         _, errors = check_files(stage, key, hashes=True)

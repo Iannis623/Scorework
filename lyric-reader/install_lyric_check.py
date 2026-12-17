@@ -1,12 +1,13 @@
 """Install the optional Qwen3 ASR reader for an existing Scorework installation.
 
-Python 3.11 for x86-64 Linux. Fetches a pinned model and two pinned wheels.
+Python 3.11 for x86-64 Linux or Windows. Fetches a pinned model and two pinned wheels.
 The application itself only works with local files.
 """
 
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -15,6 +16,10 @@ import tempfile
 import zipfile
 
 HERE = Path(__file__).resolve().parent
+WINDOWS = os.name == "nt"
+APP = (Path(os.environ["LOCALAPPDATA"]) / "Scorework" if WINDOWS
+       else Path.home() / ".local/share/scorework")
+CURL = str(Path(os.environ["SystemRoot"]) / "System32/curl.exe") if WINDOWS else "curl"
 PROJECT = "Qwen/Qwen3-ASR-1.7B-hf"
 REVISION = "bcd2b5b7f32b480ab5790554cfa8347f246a14f3"
 BASE = f"https://huggingface.co/{PROJECT}/resolve/{REVISION}/"
@@ -28,7 +33,7 @@ def fetch(url, dest, digest, local):
     else:
         subprocess.run(
             [
-                "curl",
+                CURL,
                 "-q",
                 "--proto",
                 "=https",
@@ -54,8 +59,8 @@ def fetch(url, dest, digest, local):
 
 
 def stage(target, cache=None):
-    if platform.system() != "Linux" or platform.machine() not in ("AMD64", "x86_64"):
-        raise ValueError("This installer supports x86-64 Linux.")
+    if platform.system() not in ("Linux", "Windows") or platform.machine() not in ("AMD64", "x86_64"):
+        raise ValueError("This installer supports x86-64 Linux or Windows.")
     target = target.expanduser().resolve()
     destination = target / PROJECT.split("/")[-1]
     if not target.is_dir():
@@ -67,6 +72,11 @@ def stage(target, cache=None):
             "The second lyric reader already exists. No files were replaced."
         )
     spec = json.loads((HERE / "recognition.json").read_text())
+    if WINDOWS:
+        manifest = HERE.parent / "windows-models.json"
+        if not manifest.is_file():
+            manifest = HERE.parent / "Scorework/setup/windows-models.json"
+        spec["wheels"]["tokenizers"] = json.loads(manifest.read_bytes())["tokenizers"]
     if spec["model"] != PROJECT or spec["revision"] != REVISION:
         raise ValueError("Unexpected model revision.")
     with tempfile.TemporaryDirectory(dir=target, prefix=".lyric-reader-") as work:
@@ -124,7 +134,10 @@ def stage(target, cache=None):
                 digest,
                 cache / "q3" / name if cache else None,
             )
-        shutil.copyfile(HERE / "recognition.json", new / "installed.json")
+        if WINDOWS:
+            (new / "installed.json").write_bytes(json.dumps(spec, indent=2).encode())
+        else:
+            shutil.copyfile(HERE / "recognition.json", new / "installed.json")
         new.rename(destination)
     print("Installed and verified", destination)
 
@@ -134,7 +147,7 @@ if __name__ == "__main__":
     cli.add_argument(
         "--target",
         type=Path,
-        default=Path.home() / ".local/share/scorework/models/performance",
+        default=APP / "models/performance",
     )
     cli.add_argument(
         "--cache",

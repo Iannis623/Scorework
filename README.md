@@ -1,10 +1,16 @@
 # Scorework
 
-**Local music transcription, sheet editing and vocal experiments for Linux.** Import a recording or piano MIDI, edit the notation, then compare the performance with the original on the same timeline.
+**Local music transcription, sheet editing and vocal experiments for Windows and Linux.** Import a recording or piano MIDI, edit the notation, then compare the performance with the original on the same timeline.
 
-**0.1.0-alpha** · [Install](docs/INSTALL.md) · [User guide](Scorework/Guide.md) · [Development and tests](CONTRIBUTING.md) · [Model credits](THIRD_PARTY.md)
+**0.1.0-alpha** · [Windows setup](docs/WINDOWS.md) · [Linux setup](docs/INSTALL.md) · [User guide](Scorework/Guide.md) · [Development and tests](CONTRIBUTING.md) · [Model credits](THIRD_PARTY.md)
 
 ![Scorework showing the editable two-hand piano score for Daybreak, an original demo](docs/images/sheet.png)
+
+## Try it on Windows
+
+On **Windows 10 or 11 x64**, extract the entire source ZIP and double-click **Install.cmd**. The first run downloads about 1.1 GiB into a private, per-user installation. No administrator account, system Python, WSL or GPU is required. Allow 5 GiB of free space. Open the installed app from Start or double-click **Scorework.cmd**.
+
+The Windows port is in alpha. The native Windows programs have been exercised under Wine on Linux. See [Windows setup](docs/WINDOWS.md) for the demo, offline installation, checks and hardware testing limits.
 
 ## Try it on Linux
 
@@ -19,7 +25,9 @@ From the extracted source directory, run the following as your regular user.
 
 On Ubuntu, `--system` asks apt to install the desktop and media dependencies using sudo. If those are already installed, run `./install` instead. The installer sets up a private Python worker, an application menu entry, Basic Pitch and a small playback sound bank. Downloads happen during setup. Processing and playback run locally without an account.
 
-**Try a recording without downloading any extra packs.** Run `python3 examples/demo.py` to create two original example files in `~/Music/Scorework demo`. Open **Daybreak.wav**, select **Single instrument**, leave **Listen to** on **Full mix**, set **Tempo** to **120** and press **Transcribe**. You can also try **Daybreak.mid** after adding **Piano scores**.
+## Try the included demo
+
+Run `python3 examples/demo.py` on Linux or follow the [Windows demo steps](docs/WINDOWS.md#try-the-demo). Open **Daybreak.wav**, select **Single instrument**, leave **Listen to** on **Full mix**, set **Tempo** to **120** and press **Transcribe**. You can also try **Daybreak.mid** after adding **Piano scores**.
 
 ## Choose a workflow
 
@@ -50,9 +58,11 @@ Transcription and separation are estimates. Check dense chords, overlapping sing
 
 Separated tracks contain audio from the recording. Stereo reconstruction uses the original performance as a spectral reference. Some edit modes can reuse recordings or phrases. Check the mix report and the [guide](Scorework/Guide.md) before sharing audio.
 
-Scorework saves projects under `~/Music/Scorework` by default. Keep recordings, stems, inferred lyrics, private voice profiles and session files outside the repository. The screenshots use the original demo.
+Scorework saves projects in **Music → Scorework** by default. Keep recordings, stems, inferred lyrics, private voice profiles and session files outside the repository. The screenshots use the original demo.
 
 ## Development
+
+On Windows, run `Install.cmd --test` or `Install.cmd --doctor` in Command Prompt. On Linux, use the commands below.
 
 ```sh
 ./install --test                 # Isolated tests, no model packs

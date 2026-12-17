@@ -1,12 +1,13 @@
 """One local pronunciation for melody, guide and consonant synthesis.
 
-CMUdict supplies stress for known English words. Optional system Flite LTS
-handles unfamiliar names and coinages. Never load a remote pronunciation.
+CMUdict supplies stress for known English words. Local eSpeak NG on Windows
+or system Flite on Linux handles unfamiliar names and coinages.
 """
 
 from functools import lru_cache
 import ctypes
 import re
+import sys
 
 VOWELS = set("AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW".split())
 CONS = set("B CH D DH F G HH JH K L M N NG P R S SH T TH V W Y Z ZH".split())
@@ -45,6 +46,13 @@ def _load():
 def predict(word):
     if not re.fullmatch("[a-z]{2,56}", word):
         return ()
+    if sys.platform == "win32":
+        import word_diction
+
+        try:
+            return word_diction.pronounce("en", (word,))[0]
+        except ValueError:
+            return ()
     libs = _load()
     if not libs:
         return ()

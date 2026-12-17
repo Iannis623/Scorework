@@ -5,6 +5,7 @@ import io
 import json
 import wave
 from pathlib import Path
+import platform_support as host
 from PyQt6.QtCore import QProcess, Qt, QEvent, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
@@ -348,7 +349,7 @@ class CutReview(QDialog):
         )
         self.guide.setVisible(
             word_edits.has_phrase_voice(
-                Path.home() / ".local/share/scorework/models/performance"
+                host.app_dir() / "models/performance"
             )
         )
         self.guide.currentIndexChanged.connect(self.choose_guide)
@@ -1605,7 +1606,7 @@ class CutReview(QDialog):
 
         def ended(*_):
             if self.clip is p:
-                error = bytes(p.readAllStandardError()).decode(errors="replace").strip()
+                error = host.playback_error(p.readAllStandardError())
                 if error:
                     self.msg.setText(error[-190:])
                 self.stop()
@@ -1613,9 +1614,10 @@ class CutReview(QDialog):
         p.finished.connect(ended)
         p.errorOccurred.connect(ended)
         p.start(
-            "ffplay",
+            host.media("ffplay"),
             [
                 "-nodisp",
+                "-nostats",
                 "-autoexit",
                 "-v",
                 "error",
@@ -1952,9 +1954,10 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         start, length = bounds
         hear.setText("Stop cue")
         clip.start(
-            "ffplay",
+            host.media("ffplay"),
             [
                 "-nodisp",
+                "-nostats",
                 "-autoexit",
                 "-v",
                 "error",

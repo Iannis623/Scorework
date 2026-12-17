@@ -28,3 +28,16 @@ jobs:
             libflite1 libespeak-ng1 ghostscript lame curl ca-certificates
       - name: Build the test environment and run without model packs
         run: ./install --test
+
+  windows:
+    name: Windows x64 setup, desktop and audio
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bootstrap a clean Windows profile and transcribe the original demo
+        shell: cmd
+        run: call Install.cmd --test

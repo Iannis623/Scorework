@@ -3,11 +3,14 @@
 import ctypes
 import os
 import platform
+from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import model_store as store
 import worker_setup
+import platform_support as host
 
 PACKAGES = (
     "python3",
@@ -62,6 +65,8 @@ LIBS = {
 def song_issues():
     """Check requirements of the pinned audio.cpp build before a large download."""
     problems = {}
+    if host.WINDOWS:
+        return problems
     try:
         family, version = platform.libc_ver()
         glibc = family == "glibc" and tuple(map(int, version.split(".")[:2])) >= (2, 38)
@@ -77,11 +82,49 @@ def song_issues():
     return problems
 
 
-def system(*, detailed=False):
+def system(*, detailed=False, root=None, bootstrap=False):
     items = {}
 
     def add(name, ok, feature, solution, required=True):
         items[name] = {"ok": bool(ok), "feature": feature, "fix": solution, "required": required}
+
+    if host.WINDOWS:
+        root = root or host.app_dir()
+        env = root / "env"
+        arch = os.environ.get("PROCESSOR_ARCHITECTURE", "").upper()
+        add(
+            "Windows x64",
+            arch in ("AMD64", "X86_64") and sys.maxsize > 2**32
+            and sys.getwindowsversion().major >= 10,
+            "Desktop and worker",
+            "Use Windows 10 or 11 on a 64-bit x86 computer.",
+        )
+        add(
+            "Windows curl", (Path(os.environ["SystemRoot"]) / "System32/curl.exe").is_file(),
+            "Online setup", "Restore the Windows curl command or install from a local cache.", False,
+        )
+        if bootstrap:
+            return items
+        fix = "Close Scorework and run Install.cmd --rebuild-worker."
+        for name, file, feature, required in (
+            ("Qt", "Lib/site-packages/PyQt6/QtWidgets.pyd", "Desktop", True),
+            ("Qt PDF", "Lib/site-packages/PyQt6/QtPdf.pyd", "Score preview", True),
+            ("ffmpeg", "ffmpeg.exe", "Audio processing", True),
+            ("ffprobe", "ffprobe.exe", "Audio information", True),
+            ("ffplay", "ffplay.exe", "Playback", True),
+            ("SDL2", "SDL2.dll", "Mixer", True),
+            ("Qt SVG", "Lib/site-packages/PyQt6/QtSvg.pyd", "Score export", True),
+            ("DejaVu Sans", "Lib/site-packages/matplotlib/mpl-data/fonts/ttf/DejaVuSans.ttf",
+             "Score text", True),
+            ("Brotli", "Lib/site-packages/brotli.py", "Editable music font", True),
+            ("PortAudio", "Lib/site-packages/_sounddevice_data/portaudio-binaries/libportaudio64bit.dll",
+             "Microphone recording", False),
+            ("eSpeak NG", "Lib/site-packages/espeakng_loader/espeak-ng.dll", "Pronunciation", False),
+        ):
+            add(name, (env / file).is_file(), feature, fix, required)
+        if detailed:
+            _ffmpeg_checks(items, add, env / "ffmpeg.exe")
+        return items
 
     add(
         "Linux x86-64",
@@ -127,14 +170,20 @@ def system(*, detailed=False):
         "Install pipewire-bin or pulseaudio-utils.",
         False,
     )
-    if detailed and items["ffmpeg"]["ok"]:
+    if detailed:
+        _ffmpeg_checks(items, add, "ffmpeg")
+    return items
+
+
+def _ffmpeg_checks(items, add, command):
+    if items["ffmpeg"]["ok"]:
         for name, flag, feature in [
             ("rubberband", "-filters", "Vocal pitch adjustments"),
             ("libmp3lame", "-encoders", "MP3 export"),
         ]:
             try:
                 listing = subprocess.run(
-                    ["ffmpeg", "-hide_banner", flag],
+                    [command, "-hide_banner", flag],
                     timeout=10,
                     check=False,
                     capture_output=True,
@@ -145,17 +194,16 @@ def system(*, detailed=False):
             except (OSError, subprocess.TimeoutExpired):
                 found = False
             add(name, found, feature, "Install an FFmpeg build with " + name + ".", False)
-    return items
 
 
 def runtime(root, *, detailed=False):
-    worker = root / "env/bin/python"
+    worker = host.interpreter(root)
     present = worker.is_file() and os.access(worker, os.X_OK)
     problems = []
     if not present:
-        problems.append("Missing Python worker. Run ./install from the source directory.")
+        problems.append(f"Missing Python worker. Run {host.INSTALL} from the source directory.")
     else:
-        lib = root / "env/lib/python3.11/site-packages"
+        lib = host.site_packages(root)
         needs = (
             "numpy",
             "scipy",
@@ -163,8 +211,7 @@ def runtime(root, *, detailed=False):
             "torch",
             "torchaudio",
             "safetensors",
-            "cairocffi",
-            "cairosvg",
+            *(() if host.WINDOWS else ("cairocffi", "cairosvg")),
             "librosa",
             "mido",
             "duet",
@@ -179,7 +226,7 @@ def runtime(root, *, detailed=False):
         missing = [p for p in needs if not (lib / p).exists()]
         if missing:
             problems.append(
-                "Run ./install --rebuild-worker. Missing packages: " + ", ".join(missing)
+                f"Run {host.INSTALL} --rebuild-worker. Missing packages: " + ", ".join(missing)
             )
         if detailed:
             try:
@@ -190,13 +237,13 @@ def runtime(root, *, detailed=False):
         return problems
     for label in ["whisper", "pyphen", "tiktoken", "regex"]:
         if not (root / "song-libs" / label / "__init__.py").is_file():
-            problems.append(f"Missing lyric library {label}. Run ./install --rebuild-worker.")
+            problems.append(f"Missing lyric library {label}. Run {host.INSTALL} --rebuild-worker.")
     return problems
 
 
 def report(root, *, detailed=False, hashes=False):
     return {
-        "system": system(detailed=detailed),
+        "system": system(detailed=detailed, root=root),
         "worker": runtime(root, detailed=detailed),
         "models": store.inventory(root, hashes=hashes),
     }

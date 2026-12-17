@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import platform_support as host
 
 from PyQt6.QtCore import QEvent, QProcess, QProcessEnvironment, QTimer, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -505,7 +506,7 @@ class SheetEditor(QWidget):
             )
         )
         process.start(
-            str(self.home / "env/bin/python"),
+            str(host.interpreter(self.home)),
             ["-u", str(Path(__file__).with_name("sheet_worker.py"))],
         )
         process.write(json.dumps(job, ensure_ascii=False).encode())

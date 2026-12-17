@@ -1,6 +1,6 @@
 # Scorework • Local transcription studio
 
-Open **Scorework** in KDE or type `scorework`. It opens your most recent session. Drop a recording anywhere, or click **Add files**. Choose a workflow, adjust settings and press **Transcribe**. Audio, inference, notation and playback stay on this computer. The program needs no account or internet service.
+On Windows, open **Scorework** from Start or double-click **Scorework.cmd**. On Linux, use the application menu or type `scorework`. The app opens your most recent session. Drop a recording anywhere, or click **Add files**. Choose a workflow, adjust settings and press **Transcribe**. Audio, inference, notation and playback stay on this computer. Once you have the required packs, you can work offline.
 
 ## Models and setup
 
@@ -411,7 +411,7 @@ Faders, mute and solo apply to B. Changing one while listening to A switches pla
 
 Use `scorework --review-edit "/path/to/song session"` to open the first changed word of the latest matching Studio words take. The app waits for you to play the clip. Use `--compare-edit` instead to open the saved take in the mixer.
 
-Results go to `~/Music/Scorework` by default. Change the folder at the lower left. Keep each session directory together, including **Session.json** and the hidden **.piano** folder for rebuilding. History stores up to 40 recent paths. Original recordings are referenced in place. If you move one, add it again for a new transcription. The **History** browser can open a session folder directly.
+Results go to **Music → Scorework** by default. Change the folder at the lower left. If your Music folder syncs to a cloud drive, choose a local folder for private sessions. Keep each session directory together, including **Session.json** and the **.piano** folder for rebuilding. History stores up to 40 recent paths. Original recordings are referenced in place. If you move one, add it again for a new transcription. The **History** browser can open a session folder directly.
 
 Use Ctrl+O to choose files, Ctrl+Return to run, Ctrl+H for history and Page Up or Page Down for score pages. Multiple files run sequentially with the selected settings. MIDI inputs use piano mode. Cancel stops the current job and clears waiting files. Earlier exports remain in place.
 
@@ -426,4 +426,5 @@ Use Ctrl+O to choose files, Ctrl+Return to run, Ctrl+H for history and Page Up o
 - Automatic English lyrics use Whisper medium.en, a second Whisper large-v3-turbo pass when enabled and the torchaudio WAV2VEC2_ASR_BASE_960H aligner. The main recognition model lives in `models/medium.en.pt`, the second in `models/large-v3-turbo.pt` and the aligner in `models/performance/align.pth`. Pyphen is in `song-libs`. The app uses the recording name as context for recognition. No audio or text is sent online. If a model is unavailable the basic lead sheet can still be saved.
 - **Edit review** can use the unmodified [WeSpeaker VoxCeleb ResNet34-LM ONNX model](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM) by WeSpeaker, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The optional file is `models/performance/voxceleb_resnet34_LM.onnx`. The second lyric check uses `models/medium.en.pt`.
 - On the tested Radeon RX 7800 XT, only SheetSage2 uses Vulkan. The other models use your CPU. First use of automatic tempo detection can take longer as libraries initialize.
-- App and models live under `~/.local/share/scorework`. The app uses system PyQt6, FFmpeg, FFplay, SDL2 and Poppler. MP3 export uses libmp3lame. When available, standalone LAME handles exact gapless padding on short final frames. New installations keep the song pack under `~/.local/share/scorework/models/sheetsage2`. A pre-existing runtime under `~/.local/share/sheetsage2` is used in place when no managed copy is present. The app code and Python package versions are in `~/.local/share/scorework/app`.
+- On Windows, the app, private Python, tools and models live under `%LOCALAPPDATA%\Scorework`. Qt handles PDF export and preview. Recording uses the default Windows microphone. If capture is unavailable, check microphone access for desktop apps, import a file or select a word from the song.
+- On Linux the app and models live under `~/.local/share/scorework`. The app uses system PyQt6, FFmpeg, FFplay, SDL2 and Poppler. MP3 export uses libmp3lame. When available, standalone LAME handles exact gapless padding on short final frames. New installations keep the song pack under `~/.local/share/scorework/models/sheetsage2`. A pre-existing runtime under `~/.local/share/sheetsage2` is used in place when no managed copy is present. The app code and Python package versions are in `~/.local/share/scorework/app`.

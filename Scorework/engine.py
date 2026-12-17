@@ -3,10 +3,15 @@
 from pathlib import Path
 import tempfile, json, os, sys, shutil, subprocess as sp, traceback, re
 import xml.etree.ElementTree as ET
+import platform_support as host
 
 
 def offline_worker():
-    """Block IPv4 and IPv6 sockets in this Linux worker and its children only."""
+    """Keep local inference offline. Linux also restricts native child sockets."""
+    if host.WINDOWS:
+        import windows_worker
+
+        return windows_worker.offline_worker()
     import ctypes as c
     import errno
     import socket
@@ -40,12 +45,14 @@ def offline_worker():
 
 
 offline_worker()
-APP = Path.home() / ".local/share/scorework"
+APP = host.app_dir()
+host.configure(APP)
 from model_store import song_home
 SAGE = song_home(APP)
-CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "scorework"
+CACHE = host.cache_dir()
 os.environ.update(
     HF_HUB_OFFLINE="1",
+    TRANSFORMERS_OFFLINE="1",
     HF_HUB_DISABLE_TELEMETRY="1",
     TORCH_HOME=str(CACHE / "torch"),
     OMP_NUM_THREADS="6",
@@ -138,9 +145,6 @@ def split(wav, target, out, shifts=0):
 
 def pdf(xml, dest, pedals=False):
     import verovio
-    import cairocffi as cairo
-    from cairosvg.parser import Tree
-    from cairosvg.surface import PDFSurface
 
     root = ET.parse(xml).getroot()
     # Do not depend on SMuFL text fonts in Cairo. Leave source MusicXML untouched.
@@ -188,6 +192,14 @@ def pdf(xml, dest, pedals=False):
                 break
         if not tk.getPageCount():
             raise ValueError("No engraved pages were returned.")
+    if host.WINDOWS:
+        import windows_pdf
+
+        return windows_pdf.write(tk, dest, root.findtext(".//work-title", "Score"))
+    import cairocffi as cairo
+    from cairosvg.parser import Tree
+    from cairosvg.surface import PDFSurface
+
     # Let Cairo write all pages to a single vector PDF. Keep the point size
     # and page-number footer identical without a second PDF editing engine.
     width, height = 595, 842
@@ -488,7 +500,8 @@ def lead(audio, out, opts, warnings=None):
 
     runtime = SAGE / "runtime"
     model = SAGE / "models/sheetsage2-orig.gguf"
-    if not model.is_file() or not (runtime / "audiocpp_cli").is_file():
+    cli = runtime / host.executable("audiocpp_cli")
+    if not model.is_file() or not cli.is_file():
         raise ValueError("Open Models and install Song lead sheets.")
     backend = opts.get("backend", "auto")
     if backend not in ("auto", "cpu", "vulkan"):
@@ -501,7 +514,7 @@ def lead(audio, out, opts, warnings=None):
         score = folder / "score.abc"
         for device in (["vulkan", "cpu"] if backend == "auto" else [backend]):
             try:
-                call([runtime / "audiocpp_cli", "--family", "sheetsage2", "--task", "midi",
+                call([cli, "--family", "sheetsage2", "--task", "midi",
                       "--model", model, "--threads", str(min(12, os.cpu_count() or 1)),
                       "--backend", device, "--session-option", "attention_tile_rows=1024",
                       "--audio", "input.wav", "--out", score], folder)
@@ -515,7 +528,7 @@ def lead(audio, out, opts, warnings=None):
         title = re.sub(r"[^\w .,&()+’'\-]", " ", audio.stem).strip()[:65] or "Song"
         text = re.sub(r"(?m)^T:[ \t]*$", lambda m: "T:" + title, score.read_text(), count=1)
         score.write_text(text)
-        call([runtime / "abc2midi", "score.abc", "-o", "score.mid"], folder)
+        call([runtime / host.executable("abc2midi"), "score.abc", "-o", "score.mid"], folder)
         mido.MidiFile(folder / "score.mid")
         shutil.copyfile(score, out / "Lead sheet.abc")
         shutil.copyfile(folder / "score.mid", out / "Lead sheet.mid")
@@ -706,7 +719,8 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        process(json.loads(sys.argv[1]))
+        # A long set of lyric edits may exceed the Windows command-line limit.
+        process(json.load(sys.stdin.buffer) if sys.argv[1] == "-" else json.loads(sys.argv[1]))
     except KeyboardInterrupt:
         sys.exit(130)
     except Exception as e:

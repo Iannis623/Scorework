@@ -16,6 +16,8 @@ SPECIAL = {
     ".gitattributes",
     "LICENSE",
     "install",
+    "Install.cmd",
+    "Scorework.cmd",
     "Scorework/scorework",
     "Scorework/rvc_core/LICENSE",
     "phrase-voice/LICENSE-STABILITY",
@@ -50,9 +52,12 @@ BLOCKED = {
     "score edits",
     "generated",
     "history.json",
+    "setup files",
+    "settings.ini",
 }
 SENSITIVE = re.compile(
     rb"(?i)(?:/(?:home|Users)/[\w.-]+/|file:///(?:home|Users)/|"
+    rb"[a-z]:[\\/]+users[\\/]+[^\\/\r\n]+[\\/]|"
     rb"-----BEGIN (?:OPENSSH |RSA |EC |DSA )?PRIVATE KEY-----|"
     rb"\b(?:gh[pousr]_[0-9A-Za-z]{30,}|github_pat_[0-9A-Za-z_]{40,}|"
     rb"hf_[0-9A-Za-z]{29,}|sk-(?:proj-)?[0-9A-Za-z_-]{40,})\b)"

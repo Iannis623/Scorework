@@ -12,6 +12,7 @@ import mido
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "Scorework"))
 import engine
+import platform_support as host
 
 
 def notation(tmp):
@@ -39,9 +40,20 @@ def notation(tmp):
     xml.write_bytes(ET.tostring(doc))
     engine.pdf(xml, dest)
     assert dest.read_bytes().startswith(b"%PDF-")
-    details = subprocess.check_output(["pdfinfo", dest], text=True)
-    assert "Local score check" in details and "Scorework" in details
-    pages = subprocess.check_output(["pdftotext", dest, "-"], text=True).strip().split("\f")
+    if host.WINDOWS:
+        from PyQt6.QtPdf import QPdfDocument
+
+        doc = QPdfDocument(None)
+        try:
+            doc.load(str(dest))
+            assert doc.metaData(QPdfDocument.MetaDataField.Title) == "Local score check"
+            pages = [doc.getAllText(i).text() for i in range(doc.pageCount())]
+        finally:
+            doc.close()
+    else:
+        details = subprocess.check_output(["pdfinfo", dest], text=True)
+        assert "Local score check" in details and "Scorework" in details
+        pages = subprocess.check_output(["pdftotext", dest, "-"], text=True).strip().split("\f")
     assert len(pages) >= 2
     for i, page in enumerate(pages, start=1):
         assert f"{i}/{len(pages)}" in "".join(page.split())
@@ -51,13 +63,13 @@ def fallback(tmp):
     audio = tmp / "Input.wav"
     runtime = tmp / "runtime"
     runtime.mkdir()
-    (runtime / "audiocpp_cli").touch()
+    (runtime / host.executable("audiocpp_cli")).touch()
     (tmp / "models").mkdir()
     (tmp / "models/sheetsage2-orig.gguf").touch()
     attempts = []
 
     def stub(args, folder):
-        program = Path(args[0]).name
+        program = Path(args[0]).stem
         if program == "audiocpp_cli":
             assert "--device-name" not in args
             device = args[args.index("--backend") + 1]

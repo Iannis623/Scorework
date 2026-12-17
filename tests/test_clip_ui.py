@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import QApplication, QFileDialog
 root = Path(__file__).resolve().parents[1]
 src = root / ("app" if (root / "app").exists() else "Scorework")
 sys.path.insert(0, str(src))
+import platform_support as host
 from word_panel import ClipPlayer, VERSIONS, RATE, excerpt
 
 
@@ -44,9 +45,9 @@ def check(data, style=""):
     app = QApplication([])
     if style:
         app.setStyleSheet(style)
-    home = Path.home() / ".local/share/scorework"
+    home = host.app_dir()
     panel = ClipPlayer(
-        None, home / "env/bin/python", src / "word_try.py", data, "Held → bright"
+        None, host.interpreter(home), src / "word_try.py", data, "Held → bright"
     )
     panel.show()
 
@@ -104,7 +105,7 @@ def check(data, style=""):
         pair = dict(here=2, current=1, other=(1, data), next=3)
         panel = ClipPlayer(
             None,
-            home / "env/bin/python",
+            host.interpreter(home),
             src / "word_try.py",
             second,
             "Try two takes",
@@ -169,7 +170,7 @@ def check(data, style=""):
         def recording_player():
             return ClipPlayer(
                 None,
-                home / "env/bin/python",
+                host.interpreter(home),
                 src / "word_try.py",
                 second,
                 "Two ways to use the recording",
@@ -223,7 +224,7 @@ def check(data, style=""):
         )
         panel = ClipPlayer(
             None,
-            home / "env/bin/python",
+            host.interpreter(home),
             src / "word_try.py",
             group,
             "Two short changes",
@@ -248,7 +249,7 @@ def check(data, style=""):
         panel.reject()
         panel = ClipPlayer(
             None,
-            home / "env/bin/python",
+            host.interpreter(home),
             src / "word_try.py",
             group,
             "Same group plus a distant cut",
@@ -286,7 +287,7 @@ def check(data, style=""):
         first, other = balances(1.0), balances(0.8)
         panel = ClipPlayer(
             None,
-            home / "env/bin/python",
+            host.interpreter(home),
             src / "word_try.py",
             first,
             "Two recordings with three balances",

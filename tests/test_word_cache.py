@@ -7,6 +7,9 @@ from unittest.mock import patch
 import numpy as np
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "tests"))
+from link_support import make_link
+
 sys.path.insert(0, str(root / ("app" if (root / "app").exists() else "Scorework")))
 import word_cache as cache
 from singing import RATE
@@ -44,7 +47,9 @@ def run(root):
     (out, stats), hit = session.equalize(source, voice, 0, RATE, opts, calc)
     assert not hit and stats == fit
     saved = next(session.folder.glob("tone-*.swc"))
-    assert not saved.stat().st_mode & 0o077
+    assert saved.is_file()
+    if sys.platform != "win32":
+        assert not saved.stat().st_mode & 0o077
     reopened = cache.Passes(root, assets, home)
     (out, stats), hit = reopened.equalize(source, voice, 0, RATE, opts, cached)
     assert hit and stats == fit and np.array_equal(out, wet)
@@ -90,18 +95,19 @@ def run(root):
     mine = session.folder / "lyrics.txt"
     mine.write_text("test")
     link = session.folder / ("tone-" + "a" * 64 + ".swc")
-    link.symlink_to(mine)
-    session.put(link.name, fit, wet)
-    assert not session.get(link.name, RATE) and link.is_symlink()
+    linked = make_link(link, mine)
+    if linked:
+        session.put(link.name, fit, wet)
+        assert not session.get(link.name, RATE) and link.is_symlink()
     with patch.object(cache, "BUDGET", 0):
         session.prune()
-    assert mine.read_text() == "test" and link.is_symlink()
+    assert mine.read_text() == "test" and (not linked or link.is_symlink())
     assert not any(p for p in session.folder.glob("*.swc") if not p.is_symlink())
     path = root / "session"
     path.mkdir()
     x = cache.Passes(path, assets, home)
-    x.folder.symlink_to(session.folder)
-    assert not x.equalize(source, voice, 0, RATE, opts, calc)[1]
+    if linked and make_link(x.folder, session.folder):
+        assert not x.equalize(source, voice, 0, RATE, opts, calc)[1]
     assert not any(p for p in session.folder.glob("*.swc") if not p.is_symlink())
     print("Audio identity, model changes, safe local reuse and corrupt checks passed")
 

@@ -25,10 +25,11 @@ from PyQt6.QtWidgets import (
 )
 import word_edits as we
 import word_samples as ws
+import platform_support as host
 from word_wave import CutWave, peaks
 
-APP = Path.home() / ".local/share/scorework"
-PY = APP / "env/bin/python"
+APP = host.app_dir()
+PY = host.interpreter(APP)
 WORKER = Path(__file__).with_name("word_sample_io.py")
 R = ws.RATE
 FILES = (
@@ -195,7 +196,7 @@ class Player:
         )
         self.playing(True)
         p.start(
-            "ffplay",
+            host.media("ffplay"),
             [
                 "-loglevel",
                 "error",
@@ -213,6 +214,8 @@ class Player:
 
 
 def recorder():
+    if host.WINDOWS:
+        return [str(PY), "-I", "-B", "-u", str(WORKER.with_name("record_windows.py"))]
     if shutil.which("pw-cat"):
         return [
             "pw-cat",
@@ -252,13 +255,17 @@ class Microphone:
         )
         p.finished.connect(lambda *_: self.lost(p))
         p.start(cmd[0], cmd[1:])
-        self.timer.start(ws.MAX_SEC * 1000 + 450)
+        # PortAudio may need a moment to initialize the default input. Start
+        # the recording deadline with the first audio, keeping a startup cap.
+        self.timer.start(6000 if host.WINDOWS else ws.MAX_SEC * 1000 + 450)
 
     def read(self, p):
         if p is not self.proc:
             return
         maximum = ws.MAX_SEC * R * 2
         data = bytes(p.readAllStandardOutput())[: maximum - len(self.raw)]
+        if host.WINDOWS and data and not self.raw:
+            self.timer.start(ws.MAX_SEC * 1000 + 450)
         self.raw.extend(data)
         y = array("h")
         y.frombytes(data[: len(data) // 2 * 2])
@@ -272,6 +279,10 @@ class Microphone:
 
     def lost(self, p):
         if p is not self.proc:
+            return
+        self.read(p)
+        if len(self.raw) >= ws.MAX_SEC * R * 2:
+            self.finish()
             return
         self.stop()
         self.failed(

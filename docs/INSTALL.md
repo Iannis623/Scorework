@@ -1,10 +1,12 @@
 # Installing Scorework on Linux
 
+For Windows 10 and 11 x64, see [Windows setup](WINDOWS.md).
+
 Scorework is a per-user Linux desktop application. The GUI uses the system Python and PyQt6. An isolated CPython 3.11 worker handles audio. A fresh installation needs the network to obtain dependencies. Inference, playback and edits use local files.
 
 ## Hardware and software
 
-- Target platform is a 64-bit x86 Linux desktop. The tested host used Ubuntu 26.04, system Python 3.14 and PyQt6 6.10. Use a recent distribution with glibc, Python 3.10 or later, Qt 6 SVG support and libseccomp. The installer uses x86-64 Linux wheel hashes and Ubuntu packages for certain instruments and notation tools. Other distributions may need adjustments. Windows, macOS and ARM are untested.
+- Target platform is a 64-bit x86 Linux desktop. The tested host used Ubuntu 26.04, system Python 3.14 and PyQt6 6.10. Use a recent distribution with glibc, Python 3.10 or later, Qt 6 SVG support and libseccomp. The installer uses x86-64 Linux wheel hashes and Ubuntu packages for certain instruments and notation tools. Other distributions may need adjustments. macOS and ARM are untested.
 - CPU is sufficient. Vulkan is optional for SheetSage2. **Auto** tries Vulkan first, then CPU. Choose **CPU** to avoid GPU initialization. The other bundled workflows use CPU. The current Linux song binaries require glibc 2.38 or newer and libstdc++ with GLIBCXX_3.4.32. Run `./install --dry-run --models song` to check before downloading.
 - For planning, allow 8 GiB of RAM for basic notation, 16 GiB for lead sheets and more for long recordings, multiple singers or large optional voices. These are estimates. Start with a short clip. The model window reports approximate pack sizes before download.
 - Allow at least 4 GiB of free space for the base install and its working files. The tested full set of model packs occupied about 21 GiB including runtimes. Allow 30 GiB or more for a full setup, plus room for projects, downloads, caches and backups. Longer recordings create multiple full-length audio tracks.

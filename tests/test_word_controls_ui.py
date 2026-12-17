@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication
 root = Path(__file__).resolve().parents[1]
 src = root / ("app" if (root / "app").exists() else "Scorework")
 sys.path.insert(0, str(src))
+import platform_support as host
 from word_panel import ClipPlayer, RATE
 from word_adjust import Adjust
 
@@ -78,10 +79,10 @@ def wait(predicate):
 
 def main():
     app = QApplication.instance() or QApplication([])
-    home = Path.home() / ".local/share/scorework"
+    home = host.app_dir()
     data = fixture()
     player = ClipPlayer(
-        None, home / "env/bin/python", src / "word_try.py", data, "Test"
+        None, host.interpreter(home), src / "word_try.py", data, "Test"
     )
     failures = []
 

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import base64
 import collections
+import io
 import math
 import re
-from pathlib import Path
+import platform_support as host
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import (
@@ -61,18 +62,20 @@ class Glyphs:
 
     def __init__(self, home):
         if Glyphs.family is None:
-            css = next(
-                (Path(home) / "env/lib").glob(
-                    "python*/site-packages/verovio/data/Bravura.css"
-                ),
-                None,
-            )
-            if css is None:
+            css = host.site_packages(home) / "verovio/data/Bravura.css"
+            if not css.is_file():
                 raise ValueError("The Verovio music font could not be found.")
             encoded = re.search(r"base64,([A-Za-z0-9+/=]+)", css.read_text())
-            handle = QFontDatabase.addApplicationFontFromData(
-                base64.b64decode(encoded[1])
-            )
+            data = base64.b64decode(encoded[1])
+            if host.WINDOWS and data.startswith(b"wOF2"):
+                # DirectWrite and Qt's offscreen Windows plugin need the
+                # TrueType container. Keep the decoded font in this process.
+                from fontTools.ttLib.woff2 import decompress
+
+                decoded = io.BytesIO()
+                decompress(io.BytesIO(data), decoded)
+                data = decoded.getvalue()
+            handle = QFontDatabase.addApplicationFontFromData(data)
             names = QFontDatabase.applicationFontFamilies(handle)
             if not names:
                 raise ValueError("Cannot load the Bravura music font.")

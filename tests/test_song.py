@@ -10,8 +10,9 @@ root = Path(__file__).resolve().parent
 sys.path[:0] = [
     str(root / "app"),
     str(root.parent / "Scorework"),
-    str(Path.home() / ".local/share/scorework/song-libs"),
 ]
+import platform_support as host
+sys.path.insert(0, str(host.app_dir() / "song-libs"))
 import songpulse as pulse
 import lyrics
 

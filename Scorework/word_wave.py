@@ -3,6 +3,7 @@
 from array import array
 import math
 from pathlib import Path
+import platform_support as host
 import sys
 
 from PyQt6.QtCore import QProcess, QTimer, Qt, QRectF, pyqtSignal
@@ -126,7 +127,7 @@ class CutWave(QWidget):
         p.finished.connect(done)
         p.errorOccurred.connect(done)
         p.start(
-            "ffmpeg",
+            host.media("ffmpeg"),
             [
                 "-nostdin",
                 "-loglevel",

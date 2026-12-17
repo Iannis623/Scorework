@@ -33,9 +33,11 @@ def verify_index(base):
     (base / "ignored.wav").write_bytes(b"RIFF")
     run("git", "add", "--", ".gitignore", "app.py")
     run("git", "check-ignore", "ignored.wav")
+    run("git", "check-ignore", "Setup files/installation", "python.exe", "SDL2.dll")
     run(sys.executable, checker)
     (base / "note.md").write_text("hf_" + "Z" * 36)
     (base / "path.txt").write_text("/" + "home/" + "sample/Documents/")
+    (base / "windows.txt").write_text("D:" + r"\Users\Test Account\Music\input.wav")
     (base / "Lyrics.txt").write_text("example")
     (base / "link").symlink_to(base / "app.py")
     with (base / "too-big.json").open("wb") as file:
@@ -55,6 +57,7 @@ def verify_index(base):
         "broken.py",
         "binary.md",
         "path.txt",
+        "windows.txt",
     )
     # The scanner must inspect the staged versions, including a credential
     # that the developer has since removed from the working directory.
@@ -69,6 +72,7 @@ def verify_index(base):
         "broken.py",
         "binary.md",
         "path.txt",
+        "windows.txt",
     ):
         assert repr(name) in err, err
     assert "Z" * 36 not in err

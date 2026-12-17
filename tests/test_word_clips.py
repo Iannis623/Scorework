@@ -13,6 +13,9 @@ import numpy as np
 import soundfile as sf
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "tests"))
+from link_support import make_link
+
 sys.path.insert(0, str(root / ("app" if (root / "app").exists() else "Scorework")))
 import stem_audio
 import word_clips as wc
@@ -73,7 +76,9 @@ def run(folder):
     assert cache.get() is None
     checked = [dict(cuts[0], voice_fit=0.923, delivery=dict(timing_ms=12.4))]
     cache.save(gain, checked, edits)
-    assert cache.path.exists() and cache.path.stat().st_mode & 0o077 == 0
+    assert cache.path.is_file()
+    if sys.platform != "win32":
+        assert cache.path.stat().st_mode & 0o077 == 0
     assert b"unpublished" not in cache.path.read_bytes()
     tracks, level, stored, clips = cache.get()
     assert tracks == paths and level == gain and stored == checked
@@ -99,10 +104,10 @@ def run(folder):
     with patch.object(wc, "MAX_RECORDS", 0):
         cache.prune()
     assert cache.get() is None and untouched.read_text() == "test"
-    cache.path.symlink_to(untouched)
-    cache.save(gain, checked, edits)
-    assert cache.get() is None and untouched.read_text() == "test"
-    cache.path.unlink()
+    if make_link(cache.path, untouched):
+        cache.save(gain, checked, edits)
+        assert cache.get() is None and untouched.read_text() == "test"
+        cache.path.unlink()
     cache.save(gain, checked, edits)
     os.utime(paths[1], (0, 0))
     assert wc.Clips(home, latest, options, cuts, None).get() is None

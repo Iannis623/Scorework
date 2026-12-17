@@ -1,6 +1,6 @@
 """Install the optional local English phrase voice for Scorework.
 
-Run with Python 3.11 on Linux and the existing Scorework music environment.
+Run with Python 3.11 on Linux or Windows and the existing Scorework music environment.
 Uses public, pinned files only. No package setup hooks or imported model code
 are run by this installer. Reopen Scorework after installation.
 """
@@ -8,6 +8,7 @@ are run by this installer. Reopen Scorework after installation.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,6 +16,10 @@ import tempfile
 import zipfile
 
 HERE = Path(__file__).resolve().parent
+WINDOWS = os.name == "nt"
+APP = (Path(os.environ["LOCALAPPDATA"]) / "Scorework" if WINDOWS
+       else Path.home() / ".local/share/scorework")
+CURL = str(Path(os.environ["SystemRoot"]) / "System32/curl.exe") if WINDOWS else "curl"
 REPO = "https://raw.githubusercontent.com/ASLP-lab/YingMusic-Singer-Plus/baa409c2e7e5e775f09b4e92a220808f4827d2cc/"
 WEIGHTS = "https://huggingface.co/ASLP-lab/YingMusic-Singer-Plus/resolve/9b3f444f2bccd77fbc03e32eb7c334fc96040b8d/model.safetensors"
 FOLDER = "YingMusic-Singer-Plus"
@@ -29,7 +34,7 @@ def fetch(url, path, digest, local=None):
     else:
         subprocess.run(
             [
-                "curl",
+                CURL,
                 "-q",
                 "--proto",
                 "=https",
@@ -85,13 +90,13 @@ def stage(target, cache=None):
                     .replace("import jieba\n", "")
                     .replace("from pypinyin import Style, lazy_pinyin\n", "")
                 )
-                path.write_text(text)
+                path.write_text(text, encoding="utf-8", newline="\n")
             if name.endswith("/melody/Gconform.py"):
                 text = path.read_text().replace(
                     "        with torch.backends.cuda.sdp_kernel(enable_math=False):\n            out = F.scaled_dot_product_attention",
                     "        out = F.scaled_dot_product_attention",
                 )
-                path.write_text(text)
+                path.write_text(text, encoding="utf-8", newline="\n")
         for url, digest in files["wheels"]:
             name = url.rsplit("/", 1)[1]
             if not name.endswith("-none-any.whl"):
@@ -141,7 +146,7 @@ if __name__ == "__main__":
     cli.add_argument(
         "--target",
         type=Path,
-        default=Path.home() / ".local/share/scorework/models/performance",
+        default=APP / "models/performance",
     )
     cli.add_argument(
         "--cache",

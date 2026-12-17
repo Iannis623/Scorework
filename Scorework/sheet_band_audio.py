@@ -7,6 +7,7 @@ the same faders and clock without rendering another copy of a whole song.
 
 from contextlib import ExitStack
 from pathlib import Path
+import platform_support as host
 from collections import defaultdict
 import bisect
 import json
@@ -249,7 +250,7 @@ class Notes:
         self.assets = (
             Path(assets)
             if assets
-            else Path.home() / ".local/share/scorework/models/performance"
+            else host.app_dir() / "models/performance"
         )
         self.events = {}
         self.starts = {}

@@ -5,13 +5,14 @@ import mido
 import numpy as np
 import songpulse as pulse
 import lyrics
+import platform_support as host
 
 
 def render(folder, abc, times, bin, call):
     (folder / "score.abc").write_text(abc)
     # Keep lyrics in ABC and LRC. abc2midi otherwise interprets melismas as text events.
     (folder / "play.abc").write_text(re.sub(r"^w:.*\n", "", abc, flags=re.M))
-    answer = call([bin / "abc2midi", "play.abc", "-o", "score.mid"], folder)
+    answer = call([bin / host.executable("abc2midi"), "play.abc", "-o", "score.mid"], folder)
     if "Error in" in answer:
         raise RuntimeError(answer[-500:])
     mid = mido.MidiFile(folder / "score.mid")
@@ -24,6 +25,21 @@ def render(folder, abc, times, bin, call):
 
 def render_pdf(folder, bin, call):
     """Retry dense systems at progressively smaller staff scales."""
+    if host.WINDOWS:
+        # Use the same ABC reader, chord/lyric handling and vector engraver
+        # as the editable score. No PostScript interpreter is needed.
+        import engine
+        import sheet_export
+        import sheet_read
+
+        try:
+            data = sheet_read.read(folder / "score.abc", folder)
+            xml = folder / "score.musicxml"
+            sheet_export.musicxml(data, xml)
+            engine.pdf(xml, folder / "score.pdf")
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        return
     for scale in (".70", ".65", ".60"):
         try:
             call(
@@ -91,7 +107,7 @@ def enhance(out, folder, title, opts, info, warnings, app, bin, call, tell):
                 candidate, corrections = pulse.repeated_meter(abc, times, bpm)
                 if corrections:
                     (folder / "phrase.abc").write_text(candidate)
-                    status = call([bin / "abc2midi", "phrase.abc", "-o", "phrase.mid"], folder)
+                    status = call([bin / host.executable("abc2midi"), "phrase.abc", "-o", "phrase.mid"], folder)
                     if "Error in" in status:
                         raise ValueError("Cannot align repeated phrase")
                     revised = mido.MidiFile(folder / "phrase.mid")

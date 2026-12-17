@@ -113,7 +113,11 @@ def test_phones():
         assert wd.spelling(dict(new="come"), lex, d) is None
     finally:
         wd.pronounce = old
-    if ctypes.util.find_library("espeak-ng"):
+    if sys.platform == "win32":
+        predicted = word_phones.predict("zoradilly")
+        assert predicted and set(predicted) <= word_phones.VALID
+        assert any(p.endswith("1") for p in predicted)
+    if sys.platform == "win32" or ctypes.util.find_library("espeak-ng"):
         for code, word in [
             ("it", "pizza"),
             ("el", "πίτσα"),
@@ -123,7 +127,7 @@ def test_phones():
             try:
                 (seq,) = wd.pronounce(code, (word,))
             except ValueError as exc:
-                if "local eSpeak NG" in str(exc):
+                if sys.platform != "win32" and "local eSpeak NG" in str(exc):
                     continue  # Optional language data missing
                 raise
             assert set(seq) <= word_phones.VALID and any(s[-1].isdigit() for s in seq)

@@ -2,9 +2,8 @@
 
 import html
 import json
-import os
 import shutil
-import signal
+import platform_support as host
 from pathlib import Path
 
 import model_store as store
@@ -294,10 +293,10 @@ class ModelDialog(QDialog):
         self.terms.setText(note)
         self.verify_action = not todo
         self.action.setText("Install…" if todo else "Verify")
-        has_worker = (self.root / "env/bin/python").is_file()
+        has_worker = host.interpreter(self.root).is_file()
         self.action.setEnabled(not todo or (has_worker and free >= total_bytes))
         if todo and not has_worker:
-            self.terms.setText("Run ./install from the source folder first to prepare the worker.")
+            self.terms.setText(f"Run {host.INSTALL} from the source folder first to prepare the worker.")
         self.offer_repair(key)
         self.folder.setVisible(False)
 
@@ -335,6 +334,8 @@ class ModelDialog(QDialog):
                     ["Required"]
                     + issues
                     + [
+                        "Run Install.cmd from the source folder to prepare the Windows worker."
+                        if host.WINDOWS else
                         "From the source folder run ./install. Use ./install --system to include Ubuntu packages."
                     ]
                 )
@@ -346,6 +347,7 @@ class ModelDialog(QDialog):
                 ]
             self.info.setText("\n\n".join(parts))
             self.terms.setText(
+                f"Models live in {self.root / 'models'}." if host.WINDOWS else
                 "Models live in ~/.local/share/scorework/models. A standalone SheetSage2 installation can also be used."
             )
             self.action.setText("Run checks")
@@ -377,8 +379,8 @@ class ModelDialog(QDialog):
                 "Approximate size  ·  "
                 + store.size_text(sum(store.installed_size(n) for n in todo))
             )
-            if not (self.root / "env/bin/python").is_file():
-                parts.append("Run ./install from the source folder to prepare the worker first.")
+            if not host.interpreter(self.root).is_file():
+                parts.append(f"Run {host.INSTALL} from the source folder to prepare the worker first.")
         else:
             parts.append(
                 f"{len(pack['files'])} catalogued files. Verify checks their SHA-256 hashes offline."
@@ -394,7 +396,7 @@ class ModelDialog(QDialog):
         verify = not todo or item["state"] == "incomplete"
         self.verify_action = verify
         self.action.setText("Verify" if verify else "Install…")
-        self.action.setEnabled(verify or (self.root / "env/bin/python").is_file())
+        self.action.setEnabled(verify or host.interpreter(self.root).is_file())
         self.offer_repair(key)
         self.folder.setEnabled(item["state"] != "missing")
         self.retire.setVisible(item["managed"] and not item["external"])
@@ -507,9 +509,9 @@ class ModelDialog(QDialog):
         p.readyReadStandardOutput.connect(self.read)
         p.readyReadStandardError.connect(self.read)
         p.finished.connect(self.finished)
-        p.start(
-            "/usr/bin/setsid",
-            ["/usr/bin/python3", "-I", "-B", "-u", str(HERE / "setup_cli.py"), *args],
+        host.start_group(
+            p, host.interpreter(self.root) if host.WINDOWS else "/usr/bin/python3",
+            ["-I", "-B", "-u", str(HERE / "setup_cli.py"), *args],
         )
         if not p.waitForStarted(2000) and self.proc:
             self.log.appendPlainText(p.errorString())
@@ -573,17 +575,11 @@ class ModelDialog(QDialog):
         pid = p.processId()
         if not pid:
             return
-        try:
-            os.killpg(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            p.terminate()
+        host.stop_group(p)
 
         def force():
             if self.proc is p and p.state() != QProcess.ProcessState.NotRunning:
-                try:
-                    os.killpg(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    p.kill()
+                host.stop_group(p, force=True)
 
         QTimer.singleShot(5000, force)
 

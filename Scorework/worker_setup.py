@@ -1,6 +1,6 @@
 """Install a private Python worker without changing system or user packages."""
 
-import fcntl
+import platform_support as host
 import hashlib
 import os
 import platform
@@ -36,7 +36,7 @@ def lock(root):
     root.mkdir(exist_ok=True, parents=True)
     with (root / ".setup.lock").open("a") as out:
         try:
-            fcntl.flock(out, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            host.lock_file(out, wait=False)
         except BlockingIOError:
             raise RuntimeError("Another Scorework installation is already running.") from None
         yield
@@ -46,12 +46,13 @@ def download(url, dest, expected, size, *, progress=None):
     """Fetch one public, pinned file. Never use a user's curl configuration."""
     if not url.startswith("https://"):
         raise ValueError("Only HTTPS downloads are supported.")
-    if not shutil.which("curl"):
+    curl = (Path(os.environ["SystemRoot"]) / "System32/curl.exe") if host.WINDOWS else "curl"
+    if not shutil.which(curl):
         raise RuntimeError("Install curl and ca-certificates, then try again.")
     if size < 1:
         raise ValueError("Invalid download size.")
     args = [
-        "curl",
+        str(curl),
         "-q",
         "--proto",
         "=https",
@@ -96,7 +97,7 @@ def download(url, dest, expected, size, *, progress=None):
 
 
 def cache_dir():
-    return Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache") / "scorework" / "setup"
+    return host.cache_dir() / "setup"
 
 
 def bootstrap(offline=False):
@@ -143,7 +144,11 @@ def uv(root, offline, *args):
     subprocess.run([exe, *args], env=env, check=True, stdin=subprocess.DEVNULL)
 
 
-def packages(root, offline, worker, lockfile, target=None):
+def packages(root, offline, worker, lockfile, target=None, *, cache=None):
+    if host.WINDOWS:
+        import windows_setup
+
+        return windows_setup.packages(Path(lockfile).stem, target, offline, cache)
     cmd = [
         "pip",
         "install",
@@ -164,18 +169,36 @@ def packages(root, offline, worker, lockfile, target=None):
 def compatible(worker, *, tests=False):
     imports = "import mido, numpy, scipy, soundfile, onnxruntime, torch, safetensors"
     if not tests:
-        imports += ", music21, verovio, tinysoundfont, duet, cairosvg, demucs, torchaudio, librosa"
+        imports += ", music21, verovio, tinysoundfont, duet, demucs, torchaudio, librosa"
+    if not host.WINDOWS:
+        imports += ", cairosvg"
     script = "import sys; assert sys.version_info[:2] == (3, 11); " + imports
+    if host.WINDOWS:
+        script += (
+            "; from PyQt6 import QtGui, QtWidgets, QtPdf, QtSvg"
+            "; assert b'svg' in QtGui.QImageReader.supportedImageFormats()"
+            "; import importlib.util, zstandard, espeakng_loader, brotli, fontTools.ttLib.woff2"
+            "; assert importlib.util.find_spec('sounddevice')"
+        )
+    env = os.environ.copy()
+    if host.WINDOWS:
+        # Test the new runtime on its own before publishing it. PortAudio
+        # must not be initialized until the user actually chooses Record.
+        tools = str(Path(worker).parent)
+        env["PATH"] = os.pathsep.join([tools, env.get("PATH", "")])
     try:
         result = subprocess.run(
-            [worker, "-I", "-B", "-c", script],
+            [worker, "-I", "-B", "-X", "utf8", "-c", script],
+            env=env,
             check=False,
             capture_output=True,
             text=True,
-            timeout=100,
+            encoding="utf-8",
+            errors="replace",
+            timeout=180 if host.WINDOWS else 100,
         )
         if result.returncode:
-            fix = "" if tests else " Run ./install --rebuild-worker to repair it."
+            fix = "" if tests else f" Run {host.INSTALL} --rebuild-worker to repair it."
             raise RuntimeError(f"Worker check failed.{fix} {result.stderr.strip()[-450:]}")
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"Cannot start the worker. {exc}") from exc
@@ -218,7 +241,11 @@ def _publish(root, stage, names):
         print(f"Previous worker saved at {backup}", flush=True)
 
 
-def prepare(root, *, offline=False, tests=False, rebuild=False):
+def prepare(root, *, offline=False, tests=False, rebuild=False, cache=None):
+    if host.WINDOWS:
+        import windows_setup
+
+        return windows_setup.prepare(root, offline=offline, tests=tests, rebuild=rebuild, cache=cache)
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise RuntimeError("These package hashes target Linux x86-64.")
     root.mkdir(exist_ok=True, parents=True)

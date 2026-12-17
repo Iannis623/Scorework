@@ -1,8 +1,14 @@
 # Developing Scorework
 
-Start with [the setup guide](docs/INSTALL.md). The desktop runs on system PyQt6. The audio worker uses a private Python 3.11 environment and a Linux socket filter. The two processes communicate over standard input/output and files. Keep downloads inside explicit setup actions.
+Start with [Windows setup](docs/WINDOWS.md) or [Linux setup](docs/INSTALL.md). The Linux desktop runs on system PyQt6. Windows uses a private copy. The audio worker uses a private Python 3.11 environment. Linux uses a socket filter and Windows guards Python sockets and puts each job in a Windows Job Object. The processes communicate over standard input/output and files. Keep downloads inside explicit setup actions.
 
-## Run checks without song or model files
+## Run Windows checks
+
+From a Command Prompt in the source directory, run `Install.cmd --test`. This builds a separate profile under the setup cache, installs the Windows runtime and small playback bank there, and runs [the Windows checks](tests/windows_smoke.py). The tests exercise cancellation, the offline guard, and a real Basic Pitch transcription through the desktop with PDF preview. The rest of the portable checks use synthetic input or the playback bank. No personal recording or external voice pack is required.
+
+Use `Install.cmd --test --offline --cache "D:\Scorework downloads"` with a prepared cache. Test audio output is virtual and the microphone stream is simulated. On a PC without symlink privileges, only the checks that need to create symlinks are skipped. The Linux job covers those tests and the Git source guard. The two platforms share one application and project format.
+
+## Run Linux checks without song or model files
 
 Install Git and the system packages in the setup guide. From the repository root, run the commands below.
 
@@ -33,12 +39,23 @@ To smoke-test a new desktop installation, use `python3 examples/demo.py` and tra
 - [setup_cli.py](Scorework/setup_cli.py) handles installation, [worker_setup.py](Scorework/worker_setup.py) builds the isolated environments and [requirements_check.py](Scorework/requirements_check.py) checks this computer.
 - [model_store.py](Scorework/model_store.py) and [the catalog](Scorework/setup/catalog.json) control local packs. The [desktop manager](Scorework/setup_dialog.py) calls the same CLI for changes and verification.
 - [The worker lock](Scorework/setup/worker.txt), [song libraries](Scorework/setup/song.txt), [optional SoulX libraries](Scorework/setup/soul.txt) and [test lock](Scorework/setup/test.txt) pin Linux x86-64 artifacts by hash. Update the version inventories alongside the locks. The installer intentionally uses explicit package sets with `--no-deps`. When changing a dependency, review its transitive requirements, hashes and license, then exercise a fresh environment. Build tools for source distributions may still be resolved separately.
+- [Windows runtime archives](Scorework/setup/windows.json) and [native model files](Scorework/setup/windows-models.json) pin the x64 downloads. When updating Python, update the URL, size and digest in [Install.cmd](Install.cmd) too. [The platform tests](tests/test_platform.py) check these against the manifest on both operating systems. Preserve CRLF checkout for command files and LF for Python launchers.
 
 ## Working with packs
 
 A catalog entry includes its source URLs, licenses, prerequisites, byte counts and SHA-256 digests. Normal inventory checks file existence and size. Verify also checks expected content hashes. The application does not re-download a file automatically. Reuse an existing installation when it matches the manifest. Keep test audio and user assets out of the source tree.
 
-For an offline staging folder, use raw files named after the source SHA-256 values for catalog downloads. The standalone optional installers accept their own subdirectories under the same cache argument.
+For Windows, a connected computer with Python 3.10+ and curl can prepare a cache. Run the following in a terminal from the source directory. Use a folder outside the repository. On Windows, substitute `python` or the path to the installed Python for `python3`.
+
+```sh
+python3 -I -B tools/windows_cache.py ../windows-downloads --plan
+python3 -I -B tools/windows_cache.py ../windows-downloads
+python3 -I -B tools/windows_cache.py ../windows-downloads --check
+```
+
+By default this prepares the runtime, tools and playback bank. Add the same selection, for example `--models piano,stems`, to each command and to the offline Install.cmd invocation to include additional packs. Review the terms shown by `--plan` first. The tool verifies cached files and refuses to replace a damaged entry. It does not collect any audio, projects or trained voices.
+
+For either system, use raw files named after the source SHA-256 values for catalog downloads. The four packs with standalone installers (`phones`, `speech`, `reader` and `guide`) use their own subdirectories under the same cache argument and are prepared separately.
 
 | Installer | Expected layout |
 | --- | --- |

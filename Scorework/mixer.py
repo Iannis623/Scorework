@@ -10,6 +10,7 @@ import select
 import sys
 
 import engine  # Apply the same offline policy as the transcription worker.
+import platform_support as host
 import stem_audio
 import word_edits
 import mido
@@ -420,7 +421,7 @@ class Device:
         ]
 
     def __init__(self, rate=RATE):
-        s = self.s = c.CDLL("libSDL2-2.0.so.0")
+        s = self.s = c.CDLL(str(engine.APP / "env/SDL2.dll") if host.WINDOWS else "libSDL2-2.0.so.0")
         s.SDL_GetError.restype = c.c_char_p
         s.SDL_OpenAudioDevice.argtypes = [
             c.c_char_p,
@@ -665,6 +666,11 @@ def main():
 
 def serve(files, info, *, tuner=None):
     import time
+    if host.WINDOWS:
+        from windows_worker import pipe_ready
+    else:
+        def pipe_ready(playing):
+            return select.select([0], [], [], 0.006 if playing else None)[0]
 
     mix = Mix(files, info)
     if tuner is not None:
@@ -674,7 +680,7 @@ def serve(files, info, *, tuner=None):
     next_tick = 0
     try:
         while True:
-            if select.select([0], [], [], 0.006 if mix.playing else None)[0]:
+            if pipe_ready(mix.playing):
                 data = os.read(0, 65536)
                 if not data:
                     break

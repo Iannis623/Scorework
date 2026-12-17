@@ -10,7 +10,7 @@ from __future__ import annotations
 import bisect
 import copy
 import contextlib
-import fcntl
+from platform_support import lock_file
 import hashlib
 import json
 import math
@@ -263,7 +263,7 @@ def locked(folder):
     """Keep simultaneous editor windows from winning the same name."""
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / ".scorework.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_file(lock, wait=True)
         yield
 
 

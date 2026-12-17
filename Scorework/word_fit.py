@@ -8,6 +8,7 @@ review window substitutes measured cut times for the initial cue estimate.
 from collections import ChainMap
 from functools import lru_cache
 from pathlib import Path
+import platform_support as host
 import math
 import re
 import unicodedata
@@ -16,7 +17,7 @@ import word_diction
 import word_edits as we
 import word_phones
 
-DEFAULT = Path.home() / ".local/share/scorework/models/performance/cmudict.dict"
+DEFAULT = host.app_dir() / "models/performance/cmudict.dict"
 # Duration budget in ms. Stops need a short closure and a release.
 # Fricatives (especially a pair of them) need more time than most liquids.
 CONSONANTS = {

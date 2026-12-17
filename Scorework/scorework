@@ -1,19 +1,25 @@
 #!/usr/bin/python3 -I
 from pathlib import Path
-import array, json, os, sys, signal, subprocess, time, re
-from PyQt6.QtCore import *
-from PyQt6.QtGui import *
-from PyQt6.QtWidgets import *
-
+import array, json, os, sys, subprocess, time, re
 HERE = Path(__file__).resolve().parent
 # The isolated launcher does not add the application's own directory.
 sys.path.insert(0,str(HERE))
+import platform_support as host
+
+APP = host.app_dir()
+PY = host.interpreter(APP)
+host.configure(APP)
+
+from PyQt6.QtCore import *
+from PyQt6.QtGui import *
+from PyQt6.QtWidgets import *
+if host.WINDOWS:
+    from PyQt6.QtPdf import QPdfDocument
+
 import stem_audio
 import setup_dialog, requirements_check as setup_check, model_store
 import word_edits, word_dialog, word_report, sheet_editor, word_library, word_samples
 sys.path.pop(0)
-APP = Path.home() / ".local/share/scorework"
-PY = APP / "env/bin/python"
 ICON = QIcon(str(HERE / "scorework.svg"))
 MODES = {
     "Piano": (
@@ -82,10 +88,39 @@ QListWidget{background:#191c25;border:1px solid #303441;border-radius:8px;outlin
 QListWidget::item{padding:11px 10px;border-bottom:1px solid #303441;}
 QListWidget::item:selected{background:#38314f;color:white;}
 QToolTip{background:#30364a;color:white;border:1px solid #666d88;padding:5px;}
-""".replace("UPICON", str(HERE / "up.svg"))
-    .replace("ARROW", str(HERE / "down.svg"))
-    .replace("TICK", str(HERE / "check.svg"))
+""".replace("UPICON", (HERE / "up.svg").as_posix())
+    .replace("ARROW", (HERE / "down.svg").as_posix())
+    .replace("TICK", (HERE / "check.svg").as_posix())
 )
+if host.WINDOWS:
+    STYLE = STYLE.replace("IBM Plex Sans", "Segoe UI").replace("IBM Plex Mono", "Consolas")
+
+
+def music_dir():
+    if host.WINDOWS:
+        path = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MusicLocation)
+        if path:
+            return Path(path)
+    return Path.home() / "Music"
+
+
+def windows_pdf(path, page=None, width=None):
+    """Render from a short-lived document so an open preview never locks the file."""
+    doc = QPdfDocument(None)
+    try:
+        doc.load(str(path))
+        if doc.pageCount() < 1:
+            raise ValueError("Unable to load PDF")
+        if page is None:
+            return doc.pageCount()
+        size = doc.pagePointSize(page - 1)
+        height = min(6200, max(1, round(width * size.height() / size.width())))
+        image = doc.render(page - 1, QSize(width, height))
+        if image.isNull():
+            raise ValueError("Unable to render PDF")
+        return QPixmap.fromImage(image)
+    finally:
+        doc.close()
 
 
 def label(text="", style="", wrap=False):
@@ -419,7 +454,7 @@ class Player(QFrame):
 
         q.finished.connect(done)
         q.start(
-            "ffmpeg",
+            host.media("ffmpeg"),
             [
                 "-v",
                 "error",
@@ -467,9 +502,10 @@ class Player(QFrame):
         self.rate = self.speed.currentData()
         self.run = QProcess(self)
         self.run.start(
-            "ffplay",
+            host.media("ffplay"),
             [
                 "-nodisp",
+                "-nostats",
                 "-v",
                 "error",
                 "-autoexit",
@@ -485,7 +521,7 @@ class Player(QFrame):
 
     def tick(self):
         if self.run.state() == QProcess.ProcessState.NotRunning:
-            error = bytes(self.run.readAllStandardError()).decode(errors="replace")
+            error = host.playback_error(self.run.readAllStandardError())
             self.pause()
             self.pos = 0
             if error:
@@ -781,10 +817,10 @@ class MixDialog(QDialog):
         p.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         p.readyReadStandardOutput.connect(self.read)
         p.finished.connect(self.ended)
-        p.start(
-            "/usr/bin/setsid",
+        host.start_group(
+            p,
+            PY,
             [
-                str(PY),
                 "-u",
                 str(HERE / "mixer.py"),
                 str(self.source),
@@ -1122,10 +1158,7 @@ class MixDialog(QDialog):
         if p.state() != QProcess.ProcessState.NotRunning:
             p.write(b'{"close":true}\n')
             if not p.waitForFinished(350) and p.processId():
-                try:
-                    os.killpg(p.processId(), signal.SIGTERM)
-                except ProcessLookupError:
-                    p.terminate()
+                host.stop_group(p)
                 if not p.waitForFinished(800):
                     p.kill()
                     p.waitForFinished(500)
@@ -1146,8 +1179,11 @@ class Studio(QMainWindow):
         self.resize(1220, 860)
         self.setMinimumSize(900, 660)
         self.setAcceptDrops(True)
-        self.config = QSettings("Scorework", "Studio")
-        self.out = Path(self.config.value("output", str(Path.home() / "Music/Scorework")))
+        self.config = (
+            QSettings(str(APP / "settings.ini"), QSettings.Format.IniFormat)
+            if host.WINDOWS else QSettings("Scorework", "Studio")
+        )
+        self.out = Path(self.config.value("output", str(music_dir() / "Scorework")))
         self.history = json.loads(self.config.value("recent", "[]"))
         self.source = self.result = self.job = None
         self.flags = []
@@ -1563,7 +1599,7 @@ class Studio(QMainWindow):
 
     def destination(self):
         p = QFileDialog.getExistingDirectory(
-            self, "Save results in", str(self.out if self.out.exists() else Path.home() / "Music")
+            self, "Save results in", str(self.out if self.out.exists() else music_dir())
         )
         if p:
             self.out = Path(p)
@@ -1667,7 +1703,7 @@ class Studio(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(
             self,
             "Choose recordings or performance MIDI",
-            str(Path.home() / "Music"),
+            str(music_dir()),
             "Music (" + FORMATS + ");;All files (*)",
         )
         self.addFiles(paths)
@@ -2248,7 +2284,7 @@ class Studio(QMainWindow):
             replacement, _ = QFileDialog.getOpenFileName(
                 self,
                 "Locate the original recording",
-                str(Path.home() / "Music"),
+                str(music_dir()),
                 "Audio (" + FORMATS + ");;All files (*)",
             )
             if not replacement:
@@ -3006,10 +3042,13 @@ class Studio(QMainWindow):
         self.filesBtn.setText("Files")
         self.filesBtn.show()
         try:
-            info = subprocess.check_output(
-                ["pdfinfo", self.doc], env=dict(os.environ, LC_ALL="C"), timeout=5
-            ).decode(errors="replace")
-            self.pages = int(re.search(r"Pages:\s+(\d+)", info)[1])
+            if host.WINDOWS:
+                self.pages = windows_pdf(self.doc)
+            else:
+                info = subprocess.check_output(
+                    ["pdfinfo", self.doc], env=dict(os.environ, LC_ALL="C"), timeout=5
+                ).decode(errors="replace")
+                self.pages = int(re.search(r"Pages:\s+(\d+)", info)[1])
         except Exception:
             self.doc = None
             self.showFiles()
@@ -3031,24 +3070,27 @@ class Studio(QMainWindow):
         self.nxt.setEnabled(self.page < self.pages)
         width = max(250, min(3100, int((self.scroll.width() - 16) * self.zoom)))
         try:
-            raw = subprocess.check_output(
-                [
-                    "pdftoppm",
-                    "-singlefile",
-                    "-f",
-                    str(self.page),
-                    "-scale-to-x",
-                    str(width),
-                    "-scale-to-y",
-                    "-1",
-                    "-png",
-                    self.doc,
-                ],
-                timeout=8,
-            )
-            pm = QPixmap()
-            if not pm.loadFromData(raw):
-                raise ValueError("Unable to decode preview")
+            if host.WINDOWS:
+                pm = windows_pdf(self.doc, self.page, width)
+            else:
+                raw = subprocess.check_output(
+                    [
+                        "pdftoppm",
+                        "-singlefile",
+                        "-f",
+                        str(self.page),
+                        "-scale-to-x",
+                        str(width),
+                        "-scale-to-y",
+                        "-1",
+                        "-png",
+                        self.doc,
+                    ],
+                    timeout=8,
+                )
+                pm = QPixmap()
+                if not pm.loadFromData(raw):
+                    raise ValueError("Unable to decode preview")
             self.paper.setPixmap(pm)
             self.paper.resize(pm.size())
         except Exception:
@@ -3163,7 +3205,9 @@ class Studio(QMainWindow):
         p.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         p.readyReadStandardOutput.connect(self.read)
         p.finished.connect(self.finished)
-        p.start("/usr/bin/setsid", [str(PY), "-u", str(HERE / "engine.py"), json.dumps(o)])
+        host.start_group(p, PY, ["-u", str(HERE / "engine.py"), "-"])
+        p.write(json.dumps(o).encode("utf-8"))
+        p.closeWriteChannel()
         if not p.waitForStarted(2000):
             self.log = p.errorString()
             self.finished(1)
@@ -3192,17 +3236,11 @@ class Studio(QMainWindow):
             return
         pid = self.job.processId()
         if pid:
-            try:
-                os.killpg(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                self.job.terminate()
+            host.stop_group(self.job)
 
             def force():
                 if self.job and self.job.processId() == pid:
-                    try:
-                        os.killpg(pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        self.job.kill()
+                    host.stop_group(self.job, force=True)
 
             QTimer.singleShot(3000, force)
         self.message("Stopping…")

@@ -1,0 +1,12 @@
+# Keep the Python launchers executable on Unix and double-clickable batch files on Windows.
+*.cmd text eol=crlf
+*.py text eol=lf
+*.json text eol=lf
+*.svg text eol=lf
+*.png -text
+Scorework/rvc_core/LICENSE -text
+install text eol=lf
+Scorework/scorework text eol=lf
+phrase-voice/Notice.txt text eol=lf
+phrase-voice/LICENSE-STABILITY -text
+phrase-voice/YingMusic-LICENSE -text
