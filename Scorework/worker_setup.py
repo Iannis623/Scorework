@@ -166,29 +166,19 @@ def packages(root, offline, worker, lockfile, target=None, *, cache=None):
     uv(root, offline, *cmd)
 
 
-def compatible(worker, *, tests=False):
-    imports = "import mido, numpy, scipy, soundfile, onnxruntime, torch, safetensors"
-    if not tests:
-        imports += ", music21, verovio, tinysoundfont, duet, demucs, torchaudio, librosa"
-    if not host.WINDOWS:
-        imports += ", cairosvg"
-    script = "import sys; assert sys.version_info[:2] == (3, 11); " + imports
-    if host.WINDOWS:
-        script += (
-            "; from PyQt6 import QtGui, QtWidgets, QtPdf, QtSvg"
-            "; assert b'svg' in QtGui.QImageReader.supportedImageFormats()"
-            "; import importlib.util, zstandard, espeakng_loader, brotli, fontTools.ttLib.woff2"
-            "; assert importlib.util.find_spec('sounddevice')"
-        )
-    env = os.environ.copy()
-    if host.WINDOWS:
-        # Test the new runtime on its own before publishing it. PortAudio
-        # must not be initialized until the user actually chooses Record.
-        tools = str(Path(worker).parent)
-        env["PATH"] = os.pathsep.join([tools, env.get("PATH", "")])
+def _probe(worker, env, modules, *, extra="", tests=False):
+    # Native DLL crashes can leave no Python traceback. Keep the last import
+    # in the captured output so an installation failure still identifies it.
+    script = """
+import importlib, importlib.util, sys
+assert sys.version_info[:2] == (3, 11)
+for name in sys.argv[1:]:
+    print("Loading", name, flush=True)
+    importlib.import_module(name)
+""" + extra
     try:
         result = subprocess.run(
-            [worker, "-I", "-B", "-X", "utf8", "-c", script],
+            [worker, "-I", "-B", "-X", "utf8", "-X", "faulthandler", "-c", script, *modules],
             env=env,
             check=False,
             capture_output=True,
@@ -198,10 +188,42 @@ def compatible(worker, *, tests=False):
             timeout=180 if host.WINDOWS else 100,
         )
         if result.returncode:
+            stage = result.stdout.strip().splitlines()[-1:] or ["Starting Python"]
+            status = result.returncode
+            code = f"0x{status & 0xFFFFFFFF:08X}" if host.WINDOWS else str(status)
+            detail = result.stderr.strip()
+            if len(detail) > 800:
+                detail = detail[:320] + "\n…\n" + detail[-450:]
             fix = "" if tests else f" Run {host.INSTALL} --rebuild-worker to repair it."
-            raise RuntimeError(f"Worker check failed.{fix} {result.stderr.strip()[-450:]}")
+            raise RuntimeError(f"Worker check failed ({stage[0][:110]}, exit {code}).{fix}\n{detail}")
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"Cannot start the worker. {exc}") from exc
+
+
+def compatible(worker, *, tests=False):
+    modules = "mido numpy scipy soundfile onnxruntime torch safetensors".split()
+    if not tests:
+        modules.extend("music21 verovio tinysoundfont duet demucs torchaudio librosa".split())
+    env = os.environ.copy()
+    if not host.WINDOWS:
+        _probe(worker, env, [*modules, "cairosvg"], tests=tests)
+        return
+
+    # The desktop and inference workers are separate processes. Check their
+    # native libraries independently and initialize Qt before querying plugins.
+    tools = str(Path(worker).parent)
+    env["PATH"] = os.pathsep.join([tools, env.get("PATH", "")])
+    modules.extend(["zstandard", "espeakng_loader", "brotli", "fontTools.ttLib.woff2"])
+    _probe(worker, env, modules, tests=tests)
+    # Only open PortAudio on explicit microphone capture.
+    _probe(worker, env, ["PyQt6.QtWidgets", "PyQt6.QtPdf", "PyQt6.QtSvg"], tests=tests, extra="""
+from PyQt6 import QtCore, QtGui
+print("Checking Qt SVG support", flush=True)
+app = QtCore.QCoreApplication(["Scorework"])
+assert b"svg" in QtGui.QImageReader.supportedImageFormats()
+print("Checking microphone support", flush=True)
+assert importlib.util.find_spec("sounddevice")
+""")
 
 
 def _make_env(root, env, offline, tests):
