@@ -1,29 +1,105 @@
+# Local runtimes, caches and editor state
 __pycache__/
-*.pyc
-*.flac
-*.mp3
-*.wav
-*.m4a
-*.onnx
-*.pt
-*.pth
-*.index
-*.bin
-*.emb
+*.py[cod]
+*.swp
+*.swc
+.venv*/
+env/
+.cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+build/
+dist/
+*.egg-info/
+.idea/
+.vscode/
+.DS_Store
+.env
+.env.*
+*.pem
+*.key
+*.log
+
+# Keep sessions, source recordings, lyrics, drafts and renders private.
+Music/
+outputs/
+work/
+recordings/
+session/
+sessions/
+Session.json
+History.json
+Words.json
+Lyrics.txt
+Lyric review.json
+Song review.json
+Vocal comparison.json
+Mix report.json
+Arrangement.json
+Performance.json
+Generated/
+Generated (*/
+Score edits/
+Word takes/
+.piano/
 .local-rvc/
 .generated-phrases/
 .word-passes/
 .word-previews/
 .lyric-checks/
-*.swp
-*.swc
+*.flac
+*.mp3
+*.wav
+*.m4a
+*.ogg
+*.opus
+*.aif
+*.aiff
+*.aac
+*.wma
+*.webm
+*.mkv
+*.mp4
+*.mov
+*.pcm
+*.mid
+*.midi
+*.abc
+*.lrc
+*.vtt
+*.srt
+*.pdf
+*.mxl
+*.musicxml
+
+# Weights, voice profiles, instruments and downloaded packages
+models/
+song-libs/
+receipts/
+retired/
+*.onnx
+*.pt
+*.pth
+*.th
+*.gguf
+*.tflite
+*.mlmodel
+*.index
+*.bin
+*.emb
 *.npy
 *.npz
 *.safetensors
 *.ckpt
-models/
-session/
-Score edits/
-Word takes/
-.env
-.venv/
+*.sf2
+*.sf3
+*.sfz
+*.pkl
+*.whl
+*.zip
+*.tgz
+*.tar*
+*.deb
+*.so
+*.so.*

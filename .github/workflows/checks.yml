@@ -1,0 +1,30 @@
+name: Scorework checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-tests:
+    name: Synthetic audio and offscreen desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tracked files
+        run: python3 tools/check_source.py
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-pyqt6 libqt6svg6 fonts-dejavu-core ffmpeg poppler-utils \
+            libcairo2 libseccomp2 libsdl2-2.0-0 libsndfile1 libgomp1 \
+            libflite1 libespeak-ng1 ghostscript lame curl ca-certificates
+      - name: Build the test environment and run without model packs
+        run: ./install --test
