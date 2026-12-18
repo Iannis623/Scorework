@@ -358,10 +358,10 @@
       "bytes": 15811913
     },
     {
-      "url": "https://files.pythonhosted.org/packages/07/ff/c797464da311c580ec477077a5c65d7841599a46c35392b5978c0a5ae9a4/onnxruntime-1.32.0-cp311-cp311-win_amd64.whl",
-      "file": "onnxruntime-1.32.0-cp311-cp311-win_amd64.whl",
-      "sha256": "d7e0c45cc5f456ad7805e6dd256a7662736cda9c2fd17becae194eb3c2f6df72",
-      "bytes": 16695880
+      "url": "https://files.pythonhosted.org/packages/19/c1/a08f7ce3959af4ea7017210233a129c4c3260d08f728fdf6c0d4b743ce2d/onnxruntime-1.25.1-cp311-cp311-win_amd64.whl",
+      "file": "onnxruntime-1.25.1-cp311-cp311-win_amd64.whl",
+      "sha256": "451b9494056f7f96b1be76a32745ccc4582bd61b2a0e1bc52de3708446151d5d",
+      "bytes": 12899002
     },
     {
       "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
