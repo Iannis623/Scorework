@@ -2,10 +2,17 @@
 
 On Windows, open **Scorework** from Start or double-click **Scorework.cmd**. On Linux, use the application menu or type `scorework`. The app opens your most recent session. Drop a recording anywhere, or click **Add files**. Choose a workflow, adjust settings and press **Transcribe**. Audio, inference, notation and playback stay on this computer. Once you have the required packs, you can work offline.
 
+## Getting started and updates
+
+Click **Try the 16-second demo** on the welcome screen and press **Transcribe**. The sample uses the base audio engine and playback sounds.
+
+Click the version in the top bar or use **Help → Check for updates…**. This requests the latest public release on GitHub. Review the notes, download the installer and choose **Install and restart** after it passes the SHA-256 check. Finish active jobs and close any other windows running Scorework first. Projects, settings and models stay in place. Update checks are manual and you can dismiss the dialog to keep working offline.
+
 ## Models and setup
 
-Open **Models → This computer → Run checks** to see whether the desktop, audio worker and media tools are available. The initial install includes Single instrument and score playback. Use **Models** to add features. The three Quick setup choices list shared requirements and additional disk space. Choose **Install** to review terms, then confirm **Download**. You can also install individual packs. Setup needs network access when downloading. Your music stays local.
+Open **Models → This computer → Run checks** to see whether the desktop, audio worker and media tools are available. The initial install includes Single instrument and score playback. Use **Models** to add features. The Quick setup choices list shared requirements and additional disk space. Choose **Install** to review terms, then confirm **Download**. You can also install individual packs. Setup needs network access when downloading. Your music stays local.
 
+- **All models** installs all available packs together. Allow 30 GiB or more and check the terms for the included voices.
 - **Song with lyrics** adds SheetSage2, the separated stems and English lyrics.
 - **Stereo reconstruction** also adds band instruments, CHiAKi and RVC. Use this for a new recording you want to rebuild.
 - **Edit sung words** adds the Studio words singer and voice comparison tools for a saved generated performance. The phrase voice, pronunciation reader and optional speech model are available individually.

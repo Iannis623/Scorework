@@ -58,16 +58,17 @@ def configure(root):
         )
 
 
-def lock_file(stream, *, wait):
+def lock_file(stream, *, wait, shared=False):
     """The OS releases this lock when the calling context closes the file."""
     if not WINDOWS:
         import fcntl
 
-        fcntl.flock(stream, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        fcntl.flock(stream, mode | (0 if wait else fcntl.LOCK_NB))
         return
     from windows_worker import lock_file as windows_lock
 
-    windows_lock(stream, wait)
+    windows_lock(stream, wait, shared=shared)
 
 
 def start_group(process, program, args):

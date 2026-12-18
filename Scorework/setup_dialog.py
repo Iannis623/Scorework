@@ -438,6 +438,34 @@ class ModelDialog(QDialog):
             for k in names
         ]
         total = store.size_text(sum(store.installed_size(k) for k in names))
+        if len(rows) > 7:
+            review = QDialog(self)
+            review.setWindowTitle("Review model downloads")
+            review.resize(620, 550)
+            layout = QVBoxLayout(review)
+            layout.setContentsMargins(22, 20, 22, 20)
+            layout.setSpacing(12)
+            layout.addWidget(label(f"Download {len(names)} packs  ·  {total}", "head"))
+            layout.addWidget(label("Allow extra space for supporting libraries. Review the terms "
+                                   "for each selected pack. No recordings are uploaded."))
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            terms = label("<br><br>".join(rows))
+            terms.setTextFormat(Qt.TextFormat.RichText)
+            terms.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+            terms.setOpenExternalLinks(True)
+            area.setWidget(terms)
+            layout.addWidget(area, 1)
+            actions = QHBoxLayout()
+            actions.addStretch()
+            cancel = button("Cancel", review.reject)
+            cancel.setDefault(True)
+            actions.addWidget(cancel)
+            actions.addWidget(button("Download", review.accept, "primary"))
+            layout.addLayout(actions)
+            if review.exec() == QDialog.DialogCode.Accepted:
+                self.run(["--models", key])
+            return
         box = QMessageBox(self)
         box.setWindowTitle("Install local models")
         box.setTextFormat(Qt.TextFormat.RichText)

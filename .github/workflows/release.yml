@@ -1,0 +1,97 @@
+name: Release Scorework
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Enter the version in Scorework/version.txt to publish, or leave empty to test
+        type: string
+        required: false
+
+concurrency: scorework-release
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  package:
+    name: Build installers and test Ubuntu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release version
+        env:
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          version=$(cat Scorework/version.txt)
+          [[ -z "$REQUESTED" || "$REQUESTED" == "$version" ]]
+          grep -q '^## Install' packaging/RELEASE.md
+      - name: Build from the reviewed checkout
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nsis python3-pyqt6 libqt6svg6
+          /usr/bin/python3 -I -B tools/build_release.py
+      - name: Make the same files available to Windows and the publisher
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorework-installers
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Install the Debian package, set up a clean user and upgrade
+        run: |
+          sudo apt-get install -y --no-install-recommends ./dist/scorework_*.deb
+          /usr/bin/python3 -I -B tools/test_installers.py dist --deb-launcher /usr/lib/scorework/scorework.run
+
+  windows:
+    name: Install and upgrade using the Windows EXE
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scorework-installers
+          path: dist
+      - name: Test silent installation, upgrade and preservation of local files
+        run: python -I -B -X utf8 tools/test_installers.py dist
+
+  publish:
+    name: Publish verified files to GitHub Releases
+    needs: [checks, package, windows]
+    if: github.ref == 'refs/heads/main' && inputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scorework-installers
+          path: dist
+      - name: Verify the release set and publish from the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          /usr/bin/python3 -I -B tools/test_installers.py dist --checksums-only
+          version=$(cat Scorework/version.txt)
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
+          [[ -z "$(git ls-remote --tags origin "refs/tags/v$version")" ]]
+          sed "s/@VERSION@/$version/g" packaging/RELEASE.md > "$RUNNER_TEMP/notes.md"
+          gh release create "v$version" --target "$GITHUB_SHA" --latest \
+            --title "Scorework $version" --notes-file "$RUNNER_TEMP/notes.md" \
+            "dist/Scorework-$version-Windows-x64.exe" "dist/scorework_${version}_amd64.deb" \
+            "dist/Scorework-$version-Linux-x86_64.run" "dist/Scorework-$version-source.zip" dist/SHA256SUMS.txt

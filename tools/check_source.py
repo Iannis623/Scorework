@@ -18,6 +18,7 @@ SPECIAL = {
     "install",
     "Install.cmd",
     "Scorework.cmd",
+    "packaging/windows.nsi",
     "Scorework/scorework",
     "Scorework/rvc_core/LICENSE",
     "phrase-voice/LICENSE-STABILITY",

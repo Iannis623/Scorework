@@ -71,3 +71,19 @@ The manifests next to those installers contain the exact filenames. Private Pyth
 2. Stage the intended paths and run `python3 tools/check_source.py` and `git diff --cached --check`. The source check examines the Git index even for forced additions. It catches common errors and cannot guarantee that a file contains no private data. Review the diff too.
 3. Run the core tests and any affected asset checks. Keep measurement claims tied to a specific test and distinguish a reader's result from a listening evaluation.
 4. Review third-party terms when adding a model or copied code. Add the source link, attribution, applicable notice and any relevant usage limits.
+
+## Publishing a release
+
+1. Update `Scorework/version.txt` to a new three-part numeric version. Update the versioned download links in the README and guides. Edit [the release notes](packaging/RELEASE.md). The desktop shows the summary above the downloads marker as plain text.
+2. Push the reviewed source to `main`. Open **Actions → Release Scorework → Run workflow** on GitHub. Leave the version empty to test without publishing. To publish, enter the version from the file without a leading `v`.
+3. The [release workflow](.github/workflows/release.yml) runs both desktop suites, builds a source ZIP and three small online installers, installs the Debian package and tests a new profile and an upgrade on Ubuntu and Windows. The publisher checks the same artifacts and the current main commit before creating a new tag and release. It never uploads personal data, an offline kit or model caches.
+4. Verify the public downloads and try **Help → Check for updates…** from the previous release. Keep versioned asset names unchanged. The updater checks GitHub's [latest release](https://docs.github.com/en/rest/releases/releases#get-the-latest-release), requires the exact platform URL and checks the [asset size and SHA-256](https://docs.github.com/en/rest/releases/assets#get-a-release-asset). It ignores drafts and prereleases. This relies on GitHub and the repository maintainers. It does not provide an independent code signature.
+
+To build locally on Ubuntu, install `nsis`, `python3-pyqt6`, `libqt6svg6`, `dpkg` and Git. From a clean checkout, use an empty output directory.
+
+```sh
+/usr/bin/python3 -I -B tools/build_release.py --out dist
+/usr/bin/python3 -I -B tools/test_installers.py dist --checksums-only
+```
+
+Omit `--checksums-only` for a native installation test. It downloads the private runtime into a temporary profile. On Linux, install the system packages first. Use `--deb-launcher /usr/lib/scorework/scorework.run` to test an installed Debian package against the standalone Linux installer. The Windows test runs the EXE silently. No signing certificate is included.

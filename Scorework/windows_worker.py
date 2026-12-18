@@ -26,14 +26,14 @@ class _Overlapped(c.Structure):
     ]
 
 
-def lock_file(stream, wait):
+def lock_file(stream, wait, *, shared=False):
     """Lock the first byte of a synchronous file, including an empty marker."""
     lock = _function(
         "LockFileEx", w.BOOL, w.HANDLE, w.DWORD, w.DWORD,
         w.DWORD, w.DWORD, c.POINTER(_Overlapped),
     )
-    # LOCKFILE_EXCLUSIVE_LOCK, optionally also LOCKFILE_FAIL_IMMEDIATELY.
-    flags = 2 if wait else 3
+    # LOCKFILE_EXCLUSIVE_LOCK for writers, LOCKFILE_FAIL_IMMEDIATELY for nonblocking calls.
+    flags = (0 if shared else 2) | (0 if wait else 1)
     position = _Overlapped()
     if not lock(msvcrt.get_osfhandle(stream.fileno()), flags, 0, 1, 0, c.byref(position)):
         code = c.get_last_error()

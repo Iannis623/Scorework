@@ -4,18 +4,22 @@ The Windows port uses a native x64 Python and Qt desktop. All audio processing r
 
 ## First use
 
-1. Use **Windows 11 x64** or a recent **Windows 10 x64** installation on an Intel or AMD PC. Keep at least 5 GiB free for setup. Choose a short, local path for the extracted source.
-2. In Explorer, right-click the ZIP and choose **Extract All**. Open the extracted folder and double-click **Install.cmd** as your regular user. Keep the console open while setup verifies and unpacks the files.
+1. Use **Windows 11 x64** or a recent **Windows 10 x64** installation on an Intel or AMD PC. Keep at least 5 GiB free for setup.
+2. Download the **Windows x64 .exe** from [GitHub Releases](https://github.com/Iannis623/Scorework/releases/latest). Close other copies of Scorework and start setup with a regular user account. The installer is unsigned. Check the download source before opening it.
 3. Scorework opens after a successful install. For later launches, use **Scorework** in Start or double-click **Scorework.cmd**. You can also paste `%LOCALAPPDATA%\Scorework` in the Explorer address bar and use the launcher there.
 4. Open **Models → This computer → Run checks**. Start in **Single instrument**. Add **Piano scores**, **Separate instruments**, **Song with lyrics**, **Stereo reconstruction** or **Edit sung words** as needed. Review pack sizes and [usage terms](../THIRD_PARTY.md) before downloading.
 
-Install.cmd downloads about 1.1 GiB for the base install, including the private CPython 3.11 runtime, PyQt6, FFmpeg, SDL2, Basic Pitch and the small playback bank. You do not need a system Python, WSL, administrator privileges or a separate package manager. Setup uses Windows' built-in curl, tar and certutil. It checks SHA-256 digests before using downloaded files. The app leaves the system PATH alone.
+The installer downloads about 1.1 GiB for the base install, including the private CPython 3.11 runtime, PyQt6, FFmpeg, SDL2, Basic Pitch and the small playback bank. You do not need a system Python, WSL, administrator privileges or a separate package manager. Setup uses Windows' built-in curl, tar and certutil. It checks SHA-256 digests before using downloaded files. The app leaves the system PATH alone.
 
 The base workflow runs on CPU. For Song, **Auto** can use Vulkan with a compatible driver and fall back to CPU. Start with **CPU** if a driver fails to initialize. Allow about 8 GiB of RAM for basic notation and 16 GiB or more for Song. Larger singers and long stereo sessions may need considerably more. Allow 30 GiB or more for all packs, plus projects and backups. These figures are planning estimates.
 
 ## Try the demo
 
-Open the extracted source directory, type `cmd` into Explorer's address bar and press Enter. In that Command Prompt, run the following after setup.
+Choose **Try the 16-second demo** on the welcome screen, then press **Transcribe**. The generated examples are in `%LOCALAPPDATA%\Scorework\app\examples`.
+
+## Install from source
+
+Extract the whole source ZIP to a short local folder and double-click **Install.cmd**. To create another copy of the demo, open the extracted source directory, type `cmd` into Explorer's address bar and press Enter. In that Command Prompt, run the following after setup.
 
 ```bat
 "%LOCALAPPDATA%\Scorework\env\python.exe" -I -B -X utf8 examples\demo.py
@@ -38,6 +42,10 @@ Use a local NTFS folder for projects. If Windows redirects Music into a synced d
 The editor uses the default input device when you choose **Record**. If the device is unavailable, check Windows microphone access for desktop apps and your default input. You can also import a recording or select a word from the song. The Windows worker uses the same on-device models, with Qt PDF and SVG for notation and PortAudio for microphone capture. Local processing disables online model lookups and blocks Python internet sockets in the audio worker. That guard does not replace a firewall for native libraries or external programs.
 
 ## Manage the installation
+
+Choose **Help → Check for updates…** or click the version in the top bar. Scorework requests GitHub's latest regular release, checks the installer against GitHub's SHA-256 and offers **Install and restart**. The app checks only on request. Finish active work and close other Scorework windows first. Setup reuses installed model packs and saves previous app and runtime files under `backups` when replaced. To install every optional pack, choose **Models → All models** and review the terms.
+
+The Windows installer also accepts `/S` for setup without a wizard or automatic launch.
 
 Run these commands in **Command Prompt** in the extracted source folder. In PowerShell, prefix the launcher with `.\`. The app and any open workers should be closed before updates.
 
@@ -64,4 +72,4 @@ The offline flag never falls back to a network download. If a file is missing or
 
 ## Testing status
 
-This is an alpha port. Local checks exercised the Windows x64 binaries under Wine on Linux, using the original demo, synthetic audio, an offscreen desktop and a dummy output device. The [Windows CI job](../.github/workflows/checks.yml) runs a clean bootstrap and desktop tests on a Windows runner. Before relying on a particular PC, check playback through its speakers, microphone recording, GPU acceleration if desired and the Start shortcut. The repository ships source and pinned download manifests. There is no signed Windows executable installer.
+This is an alpha port. Local checks exercised the Windows x64 binaries under Wine on Linux, using the original demo, synthetic audio, an offscreen desktop and a dummy output device. The [Windows CI job](../.github/workflows/checks.yml) runs a clean bootstrap and desktop tests on a Windows runner. Before relying on a particular PC, check playback through its speakers, microphone recording, GPU acceleration if desired and the Start shortcut. The release installer contains the source and pinned download manifests. It downloads the private runtime on first use.

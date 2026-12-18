@@ -234,7 +234,7 @@ def _make_env(root, env, offline, tests):
     compatible(env / "bin/python", tests=tests)
 
 
-def _publish(root, stage, names):
+def _publish(root, stage, names, finish=None):
     backup = None
     moved, installed = [], []
     try:
@@ -253,6 +253,8 @@ def _publish(root, stage, names):
                 moved.append(name)
             (stage / name).rename(target)
             installed.append(name)
+        if finish:
+            finish()
     except BaseException:
         for name in reversed(installed):
             (root / name).rename(stage / name)
@@ -263,11 +265,11 @@ def _publish(root, stage, names):
         print(f"Previous worker saved at {backup}", flush=True)
 
 
-def prepare(root, *, offline=False, tests=False, rebuild=False, cache=None):
+def prepare(root, *, offline=False, tests=False, rebuild=False, cache=None, finish=None):
     if host.WINDOWS:
         import windows_setup
 
-        return windows_setup.prepare(root, offline=offline, tests=tests, rebuild=rebuild, cache=cache)
+        return windows_setup.prepare(root, offline=offline, tests=tests, rebuild=rebuild, cache=cache, finish=finish)
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise RuntimeError("These package hashes target Linux x86-64.")
     root.mkdir(exist_ok=True, parents=True)
@@ -288,5 +290,5 @@ def prepare(root, *, offline=False, tests=False, rebuild=False, cache=None):
         if not tests and (rebuild or not (root / "song-libs").exists()):
             packages(root, offline, interpreter, "song.txt", stage / "song-libs")
             updates.append("song-libs")
-        _publish(root, stage, updates)
+        _publish(root, stage, updates, finish)
     return worker

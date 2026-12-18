@@ -18,6 +18,7 @@ if host.WINDOWS:
 
 import stem_audio
 import setup_dialog, requirements_check as setup_check, model_store
+import releases, update_dialog
 import word_edits, word_dialog, word_report, sheet_editor, word_library, word_samples
 sys.path.pop(0)
 ICON = QIcon(str(HERE / "scorework.svg"))
@@ -1174,7 +1175,7 @@ class MixDialog(QDialog):
 class Studio(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Scorework  ·  Local transcription studio")
+        self.setWindowTitle(f"Scorework {releases.VERSION}  ·  Local transcription studio")
         self.setWindowIcon(ICON)
         self.resize(1220, 860)
         self.setMinimumSize(900, 660)
@@ -1201,8 +1202,11 @@ class Studio(QMainWindow):
         logo.setPixmap(ICON.pixmap(34, 34))
         top.addWidget(logo)
         top.addWidget(label("Scorework", "brand"))
-        top.addSpacing(15)
-        top.addWidget(label("●   Local processing", "green"))
+        self.versionButton = button("v" + releases.VERSION, self.checkUpdates, "ghost",
+                                    "Check for updates on GitHub")
+        top.addWidget(self.versionButton)
+        self.localBadge = label("●   Local processing", "green")
+        top.addWidget(self.localBadge)
         self.expanded = None
         self.expandSheet = button("Expand sheet", self.toggleWorkspace, "ghost",
                 "Make room for notation by hiding transcription settings   ·   F6")
@@ -1461,6 +1465,11 @@ class Studio(QMainWindow):
         self.openBtn = button("Browse files", self.pick, "primary")
         self.openBtn.setMinimumWidth(self.openBtn.fontMetrics().horizontalAdvance("Choose another file")+58)
         wel.addWidget(self.openBtn, 0, Qt.AlignmentFlag.AlignCenter)
+        self.demoFile = HERE / "examples/Daybreak.wav"
+        self.demoButton = button("Try the 16-second demo", self.openDemo, "ghost",
+                                 "Use the included Daybreak melody without downloading extra models")
+        self.demoButton.setVisible(self.demoFile.is_file())
+        wel.addWidget(self.demoButton, 0, Qt.AlignmentFlag.AlignCenter)
         wel.addStretch()
         self.recentBox = frame("clear")
         rec = box(self.recentBox, gap=8)
@@ -1699,6 +1708,16 @@ class Studio(QMainWindow):
             d["reuse"] = str(self.result)
         return d
 
+    def openDemo(self):
+        if self.job or self.queue or not self.demoFile.is_file():
+            return
+        self.ready(self.demoFile)
+        self.resetOptions()
+        self.select("Instrument")
+        self.stem.setCurrentIndex(self.stem.findData("mix"))
+        self.fields["bpm"][1].setValue(120)
+        self.message("Daybreak   ·   Press Transcribe to create a score and playback.")
+
     def pick(self):
         paths, _ = QFileDialog.getOpenFileNames(
             self,
@@ -1750,6 +1769,7 @@ class Studio(QMainWindow):
         self.pedals.setChecked(False)
 
     def ready(self, path):
+        self.demoButton.hide()
         self.expanded = None
         self.sheet.discard_view()
         self.player.mixer.hide()
@@ -3058,6 +3078,8 @@ class Studio(QMainWindow):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        if hasattr(self, "localBadge"):
+            self.localBadge.setVisible(self.width() >= 1080)
         self.workspaceLayout()
         if hasattr(self, "fitTimer"):
             self.fitTimer.start(100)
@@ -3309,12 +3331,28 @@ class Studio(QMainWindow):
                 self, "Scorework  ·  Export details", "\n\n".join(self.errors)[:1800]
             )
 
+    def prepareUpdate(self):
+        if self.job or self.queue:
+            return False
+        if self.sheet.unsaved:
+            self.sheet.save("Save edits")
+        return not self.sheet.unsaved
+
+    def checkUpdates(self):
+        dialog = update_dialog.UpdateDialog(self, APP, self.prepareUpdate)
+        dialog.activate()
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.close()
+        dialog.deleteLater()
+
     def showHelp(self):
         d = QDialog(self)
         d.setWindowTitle("Scorework guide")
         d.resize(635, 620)
         b = box(d, pad=20, gap=12)
-        b.addWidget(label("Working locally", "brand"))
+        b.addLayout(row(label("Working locally", "brand"), None,
+                        label("v" + releases.VERSION, "purple"),
+                        button("Check for updates…", lambda: d.done(2), "ghost")))
         area=QScrollArea()
         area.setWidgetResizable(True)
         area.setFrameShape(QFrame.Shape.NoFrame)
@@ -3371,14 +3409,15 @@ class Studio(QMainWindow):
                 button("Close", d.accept, "primary"),
             )
         )
-        d.exec()
+        if d.exec() == 2:
+            self.checkUpdates()
 
     def licenses(self, parent):
         dialog = QDialog(parent)
         dialog.setWindowTitle("Scorework · Licenses")
         dialog.resize(740, 560)
         layout = box(dialog, pad=18, gap=10)
-        layout.addWidget(label("Scorework 0.1.0-alpha", "head"))
+        layout.addWidget(label("Scorework " + releases.VERSION, "head"))
         layout.addWidget(label("© 2026 Scorework contributors  ·  GNU GPL v3 only  ·  No warranty", "sub"))
         tabs = QTabWidget()
         tabs.setStyleSheet("""
@@ -3473,9 +3512,19 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setApplicationName("Scorework")
+    app.setApplicationVersion(releases.VERSION)
     app.setDesktopFileName("scorework")
     app.setStyleSheet(STYLE)
     app.setWindowIcon(ICON)
+    try:
+        with releases.desktop_lock(APP):
+            return runStudio(app)
+    except (OSError, RuntimeError) as exc:
+        QMessageBox.warning(None, "Scorework", str(exc))
+        return 1
+
+
+def runStudio(app):
     w = Studio()
     w.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     s = app.primaryScreen().availableGeometry()

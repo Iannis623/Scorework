@@ -125,7 +125,7 @@ def packages(group, dest, offline, cache=None):
             raise ValueError("Unsupported Windows archive")
 
 
-def prepare(root, *, offline=False, tests=False, rebuild=False, cache=None):
+def prepare(root, *, offline=False, tests=False, rebuild=False, cache=None, finish=None):
     if sys.maxsize < 2**32 or sys.version_info[:2] != (3, 11) or not host.WINDOWS:
         raise RuntimeError("Run Install.cmd with Windows x64.")
     root.mkdir(exist_ok=True, parents=True)
@@ -158,7 +158,7 @@ def prepare(root, *, offline=False, tests=False, rebuild=False, cache=None):
         if rebuild or not (root / "song-libs").exists():
             packages("song", stage / "song-libs", offline, cache)
             updates.append("song-libs")
-        worker._publish(root, stage, updates)
+        worker._publish(root, stage, updates, finish)
     return python
 
 

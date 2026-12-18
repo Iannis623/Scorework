@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import runpy
 import shutil
 import signal
 import subprocess
@@ -20,10 +21,11 @@ import model_store as store
 import requirements_check as check
 import worker_setup as worker
 import platform_support as host
+import releases
 
 ROOT = host.app_dir()
 SOURCE = HERE.parent
-VERSION = "0.1.0-alpha"
+VERSION = releases.VERSION
 
 
 def output(text):
@@ -112,6 +114,12 @@ def _copy_sources(folder):
         (folder / executable).chmod(0o755)
     for path in [folder / "scorework", *folder.rglob("*.py")]:
         compile(path.read_bytes(), str(path), "exec")
+    # Generate the original demo locally so new users can try the base installation.
+    demo = runpy.run_path(str(SOURCE / "examples/demo.py"))
+    examples = folder / "examples"
+    examples.mkdir()
+    demo["melody_wav"](examples / "Daybreak.wav")
+    (examples / "Daybreak.mid").write_bytes(demo["midi"]())
 
 
 def _desktop(home, template):
@@ -202,6 +210,49 @@ def deploy(root):
     output(f"Scorework {VERSION} · {bin_dir / ('Scorework.cmd' if host.WINDOWS else 'scorework')}")
 
 
+def release_install(root, args):
+    """Same transaction for first install, repair and in-app release upgrades."""
+    if not host.WINDOWS and os.geteuid() == 0:
+        raise RuntimeError("Run Scorework setup as your desktop user. Only system packages need root.")
+    with releases.desktop_lock(root, installing=True), worker.lock(root):
+        if releases.installed_version(root) > releases.parts(VERSION):
+            raise RuntimeError("A newer Scorework version is installed. Open it from the application menu.")
+        env = store.safe(root, "env")
+        # A standalone Windows bootstrap runs outside env so a changed runtime can be moved.
+        if host.WINDOWS:
+            marker = env / "scorework.sha256"
+            rebuild = env.exists() and (
+                not marker.is_file() or marker.read_text(encoding="ascii").strip()
+                != worker.digest(worker.LOCKS / "windows.json")
+            )
+        else:
+            old = root / "app/setup"
+            rebuild = env.exists() and any(
+                not (old / filename).is_file()
+                or worker.digest(old / filename) != worker.digest(worker.LOCKS / filename)
+                for filename in ("worker.txt", "song.txt")
+            )
+        if env.exists() and not host.interpreter(root).is_file():
+            if not (root / "app/scorework").is_file():
+                raise RuntimeError(f"Unrecognized runtime folder left untouched: {env}")
+            rebuild = True
+        if rebuild:
+            output("Preparing an updated audio runtime. Your installed models will be kept.")
+
+        def finish():
+            issues = check.runtime(root)
+            if issues:
+                raise RuntimeError(" ".join(issues))
+            output("Checking the playback bank…")
+            store.install(root, "playback", offline=args.offline, cache=args.cache, log=output)
+            output("Installing the desktop application…")
+            deploy(root)
+
+        worker.prepare(root, offline=args.offline, cache=args.cache, rebuild=rebuild, finish=finish)
+    output(f"Scorework {VERSION} is ready.")
+    return 0
+
+
 def test_env(offline, cache=None):
     if not (SOURCE / "tests/run_all.py").is_file():
         raise RuntimeError(f"Run {host.INSTALL} --test in a source checkout.")
@@ -255,6 +306,10 @@ def parse(argv, from_source):
     )
     if from_source:
         action.add_argument(
+            "--release", action="store_true",
+            help="Install or upgrade from a release, keeping existing models and newer versions",
+        )
+        action.add_argument(
             "--app-only",
             action="store_true",
             help="Update the application only, without network access",
@@ -282,7 +337,8 @@ def parse(argv, from_source):
         )
     else:
         cli.set_defaults(
-            system=False, app_only=False, test=False, rebuild_worker=False, models_only=True
+            system=False, app_only=False, test=False, rebuild_worker=False, models_only=True,
+            release=False,
         )
     cli.add_argument(
         "--models", metavar="PACKS", help="Comma-separated model packs. Run --list to see names."
@@ -305,7 +361,7 @@ def parse(argv, from_source):
     read = args.list or args.doctor or args.verify or args.retire or args.restore
     if args.json and not (args.list or args.doctor or args.verify):
         cli.error("--json requires --list, --doctor or --verify")
-    if (args.models and (read or args.app_only or args.test)) or (
+    if (args.models and (read or args.app_only or args.test or args.release)) or (
         args.system and (read or args.offline or args.app_only)
     ):
         cli.error("Use a separate command for each setup action.")
@@ -387,6 +443,8 @@ def run(args, from_source):
             raise RuntimeError(
                 "Missing " + ", ".join(missing) + ". See docs/INSTALL.md or use ./install --system."
             )
+    if args.release:
+        return release_install(root, args)
     with worker.lock(root):
         if not args.models_only:
             if not args.app_only:

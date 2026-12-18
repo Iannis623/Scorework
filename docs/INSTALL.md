@@ -24,7 +24,15 @@ One warm run on a Ryzen 9 7900X with 64 GB RAM, no GPU acceleration, used the [o
 
 Long songs, cold caches, source separation and synthesis can cost considerably more. The piano example starts with MIDI, so that row excludes acoustic note detection.
 
-## First install
+## Install a release
+
+Download the **.deb** from [GitHub Releases](https://github.com/Iannis623/Scorework/releases/latest). Open it with Discover or your package installer on Ubuntu or Kubuntu x86-64. Launch **Scorework** from the application menu. A setup window shows the audio runtime downloading into your home directory. Allow 4 GiB or more. Click **Try the 16-second demo** and **Transcribe** to test it.
+
+If your desktop cannot open a local package, run `sudo apt install ./scorework_0.1.0_amd64.deb` in the download directory and then launch Scorework. The Debian package installs the system dependencies, the menu entry and a small first-run launcher. Audio processing runs as your normal user.
+
+For a per-user install you can instead download the **.run** file and run `python3 Scorework-0.1.0-Linux-x86_64.run`. The installer can ask your package manager to add missing system libraries on Ubuntu and Kubuntu. On other distributions, install the equivalent system packages first. Use `--dry-run` to preview requirements or `--install-only` for terminal setup without launching the desktop.
+
+## Install from source
 
 Use a normal user account. Run commands from the source directory containing `install`. If your archive extractor removed executable permissions, run `chmod +x install` first.
 
@@ -56,6 +64,7 @@ Open **Models → This computer → Run checks** to test the worker and media to
 
 | Quick setup | CLI name | Approximate combined asset size |
 | --- | --- | ---: |
+| All models | `complete` | About 21 GiB plus libraries and temporary space |
 | Song with lyrics | `song-lyrics` | 4.48 GiB |
 | Stereo reconstruction with CHiAKi and RVC | `reconstruct` | 5.86 GiB |
 | Edit sung words in an existing generated take | `edit-words` | 3.50 GiB |
@@ -85,7 +94,11 @@ Packs install separately. Cancelling leaves completed packs available. Each new 
 
 ## Updates, recovery and local files
 
-Close Scorework before replacing the app or rebuilding its worker.
+Use **Help → Check for updates…** or click the installed version in the top bar. The app contacts GitHub only when you request an update check. It compares normal published versions, downloads the Linux installer and checks the SHA-256 from the release. **Install and restart** saves the sheet and runs setup. Finish queued work and close any other Scorework windows first.
+
+Updates apply to your user account, including when you started from the Debian package. The system launcher retains its package version. An older launcher can open a newer installed desktop. Projects, preferences and model packs are kept. Previous app and worker directories are saved under `backups` when replaced.
+
+Close Scorework before using the following source commands.
 
 | Command | Effect |
 | --- | --- |
@@ -102,4 +115,8 @@ The app and private worker are in `~/.local/share/scorework/app` and `env`. The 
 - **Damaged pack.** In Models, run Verify, then **Move aside** for a managed pack and install it again. The old files remain in `retired`. For manually installed or shared assets, inspect the reported folder and keep a backup before moving anything yourself.
 - **No network on the target machine.** Use `--app-only` to update an existing installation. For bulk model staging, `--offline --cache DIRECTORY` accepts a folder of original download blobs named by the SHA-256 strings in the [catalog](../Scorework/setup/catalog.json). The optional speech, phrase and lyric installers have separate cache layouts documented in [development notes](../CONTRIBUTING.md). The worker and extra Python libraries need to be present or cached too. Source alone cannot supply the models.
 - **No desktop entry.** Use `~/.local/bin/scorework`. Setup preserves a conflicting launcher or custom desktop entry and prints its location. Check the existing file before retrying.
+
+## Removal
+
+If installed from the Debian package, remove `scorework` using your software center. This removes the shared launcher. Each user keeps their private installation, models and projects. To remove an individual installation, close Scorework and back up any files you need. Remove its links `~/.local/bin/scorework` and `~/.local/bin/scorework-models`, its menu entry `~/.local/share/applications/scorework.desktop` and the private `~/.local/share/scorework` folder. Projects saved to your Music folder are separate.
 - **Uninstall or roll back.** After closing Scorework, move the application directory, the two links under `~/.local/bin` and `~/.local/share/applications/scorework.desktop` to a backup location. You can restore a previous `app` from `backups` under the same name. Keep original recordings, projects and any independent SheetSage2 installation separate.

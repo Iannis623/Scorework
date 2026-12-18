@@ -60,6 +60,12 @@ WORKFLOWS = {
         ),
         ("studio", "tone", "review"),
     ),
+    "complete": (
+        "All models",
+        "Install every available pack, including optional voices and listening checks. "
+        "Some packs have noncommercial terms. Allow at least 30 GiB for a fresh full setup.",
+        tuple(CATALOG),
+    ),
 }
 
 EXTRA = {

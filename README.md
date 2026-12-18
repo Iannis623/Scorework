@@ -2,32 +2,27 @@
 
 **Local music transcription, sheet editing and vocal experiments for Windows and Linux.** Import a recording or piano MIDI, edit the notation, then compare the performance with the original on the same timeline.
 
-**0.1.0-alpha** · [Windows setup](docs/WINDOWS.md) · [Linux setup](docs/INSTALL.md) · [User guide](Scorework/Guide.md) · [Development and tests](CONTRIBUTING.md) · [Model credits](THIRD_PARTY.md)
+[**Download Scorework 0.1.0**](https://github.com/Iannis623/Scorework/releases/latest) · [Windows setup](docs/WINDOWS.md) · [Linux setup](docs/INSTALL.md) · [User guide](Scorework/Guide.md) · [Development and tests](CONTRIBUTING.md) · [Model credits](THIRD_PARTY.md)
 
 ![Scorework showing the editable two-hand piano score for Daybreak, an original demo](docs/images/sheet.png)
 
-## Try it on Windows
+## Install
 
-On **Windows 10 or 11 x64**, extract the entire source ZIP and double-click **Install.cmd**. The first run downloads about 1.1 GiB into a private, per-user installation. No administrator account, system Python, WSL or GPU is required. Allow 5 GiB of free space. Open the installed app from Start or double-click **Scorework.cmd**.
+| Platform | Download | First launch |
+| --- | --- | --- |
+| Windows 10 or 11 x64 | [Windows setup (.exe)](https://github.com/Iannis623/Scorework/releases/download/v0.1.0/Scorework-0.1.0-Windows-x64.exe) | Double-click the installer with your usual account. Scorework opens after setup. |
+| Ubuntu or Kubuntu x86-64 | [Linux package (.deb)](https://github.com/Iannis623/Scorework/releases/download/v0.1.0/scorework_0.1.0_amd64.deb) | Install in Discover or your software center, then open Scorework from the application menu. |
+| Linux x86-64 per-user setup | [Linux installer (.run)](https://github.com/Iannis623/Scorework/releases/download/v0.1.0/Scorework-0.1.0-Linux-x86_64.run) | In the download folder run `python3 Scorework-0.1.0-Linux-x86_64.run`. |
 
-The Windows port is in alpha. The native Windows programs have been exercised under Wine on Linux. See [Windows setup](docs/WINDOWS.md) for the demo, offline installation, checks and hardware testing limits.
+Setup downloads the audio runtime and playback sounds. Allow about 5 GiB of free space. On Ubuntu and Kubuntu, the package manager handles system libraries. The Windows installer is unsigned and runs without administrator access. The Windows port is still experimental.
 
-## Try it on Linux
+Use **Help → Check for updates…** or click the version beside the Scorework logo. Check the release notes, download the verified installer and choose **Install and restart**. Scorework keeps your projects, models and preferences. Update checks are manual. Processing stays local.
 
-Scorework targets **x86-64 Linux** with a desktop session. The installer has been tested on Ubuntu 26.04. Allow about **4 GiB free** for the base install and its working files. The audio worker uses CPU. The song engine can also use Vulkan.
-
-From the extracted source directory, run the following as your regular user.
-
-```sh
-./install --system
-~/.local/bin/scorework
-```
-
-On Ubuntu, `--system` asks apt to install the desktop and media dependencies using sudo. If those are already installed, run `./install` instead. The installer sets up a private Python worker, an application menu entry, Basic Pitch and a small playback sound bank. Downloads happen during setup. Processing and playback run locally without an account.
+See the [Windows guide](docs/WINDOWS.md) or [Linux guide](docs/INSTALL.md) for system requirements and source installation. The app can run offline after setup.
 
 ## Try the included demo
 
-Run `python3 examples/demo.py` on Linux or follow the [Windows demo steps](docs/WINDOWS.md#try-the-demo). Open **Daybreak.wav**, select **Single instrument**, leave **Listen to** on **Full mix**, set **Tempo** to **120** and press **Transcribe**. You can also try **Daybreak.mid** after adding **Piano scores**.
+Click **Try the 16-second demo** on the welcome screen, then **Transcribe**. Open the sheet, drag a note and choose **Hear edits**. You can also generate a fresh copy with `python3 examples/demo.py` from the source directory.
 
 ## Choose a workflow
 
@@ -40,7 +35,7 @@ Run `python3 examples/demo.py` on Linux or follow the [Windows demo steps](docs/
 | Reconstruct a song | Stereo reconstruction | Generated parts, arrangement data and a stereo performance |
 | Change words in a generated take | Edit sung words | Short previews, reusable pronunciations and separate saved edits |
 
-Open **Models → This computer** to check the installation. The three shortcuts under **Quick setup** group related packs and reuse installed files. The window shows sizes and links to the terms before you download.
+Open **Models → This computer** to check the installation. The shortcuts under **Quick setup** reuse installed files. Choose **All models** to download the whole set together. Allow 30 GiB or more for a full setup. The window shows sizes and links to the terms before you download.
 
 ![Quick setup showing the additional packs for stereo reconstruction](docs/images/models.png)
 

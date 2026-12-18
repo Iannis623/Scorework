@@ -12,6 +12,8 @@ The project license permits commercial use of Scorework's code. **Some model wei
 
 ## Desktop, installer and transcription
 
+The Windows release installer uses [NSIS](https://nsis.sourceforge.io/) and its standard Modern UI and nsExec components. See the [NSIS license and component notices](https://nsis.sourceforge.io/License). The installer artwork uses Scorework's original logo.
+
 | Component | Source and notes |
 | --- | --- |
 | Python and environment manager | [CPython](https://docs.python.org/3/license.html), [python-build-standalone](https://github.com/astral-sh/python-build-standalone) and [uv](https://github.com/astral-sh/uv). Linux uses a pinned uv wheel. Windows extracts the pinned x64 runtime directly. |
