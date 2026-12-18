@@ -145,9 +145,12 @@ def prepare(root, *, offline=False, tests=False, rebuild=False, cache=None):
             packages("tools", env, offline, cache)
             site = host.site_packages(stage)
             packages("worker", site, offline, cache)
-            # Qt ships the matching C++ runtime. Some native Python extensions
-            # also need these DLLs when Qt hasn't been imported by the worker.
-            for dll in (site / "PyQt6/Qt6/bin").glob("msvcp140*.dll"):
+            # Qt bundles MSVCP 14.26. ONNX Runtime needs the mutex ABI from
+            # 14.40 or newer. Use the pinned scikit-learn wheel's 14.51 DLL
+            # in both search locations, regardless of which module loads first.
+            qt = site / "PyQt6/Qt6/bin"
+            shutil.copyfile(site / "sklearn/.libs/msvcp140.dll", qt / "msvcp140.dll")
+            for dll in qt.glob("msvcp140*.dll"):
                 shutil.copyfile(dll, env / dll.name)
             (env / "scorework.sha256").write_text(worker.digest(MANIFEST), encoding="ascii")
             worker.compatible(host.interpreter(stage))
