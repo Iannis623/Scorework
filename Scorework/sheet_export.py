@@ -74,7 +74,21 @@ def duration(note, d, voice, staff, grace_type=None, accidental=None):
         elem(note, "staff", staff + 1)
 
 
-def rest(measure, from_, to, voice, staff, full=False, hide=False):
+def write_key(attr, fifths, minor):
+    key = elem(attr, "key")
+    elem(key, "fifths", fifths)
+    elem(key, "mode", "minor" if minor else "major")
+
+
+def rest(measure, from_, to, voice, staff, full=False, hide=False, changes=None):
+    # The first voice writes shared key changes, even inside a silent bar.
+    # Sustained notes are already split at those ticks by sm.segments.
+    while changes and changes[0]["at"] <= to:
+        change = changes.popleft()
+        rest(measure, from_, change["at"], voice, staff)
+        write_key(elem(measure, "attributes"), change["key"], change["minor"])
+        from_ = change["at"]
+        full = False
     if full:
         note = elem(measure, "note")
         elem(note, "rest", measure="yes")
@@ -342,6 +356,10 @@ def band_xml(data, path):
     ET.ElementTree(doc).write(path, encoding="utf-8", xml_declaration=True)
 
 
+def signature(data, bar):
+    return bar["key"], bar.get("minor", data.get("minor", False))
+
+
 def musicxml(data, path):
     if data.get("band"):
         return band_xml(data, path)
@@ -370,15 +388,14 @@ def musicxml(data, path):
         m = elem(part, "measure", number=bar["number"])
         if bar.get("implicit"):
             m.set("implicit", "yes")
-        if any(bar[k] != prev.get(k) for k in ("key", "meter", "clefs")):
+        prior = (prev.get("key_changes") or [prev])[-1]
+        key_changed = not prev or signature(data, bar) != signature(data, prior)
+        if key_changed or any(bar[k] != prev.get(k) for k in ("meter", "clefs")):
             attr = elem(m, "attributes")
             if not i:
                 elem(attr, "divisions", Q)
-            if bar["key"] != prev.get("key"):
-                key = elem(attr, "key")
-                elem(key, "fifths", bar["key"])
-                if data.get("minor"):
-                    elem(key, "mode", "minor")
+            if key_changed:
+                write_key(attr, *signature(data, bar))
             if bar["meter"] != prev.get("meter"):
                 meter = elem(attr, "time")
                 elem(meter, "beats", bar["meter"][0])
@@ -394,8 +411,12 @@ def musicxml(data, path):
         start = bar["at"]
         stop = start + bar["dur"]
         first = True
+        changes = bar.get("key_changes", ())
+        pending = collections.deque(changes)
         for staff, definition in enumerate(data["staffs"]):
-            sm.printed_accidentals(tracks[i, staff], bar["key"], connections[1])
+            sm.printed_accidentals(
+                tracks[i, staff], bar["key"], connections[1], changes
+            )
             lanes = list(lane_groups(tracks[i, staff])) or [(definition["voice"], [])]
             for j, (voice, notes) in enumerate(lanes):
                 if not first:
@@ -413,7 +434,7 @@ def musicxml(data, path):
                 for n in notes:
                     chord = bool(n["dur"] and n["at"] == last)
                     if not chord:
-                        rest(m, at, n["at"], voice, staff, hide=j > 0)
+                        rest(m, at, n["at"], voice, staff, hide=j > 0, changes=pending)
                         last = n["at"] if n["dur"] else None
                         at = n["at"] + n["dur"]
                     pitch_note(
@@ -424,7 +445,10 @@ def musicxml(data, path):
                         connections,
                         beaming.get((n["at"], n["dur"])),
                     )
-                rest(m, at, stop, voice, staff, full=not notes, hide=j > 0)
+                rest(
+                    m, at, stop, voice, staff, full=not notes, hide=j > 0,
+                    changes=pending,
+                )
         if i == len(data["bars"]) - 1:
             elem(elem(m, "barline", location="right"), "bar-style", "light-heavy")
         prev = bar
@@ -480,7 +504,7 @@ def audible(data):
             alt = (
                 value
                 if sm.channel(data, staff) == 9
-                else sm.pitch(step, sm.key_alter(step, sm.bar_for(data, start)["key"]))
+                else sm.pitch(step, sm.key_alter(step, sm.key_at(data, start)))
                 + data["staffs"][staff].get("transpose", 0)
             )
             if alt <= 127:
@@ -527,7 +551,10 @@ def midi(data, path, *, preview=False):
                 break
             tempo = sm.limit(round(1e6 * Q * (b - a) / (s - t)), 1, 0xFFFFFF)
             control.append((t, 0, mido.MetaMessage("set_tempo", tempo=tempo)))
+        from sheet_read import MINOR, KEYS
+
         prev = {}
+        last_key = None
         for bar in data["bars"]:
             t = bar["at"]
             if bar["meter"] != prev.get("meter"):
@@ -542,11 +569,14 @@ def midi(data, path, *, preview=False):
                             ),
                         )
                     )
-            if bar["key"] != prev.get("key"):
-                from sheet_read import MINOR, KEYS
-
-                key = (MINOR if data.get("minor") else KEYS)[bar["key"] + 7]
-                control.append((t, 1, mido.MetaMessage("key_signature", key=key)))
+            for change in (bar, *bar.get("key_changes", ())):
+                fifths, minor = signature(data, change)
+                key = (MINOR if minor else KEYS)[fifths + 7]
+                if key != last_key:
+                    control.append(
+                        (change["at"], 1, mido.MetaMessage("key_signature", key=key))
+                    )
+                    last_key = key
             prev = bar
     control.append((clock(total), 10, mido.MetaMessage("end_of_track")))
     file.tracks.append(track(control))

@@ -220,7 +220,9 @@ class Canvas(QWidget):
             name = sm.note_name(
                 {
                     "step": spot.step,
-                    "alter": sm.key_alter(spot.step, bar["key"]),
+                    "alter": sm.key_alter(
+                        spot.step, sm.key_at(self.model.data, spot.tick)
+                    ),
                     "staff": spot.staff,
                 },
                 self.model.data,

@@ -247,9 +247,7 @@ def project(base, edited, midi):
 
         if "trill-mark" in marks and (not prior or "trill-mark" not in prior["marks"]):
             step = next(n["step"] for n in edited["notes"] if n["id"] == uid) + 1
-            high = sm.pitch(
-                step, sm.key_alter(step, sm.bar_for(base, now["at"])["key"])
-            )
+            high = sm.pitch(step, sm.key_alter(step, sm.key_at(base, now["at"])))
             stride = max(1, round(midi.ticks_per_beat / 8))
             for i, t in enumerate(range(at, max(at + 1, end), stride)):
                 add(

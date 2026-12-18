@@ -53,7 +53,8 @@ subprocess.run(
 )
 (root / "Lead sheet.abc").write_text(
     'X:1\nT:Editing test\nM:4/4\nQ:1/4=120\nL:1/16\nV: Vocal clef=treble name="Voice"\nV: Ins clef=treble name="Lead"\nK:C\n'
-    "V: Vocal\nZ16|C4D4E4F4|Z7|\nw: Hear the new score\nV: Ins\nZ24|\n"
+    "V: Vocal\nZ16|C4D4E4F4|Z6|z2[K:F#m]z12z2|\nw: Hear the new score\n"
+    "V: Ins\nZ23|z2[K:F#m]z12z2|\n"
 )
 sys.path.insert(0, str(package))
 # Render the PDF view using the same offline notation engine as the app.
@@ -321,6 +322,16 @@ def run():
     alt = e.path
     e.undo.click()
     assert e.path == alt and len(json.loads(alt.read_text())["notes"]) == before + 2
+    # The final silent bar changes key an eighth note after its start.
+    e.bar.setValue(24)
+    e.new_length.setCurrentText("16th")
+    QTest.qWait(100)
+    c = e.canvas
+    for offset, alter in [(0, 0), (480, 1)]:
+        QTest.mouseClick(c, R, pos=coord(c, 23, 0, offset, 1))
+        note = c.model.events()[0]
+        assert note["at"] == c.model.data["bars"][23]["at"] + offset
+        assert (note["step"], note["alter"]) == (38, alter)
     log("success")
 
 

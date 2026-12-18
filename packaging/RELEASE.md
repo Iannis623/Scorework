@@ -1,8 +1,10 @@
-Scorework now has online installers for Windows and Linux. The audio engine, local transcription tools and playback sounds download during setup.
+Edit sheet now opens lead sheets that change key inside a measure, even during a rest.
 
-- Try the 16-second demo on the welcome screen and press Transcribe.
-- Choose Models → All models to install every optional pack together, or pick only the workflows you need.
-- Check for updates from Help. Scorework verifies the installer before offering to restart and keeps your projects, settings and models.
+- Open your existing song and click Edit sheet. No new transcription is needed.
+- Newly added notes follow the key at the selected beat. Key changes keep lyrics and ties in place.
+- MIDI and MusicXML exports preserve the timing of key changes.
+
+To update from 0.1.0, choose Help → Check for updates… and download the installer. Once verification finishes, choose Install and restart.
 
 <!-- downloads -->
 

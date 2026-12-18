@@ -37,7 +37,7 @@ SOUND_MARKS = {
 
 
 def metadata(session):
-    from sheet_read import abc_key
+    from sheet_read import abc_signature
 
     title = session.name.rsplit(" · ", 1)[0]
     meter = [4, 4]
@@ -53,8 +53,7 @@ def metadata(session):
                 if 1 <= top <= 16 and bottom in (2, 4, 8, 16):
                     meter = [top, bottom]
             elif tag == "K":
-                key = abc_key(text)
-                minor = text.strip().split()[0].endswith(("m", "min"))
+                key, minor = abc_signature(text)
                 break
     except (OSError, ValueError, IndexError):
         pass
@@ -364,7 +363,7 @@ def project(base, edited, raw):
             if k != "drums":
                 nxt = n["step"] + 1
                 other = sm.limit(
-                    sm.pitch(nxt, sm.key_alter(nxt, sm.bar_for(base, n["at"])["key"]))
+                    sm.pitch(nxt, sm.key_alter(nxt, sm.key_at(base, n["at"])))
                     + base["staffs"][n["staff"]].get("transpose", 0),
                     0,
                     127,

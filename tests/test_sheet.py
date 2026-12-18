@@ -48,6 +48,77 @@ def notes(seq):
     return Counter((n["at"], n["step"], n["alter"], n["staff"], n["dur"]) for n in seq)
 
 
+def check_key_changes(base):
+    """Interleaved voices can each change key at any tick, even during rests."""
+    path = base / "Changes.abc"
+    text = """X:1
+M:4/4
+L:1/16
+V: Vocal
+V: Ins
+K:Gm
+V: Vocal
+"Gm"^B2[K:F#m]B2F4z8|F8-F8[K:A]|
+w: sing a tune now _
+V: Ins
+B2[K:F#m]C2z12|Z|
+V: Vocal
+C16|[K:Gm]Z2|"Gm"z2[K:F#m]z12z2|F16|]
+V: Ins
+[K:A]C16|[K:Gm]Z2|z2[K:F#m]z12z2|F16|]
+"""
+    path.write_text(text)
+    score = rd.read(path, base)
+    bars = score["bars"]
+    assert [b["key"] for b in bars] == [-2, 3, 3, -2, -2, -2, 3]
+    assert [b["minor"] for b in bars] == [True, True, False, True, True, True, True]
+    assert len(score["ties"]) == 1
+    sung = [n for n in score["notes"] if not n["staff"]]
+    lead = [n for n in score["notes"] if n["staff"]]
+    assert [n["at"] for n in sung[:3]] == [0, 480, 960]
+    assert [n["alter"] for n in sung] == [1, 0, 1, 1, 1, 1, 1]
+    assert [n["alter"] for n in lead] == [-1, 1, 1, 1]
+    assert [n.get("lyric") for n in sung[:4]] == ["sing", "a", "tune", "now"]
+    assert [m["text"] for m in score["marks"]] == ["Gm", "Gm"]
+    assert sm.end_time(score) == 7 * 4 * sm.PPQ
+    # Editing before and after the key change must offer different F pitches.
+    model = sm.Score(copy.deepcopy(score))
+    for offset, alter in [(0, 0), (480, 1)]:
+        assert model.add(bars[5]["at"] + offset, 240, 38, 0)
+        assert model.events()[0]["alter"] == alter
+    ex.midi(score, base / "Changes.mid")
+    track = mido.MidiFile(base / "Changes.mid").tracks[0]
+    tick, keys = 0, []
+    for event in track:
+        tick += event.time
+        if event.type == "key_signature":
+            keys.append((tick, event.key))
+    assert keys == [
+        (0, "Gm"), (480, "F#m"), (7680, "A"), (11520, "Gm"), (19680, "F#m")
+    ]
+    ex.musicxml(score, base / "Changes.musicxml")
+    restored = rd.xml(base / "Changes.musicxml")
+    assert notes(restored["notes"]) == notes(score["notes"])
+    for before, after in zip(bars, restored["bars"], strict=True):
+        for field in ("at", "dur", "key", "minor", "key_changes"):
+            assert before.get(field) == after.get(field)
+    # A note added across a change stays one sounding note, tied in print.
+    held = sm.Score(copy.deepcopy(score))
+    assert held.add(bars[5]["at"], 960, 38, 0)
+    ex.musicxml(held.snapshot(), base / "Held.musicxml")
+    restored = rd.xml(base / "Held.musicxml")
+    assert len(restored["ties"]) == len(score["ties"]) + 1
+    assert list(ex.audible(restored)) == list(ex.audible(held.snapshot()))
+    for field in ("[K:]", "[K:H]", "[K:F#m", "[U:F]"):
+        path.write_text(text.replace("[K:F#m]", field, 1))
+        try:
+            rd.read(path, base)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Unrecognized notation was silently discarded: {field}")
+
+
 def check_partial_export(base, xml):
     """A failed performance preview cannot publish a truncated piano file."""
     import sheet_worker
@@ -84,6 +155,7 @@ def check_partial_export(base, xml):
 def check():
     with tempfile.TemporaryDirectory() as work:
         base = Path(work)
+        check_key_changes(base)
         path = base / "Lead sheet.abc"
         path.write_text(ABC)
         beats = [0, 0.47, 1.05, 1.53, 2.01, 2.5, 3.04] + [

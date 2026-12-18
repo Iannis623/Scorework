@@ -187,6 +187,15 @@ def bar_for(score, at):
     return score["bars"][bar_index(score, at)]
 
 
+def key_at(score, at):
+    """Find the active key, including a change partway through a measure."""
+    bar = bar_for(score, at)
+    for change in reversed(bar.get("key_changes", ())):
+        if change["at"] <= at:
+            return change["key"]
+    return bar["key"]
+
+
 def interpolate(points, value, reverse=False):
     a, b = (1, 0) if reverse else (0, 1)
     i = limit(
@@ -476,12 +485,11 @@ class Score:
     def add(self, at, dur, step, staff, alter=None):
         at = limit(int(at), 0, end_time(self.data) - 1)
         dur = limit(int(dur), 1, end_time(self.data) - at)
-        bar = bar_for(self.data, at)
         info = self.data["staffs"][staff]
         if info.get("kit"):
             step, alter = limit(step, min(KIT), max(KIT)), 0
         elif alter is None:
-            alter = key_alter(step, bar["key"])
+            alter = key_alter(step, key_at(self.data, at))
         if (
             not 0 <= pitch(step, alter) <= 127
             or not 0 <= pitch(step, alter) + info.get("transpose", 0) <= 127
@@ -548,12 +556,10 @@ class Score:
         patch = {}
         for n in group:
             at = n["at"] + shift
-            old = bar_for(self.data, n["at"])
-            new = bar_for(self.data, at)
             step = n["step"] + dstep
             alter = n["alter"]
-            if dstep and alter == key_alter(n["step"], old["key"]):
-                alter = key_alter(step, new["key"])
+            if dstep and alter == key_alter(n["step"], key_at(self.data, n["at"])):
+                alter = key_alter(step, key_at(self.data, at))
             if not 0 <= pitch(step, alter) <= 127:
                 return {}
             dest = n["staff"] if staff is None or len(group) > 1 else staff
@@ -588,7 +594,7 @@ class Score:
                 or not 0 <= sounding(self.data, n) + semitones <= 127
             ):
                 raise ValueError("The selection would go outside the MIDI range.")
-            step, alter = spelling(value, bar_for(self.data, n["at"])["key"])
+            step, alter = spelling(value, key_at(self.data, n["at"]))
             patch[n["id"]] = {**n, "step": step, "alter": alter}
         if self.duplicates(patch):
             raise ValueError("Another note already has this pitch and start time.")
@@ -730,7 +736,7 @@ class Score:
 
 
 def segments(data, notes):
-    """Split sustained notes at bar lines for engraving, never for playback."""
+    """Split sustained notes at bar lines and key changes for engraving only."""
     stops = end_time(data)
     for n in notes:
         at = n["at"]
@@ -739,6 +745,10 @@ def segments(data, notes):
             index = bar_index(data, at)
             measure = data["bars"][index]
             finish = min(measure["at"] + measure["dur"], end)
+            for change in measure.get("key_changes", ()):
+                if at < change["at"] < finish:
+                    finish = change["at"]
+                    break
             spans = rest_spans(at, finish) if n["dur"] else [(at, 0)]
             for tick, duration in spans:
                 piece = {
@@ -784,10 +794,16 @@ def rest_spans(start, end):
         start += length
 
 
-def printed_accidentals(group, key, incoming):
+def printed_accidentals(group, key, incoming, changes=()):
     """Pitch alterations and printed accidentals are separate in MusicXML."""
     state = {}
+    changes = iter(changes)
+    change = next(changes, None)
     for n in sorted(group, key=note_order):
+        while change and change["at"] <= n["at"]:
+            key = change["key"]
+            state.clear()
+            change = next(changes, None)
         if n["inward"] or n["id"] in incoming:
             continue
         step = n["step"]
