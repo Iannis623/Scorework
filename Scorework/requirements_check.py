@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 
+import gpu_audio
 import model_store as store
 import worker_setup
 import platform_support as host
@@ -246,6 +247,7 @@ def report(root, *, detailed=False, hashes=False):
         "system": system(detailed=detailed, root=root),
         "worker": runtime(root, detailed=detailed),
         "models": store.inventory(root, hashes=hashes),
+        "gpu": (gpu_audio.device(root, timeout=5) or {}).get("name", ""),
     }
 
 
@@ -337,5 +339,9 @@ def recommended(opts, data):
             and opts.get("lyrics") and opts.get("double_check")
             and not opts.get("latest_words") and not opts.get("saved_words")
             and (not opts.get("automatic_words") or opts.get("full_stereo"))):
-        packs.append("turbo")
+        packs.extend(("turbo", "reader"))
+    if (mode in ("Generate", "Song") and opts.get("stem", "mix") == "mix"
+            and opts.get("lyrics") and opts.get("backend", "auto") != "cpu" and data.get("gpu")
+            and not any(opts.get(k) for k in ("latest_words", "saved_words", "automatic_words"))):
+        packs.append("separator")
     return missing(packs, data)

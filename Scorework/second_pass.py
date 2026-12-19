@@ -86,11 +86,11 @@ def decode(result, scale, left, start, end):
     return words
 
 
-def verify(first, x, spans, model_path, title, progress, mix=None):
+def verify(first, x, spans, model_path, progress, mix=None):
     import lyrics, whisper
 
     model = whisper.load_model(str(model_path), device="cpu")
-    intervals = list(lyrics.chunks([s for s in spans if s[1] - s[0] > 0.7]))
+    intervals = list(lyrics.chunks([s for s in spans if s[1] - s[0] > 0.7], x))
     second = []
     for i, (l, r) in enumerate(intervals):
         progress(i, len(intervals) * (3 if mix is not None else 1))
@@ -106,8 +106,6 @@ def verify(first, x, spans, model_path, title, progress, mix=None):
             condition_on_previous_text=False,
             temperature=0,
             word_timestamps=True,
-            initial_prompt=title
-            + ". Song lyrics including background vocals in parentheses.",
         )
         second.extend(decode(res, 0.86, left, l, r))
     baseline = reconcile(first, lyrics.clean(second, spans), spans)
@@ -135,46 +133,18 @@ def verify(first, x, spans, model_path, title, progress, mix=None):
                 condition_on_previous_text=False,
                 temperature=0,
                 word_timestamps=True,
-                initial_prompt=title
-                + ". English song lyrics with backing vocals and echoes.",
             )
             extra.extend(decode(result, scale, left, l, r))
         candidates.append(lyrics.clean(extra, spans))
     return song_memory.learn(song_memory.agree(baseline, candidates), x)
 
 
-def check(words, voice, spans, app, source, title, progress):
-    import json, subprocess
+def check(words, voice, spans, app, source, progress):
     import whisper
 
     model = app / "models/large-v3-turbo.pt"
     if not model.is_file() or not words:
         return words
-    metadata = subprocess.run(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-show_entries",
-            "format_tags=artist",
-            "-of",
-            "json",
-            str(source),
-        ],
-        capture_output=True,
-        timeout=12,
-    )
-    if metadata.returncode == 0:
-        artist = (
-            json.loads(metadata.stdout)
-            .get("format", {})
-            .get("tags", {})
-            .get("artist", "")
-        )
-        if artist:
-            title = artist[:80] + " - " + title
     import numpy as np
 
     x = whisper.load_audio(str(voice))
@@ -188,4 +158,4 @@ def check(words, voice, spans, app, source, title, progress):
                 mix = np.pad(raw, (0, max(0, len(x) - len(raw))))[: len(x)]
         except (RuntimeError, OSError):
             pass
-    return verify(words, x, spans, model, title, progress, mix)
+    return verify(words, x, spans, model, progress, mix)

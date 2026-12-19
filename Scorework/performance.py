@@ -68,34 +68,17 @@ def generate(opts, engine, announce=None, prior_warnings=()):
                 tell(6, "Whisper  ·  Recognizing English lyrics")
                 sys.path.insert(0, str(engine.APP / "song-libs"))
                 try:
-                    import lyrics
+                    import lyric_fusion
 
-                    data, spans = lyrics.recognize(
+                    words = lyric_fusion.transcribe(
                         stems / "vocals.flac",
-                        engine.APP / "models/medium.en.pt",
-                        src.stem,
-                        lambda i, n: tell(
-                            6 + int(12 * i / n), f"Whisper  ·  {i + 1} of {n}"
-                        ),
+                        src,
+                        engine.APP,
+                        opts.get("double_check", True),
+                        lambda part, text: tell(6 + int(11 * part), text),
+                        warnings,
+                        opts.get("backend", "auto"),
                     )
-                    words = lyrics.clean(data, spans)
-                    if words and opts.get("double_check", True):
-                        try:
-                            import second_pass
-
-                            words = second_pass.check(
-                                words,
-                                stems / "vocals.flac",
-                                spans,
-                                engine.APP,
-                                src,
-                                src.stem,
-                                lambda i, n: tell(
-                                    17, f"Checking English lyrics  ·  {i + 1} of {n}"
-                                ),
-                            )
-                        except Exception as exc:
-                            warnings.append("Using first-pass lyrics. " + str(exc))
                 except Exception as exc:
                     if not stereo:
                         raise
@@ -128,6 +111,7 @@ def generate(opts, engine, announce=None, prior_warnings=()):
                 warnings,
                 opts.get("double_check", True),
                 probs,
+                opts.get("backend", "auto"),
             )
         if stereo and source == "Instrumental":
             source = "Audio only"

@@ -1465,11 +1465,17 @@ class Studio(QMainWindow):
         )
         self.backend = field(
             "backend",
-            "Compute",
-            combo([("Auto", "auto"), ("Vulkan", "vulkan"), ("CPU", "cpu")]),
+            "Run models on",
+            combo([("Auto", "auto"), ("GPU", "vulkan"), ("CPU", "cpu")]),
             "S",
-            "Auto tries Vulkan first, then falls back to CPU.",
+            "For the song melody, cleaner lyric vocals and the Qwen3 lyric reader. "
+            "Auto uses a graphics card if there is one, then falls back to the CPU. "
+            "Other models always use the CPU.",
         )
+        self.backend.setCurrentIndex(
+            max(0, self.backend.findData(self.config.value("compute/backend", "auto")))
+        )
+        self.backend.currentIndexChanged.connect(self.saveBackend)
         self.song_options = {}
         for key, title, tip in [
             ("full_stereo", "Full stereo reconstruction", "Automatically make a full-length stereo performance, mixer parts, FLAC and MP3. Uses the original sound as a spectral reference. Allow extra time and disk space."),
@@ -1793,6 +1799,12 @@ class Studio(QMainWindow):
     def midi(self):
         return self.source and self.source.suffix.lower() in (".mid", ".midi")
 
+    def saveBackend(self):
+        """The processor belongs to this computer, not to a project."""
+        self.config.setValue("compute/backend", self.backend.currentData())
+        if hasattr(self, "mode"):
+            self.adapt()
+
     def updateGridOption(self):
         self.auto_grid.setEnabled(
             self.refine.isChecked() and self.meter.currentData() == "Auto"
@@ -1856,7 +1868,8 @@ class Studio(QMainWindow):
             self.modelHint.setVisible(bool(hints))
 
     def options(self):
-        d = {"source": str(self.source), "output": str(self.out), "mode": self.mode}
+        d = {"source": str(self.source), "output": str(self.out), "mode": self.mode,
+             "backend": self.backend.currentData()}
         for k, (holder, w, modes) in self.fields.items():
             if ("X" if self.mode == "Stems" else self.mode[0]) in modes:
                 d[k] = w.currentData() if isinstance(w, QComboBox) else w.value()
@@ -1927,6 +1940,8 @@ class Studio(QMainWindow):
 
     def resetOptions(self):
         for k, (_, w, _) in self.fields.items():
+            if k == "backend":
+                continue
             (w.setCurrentIndex if isinstance(w, QComboBox) else w.setValue)(self.defaults[k])
         for key, option in self.song_options.items():
             option.setChecked(key != "full_stereo")
@@ -2055,7 +2070,7 @@ class Studio(QMainWindow):
              "again", self.setupProject, busy or ("" if self.source else "Open an audio or MIDI file first.")),
             ("Manage models", "install setup download missing packs repair verify", "models", self.openModels, busy),
             ("Check for updates", "install new version releases github", "again", self.checkUpdates, busy),
-            ("Display settings", "preferences accessibility accessible larger text size contrast startup", "mix", self.preferences, ""),
+            ("Settings", "display preferences gpu cpu graphics card processor compute accessibility accessible larger text size contrast startup", "mix", self.preferences, ""),
             ("Help and shortcuts", "guide keys instructions about license", "help", self.showHelp, ""),
         ]
         if self.demoFile.is_file():
@@ -2127,7 +2142,7 @@ class Studio(QMainWindow):
             for name, b in self.modes.items():
                 b.setEnabled(not self.midi() or name == "Piano")
             for k, (_, w, modes) in self.fields.items():
-                if k not in o:
+                if k not in o or k == "backend":
                     continue
                 if isinstance(w, QComboBox):
                     idx = w.findData(o[k])
@@ -2537,6 +2552,7 @@ class Studio(QMainWindow):
                         keep_for_vocals=keep.isChecked() and not has_tracks, for_vocals=for_vocals,
                         open_map=bool(open_map),
                         double_check=self.song_options["double_check"].isChecked(),
+                        backend=self.backend.currentData(),
                         singer="rvc_ref" if stereo else singer.currentData(),
                         guitar="partials" if stereo else guitar.currentData())
 
@@ -2856,7 +2872,7 @@ class Studio(QMainWindow):
             else:
                 lines.table.setFocus()
         def compareWords():
-            diff=word_dialog.compare(dialog,editor.toPlainText(),voice=self.result/"vocals.flac",
+            diff=word_dialog.compare(dialog,editor.toPlainText(),backend=self.backend.currentData(),voice=self.result/"vocals.flac",
                 interpreter=PY,app=APP,player=self.player)
             if diff:
                 after,n,index=diff
@@ -3990,13 +4006,13 @@ class Studio(QMainWindow):
         if self.queue:
             self.ready(self.queue.pop(0))
             self.countQueue()
-            o = dict(self.batch, source=str(self.source))
+            o = dict(self.batch, source=str(self.source), backend=self.backend.currentData())
             o.pop("reuse", None)
             o.pop("performance_only", None)
             if self.midi():
                 o.update(mode="Piano", stem="mix", companion=False)
             for k, (_, w, modes) in self.fields.items():
-                if k not in o:
+                if k not in o or k == "backend":
                     continue
                 if isinstance(w, QComboBox):
                     idx = w.findData(o[k])
@@ -4037,10 +4053,10 @@ class Studio(QMainWindow):
 
     def preferences(self):
         d = QDialog(self)
-        d.setWindowTitle("Display settings")
+        d.setWindowTitle("Settings")
         d.setMinimumWidth(420)
         layout = box(d, pad=20, gap=12)
-        layout.addWidget(label("Display settings", "head"))
+        layout.addWidget(label("Settings", "head"))
         large = QCheckBox("Larger interface text")
         large.setChecked(self.largeText)
         contrast = QCheckBox("Higher contrast")
@@ -4052,12 +4068,23 @@ class Studio(QMainWindow):
         reopen = QCheckBox("Open my last project at startup")
         reopen.setChecked(self.config.value("display/restore",True,type=bool))
         layout.addWidget(reopen)
+        layout.addWidget(ui.rule())
+        processor = combo([("Auto", "auto"), ("GPU", "vulkan"), ("CPU", "cpu")])
+        processor.setCurrentIndex(self.backend.currentIndex())
+        processor.setAccessibleName("Run models on")
+        layout.addLayout(row(label("Run models on"), None, processor))
+        card = self.setupInfo.get("gpu")
+        layout.addWidget(label(
+            (f"Graphics card: {card}. " if card else "No graphics card found for Song models. ")
+            + "Auto falls back to the CPU. GPU reports a problem instead. "
+            "Whisper, Demucs and the singers always use the CPU.", "sub", True))
         layout.addLayout(row(None,button("Cancel",d.reject,"quiet"),button("Apply settings",d.accept,"primary")))
         if d.exec():
             self.largeText, self.highContrast = large.isChecked(), contrast.isChecked()
             self.config.setValue("display/larger", self.largeText)
             self.config.setValue("display/contrast", self.highContrast)
             self.config.setValue("display/restore", reopen.isChecked())
+            self.backend.setCurrentIndex(processor.currentIndex())
             QApplication.instance().setStyleSheet(ui.appearance(STYLE, self.largeText, self.highContrast))
             self.workspaceLayout()
             self.setOut()
@@ -4139,7 +4166,7 @@ class Studio(QMainWindow):
             viewport.verticalScrollBar().setValue(0)
 
         search.textChanged.connect(filter_topics)
-        layout.addLayout(row(button("Display settings", lambda:d.done(3), "ghost"),
+        layout.addLayout(row(button("Settings", lambda:d.done(3), "ghost"),
                              button("Full guide", lambda:reveal(HERE/"Guide.md"), "quiet"),
                              button("Licenses",lambda:self.licenses(d),"quiet"),
                              None, button("Close", d.accept, "primary")))

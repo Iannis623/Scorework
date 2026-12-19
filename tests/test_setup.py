@@ -106,8 +106,8 @@ def test_cli(base):
     assert {"song", "rvc", "lyrics"} <= set(check.recommended(stereo, data))
     assert check.recommended({"mode": "Song", "stem": "vocals"}, data) == []
     assert check.recommended({"mode": "Song", "song_timing": True}, data) == ["stems"]
-    assert "turbo" in check.recommended(dict(stereo, double_check=True), data)
-    assert "turbo" not in check.recommended(dict(stereo, double_check=False), data)
+    assert {"turbo", "reader"} <= set(check.recommended(dict(stereo, double_check=True), data))
+    assert not {"turbo", "reader"} & set(check.recommended(dict(stereo, double_check=False), data))
     edit = dict(mode="LyricEdit", singer="word_studio", cuts=[{"guide": "notes"}])
     assert "guide" not in check.needs(edit, data)
     edit.update(match_tone=True, check_words=True, cuts=[{"guide": "phrase"}])

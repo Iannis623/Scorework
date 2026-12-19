@@ -1773,7 +1773,7 @@ class CutReview(QDialog):
         super().done(result)
 
 
-def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None):
+def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None, backend="auto"):
     d = QDialog(parent)
     d.setWindowTitle("Scorework  ·  Compare lyrics")
     d.resize(855, 615)
@@ -1982,7 +1982,7 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         transcribe.setText("Stop transcription")
         msg.setText("Starting the local lyric reader…")
         reader.start(
-            str(interpreter), ["-B", "-u", str(Path(word_listen.__file__)), str(voice)]
+            str(interpreter), ["-B", "-u", str(Path(word_listen.__file__)), str(voice), backend]
         )
 
     def play_cue():

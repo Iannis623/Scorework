@@ -1668,8 +1668,8 @@
     "directory": "performance/Qwen3-TTS-12Hz-0.6B-Base"
   },
   "reader": {
-    "title": "Independent lyric check",
-    "about": "Qwen3-ASR reads selected clips on the CPU.",
+    "title": "Lyric reader",
+    "about": "Qwen3-ASR reads the sung words for new transcriptions and checks edited clips on the CPU.",
     "license": "Apache-2.0",
     "terms": "https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf",
     "requires": [],
@@ -1714,6 +1714,29 @@
     },
     "installer": "lyric-reader/install_lyric_check.py",
     "directory": "performance/Qwen3-ASR-1.7B-hf"
+  },
+  "separator": {
+    "title": "Clean vocals for lyrics",
+    "about": "Mel-Band RoFormer isolates a cleaner voice for automatic lyrics. Runs on a Vulkan GPU only. Scorework keeps using Demucs for the separate tracks.",
+    "license": "Mel-Band RoFormer · MIT",
+    "terms": "https://huggingface.co/KimberleyJSN/melbandroformer",
+    "requires": [
+      "song"
+    ],
+    "sources": [
+      {
+        "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/6cfb9fb92f11caa4c99665eff95f9ed44daad818/Mel-Band-RoFormer-GGUF/mel-band-roformer-f16.gguf",
+        "file": "separator/mel-band-roformer-f16.gguf",
+        "bytes": 456514816,
+        "sha256": "cbdf174dc716615dcd304678f67fc1d2ac6286fbc647e72837b5a6d447a07add"
+      }
+    ],
+    "files": {
+      "separator/mel-band-roformer-f16.gguf": [
+        456514816,
+        "cbdf174dc716615dcd304678f67fc1d2ac6286fbc647e72837b5a6d447a07add"
+      ]
+    }
   },
   "guide": {
     "title": "Phrase voice",

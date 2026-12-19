@@ -23,14 +23,26 @@ def regions(a, rate=16000):
     ]
 
 
-def chunks(spans):
+def valley(a, lo, hi, rate=16000):
+    """Find the quietest moment between two times, away from both edges."""
+    clip = a[round(lo * rate) : round(hi * rate)]
+    power = np.square(clip[: len(clip) // 160 * 160]).reshape(-1, 160).mean(1)
+    if len(power) < 60:
+        return (lo + hi) / 2
+    energy = np.convolve(power, np.hanning(29), mode="same")
+    return float(lo + 0.15 + np.argmin(energy[15:-15]) * 0.01)
+
+
+def chunks(spans, audio=None):
     """Prefer whole vocal phrases to fixed-size cuts through sung words."""
     spans = list(spans)
     while spans:
         left = spans[0][0]
         if spans[0][1] - left > 26:
-            spans[0] = (left + 24, spans[0][1])
-            yield left, left + 24
+            # Continuous singing has to be cut somewhere. Take a breath.
+            cut = left + 24 if audio is None else valley(audio, left + 16, left + 25)
+            spans[0] = (cut, spans[0][1])
+            yield left, cut
             continue
         right = spans.pop(0)[1]
         while spans and spans[0][0] - right < 8 and spans[0][1] - left <= 26:
@@ -38,52 +50,69 @@ def chunks(spans):
         yield left, right
 
 
-def recognize(path, model_path, title, progress):
+def decode(model, a, start, end, depth=0):
+    """Read one passage without a text prompt.
+
+    A title or an instruction in the prompt can replace the sung words or make
+    the decoder repeat it. Reread a looping passage in two shorter phrases.
+    """
+    left = max(0, start - 0.4)
+    res = model.transcribe(
+        a[round(left * 16000) : round((end + 0.35) * 16000)],
+        language="en",
+        fp16=False,
+        beam_size=5,
+        condition_on_previous_text=False,
+        temperature=0,
+        word_timestamps=True,
+    )
+    if (
+        depth < 2
+        and end - start > 8
+        and any(s["compression_ratio"] > 2.45 for s in res["segments"])
+    ):
+        third = (end - start) / 3
+        cut = valley(a, start + third, end - third)
+        return decode(model, a, start, cut, depth + 1) + decode(model, a, cut, end, depth + 1)
+    words = []
+    for s in res["segments"]:
+        if s["avg_logprob"] < -1.2 or s["compression_ratio"] > 2.45:
+            continue
+        for w in s["words"]:
+            text = w["word"].strip()
+            begin = max(start - 0.12, left + w["start"])
+            finish = min(end + 0.2, left + w["end"])
+            if (
+                not re.search("[a-zA-Z]", text)
+                or begin >= end + 0.04
+                or finish < start
+            ):
+                continue
+            words.append(
+                dict(
+                    word=text,
+                    start=round(float(begin), 3),
+                    end=round(float(max(finish, begin)), 3),
+                    confidence=round(float(w["probability"]), 3),
+                )
+            )
+    return words
+
+
+def recognize(path, model_path, progress):
     import torch, whisper
 
     torch.set_num_threads(5)
     a = whisper.load_audio(str(path))
     spans = regions(a)
-    batches = list(chunks(spans))
+    batches = list(chunks(spans, a))
     if not batches:
         return [], []
     model = whisper.load_model(str(model_path), device="cpu")
     words = []
     for i, (start, end) in enumerate(batches):
         progress(i, len(batches))
-        left = max(0, start - 0.4)
-        clip = a[round(left * 16000) : round((end + 0.35) * 16000)]
-        res = model.transcribe(
-            clip,
-            language="en",
-            fp16=False,
-            beam_size=2,
-            condition_on_previous_text=False,
-            temperature=0,
-            word_timestamps=True,
-            initial_prompt=title + ". English song lyrics.",
-        )
-        for s in res["segments"]:
-            if s["avg_logprob"] < -1.2 or s["compression_ratio"] > 2.45:
-                continue
-            for w in s["words"]:
-                text = w["word"].strip()
-                begin = max(start - 0.12, left + w["start"])
-                finish = min(end + 0.2, left + w["end"])
-                if (
-                    not re.search("[a-zA-Z]", text)
-                    or begin >= end + 0.04
-                    or finish < start
-                ):
-                    continue
-                words.append(
-                    dict(
-                        word=text,
-                        start=round(float(begin), 3),
-                        end=round(float(max(finish, begin)), 3),
-                        confidence=round(float(w["probability"]), 3),
-                    )
-                )
+        words.extend(decode(model, a, start, end))
     return words, spans
 
 

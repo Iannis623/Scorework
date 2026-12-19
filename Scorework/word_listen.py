@@ -198,7 +198,8 @@ class Reader:
         return " ".join(text.split()).strip()
 
 
-def transcribe(voice, app, notify):
+def transcribe(voice, app, notify, backend="auto"):
+    import gpu_audio
     import lyrics
     import numpy as np
     import soundfile as sf
@@ -230,12 +231,31 @@ def transcribe(voice, app, notify):
     spans = list(sections(audio, voiced))
     if not spans:
         raise ValueError("No clear vocal sections were found.")
-    notify("Loading the local Qwen3 lyric reader…")
-    engine = Reader(app)
-    results = []
-    for i, (l, r) in enumerate(spans, 1):
-        notify(f"Listening to the isolated voice   ·   {i} of {len(spans)}")
-        results.extend(read_section(engine, audio, l, r, voiced, notify))
+
+    def listen(engine):
+        rows = []
+        for i, (l, r) in enumerate(spans, 1):
+            notify(f"Listening to the isolated voice   ·   {i} of {len(spans)}")
+            rows.extend(read_section(engine, audio, l, r, voiced, notify))
+        return rows
+
+    results = None
+    gpu = gpu_audio.device(app, backend)
+    if backend == "vulkan" and gpu is None:
+        raise ValueError("No compatible GPU was found. Set Run models on to Auto or CPU.")
+    if gpu:
+        notify(f"Qwen3 is reading on {gpu['name']}…")
+        try:
+            engine = gpu_audio.Reader(app, gpu)
+            engine.prepare([audio[round(l * 16000) : round(r * 16000)] for l, r in spans])
+            results = listen(engine)
+        except RuntimeError as exc:
+            if backend == "vulkan":
+                raise ValueError("The GPU could not read the vocals. " + str(exc)) from exc
+            notify("The GPU is unavailable. Continuing on the CPU…")
+    if results is None:
+        notify("Loading the local Qwen3 lyric reader…")
+        results = listen(Reader(app))
     if cache_file(path, app) != dest:
         raise ValueError("The vocal track changed. Open the song and try again.")
     if not as_text(results):
@@ -244,14 +264,15 @@ def transcribe(voice, app, notify):
     return results
 
 
-def check(voice, app, notify):
+def check(voice, app, notify, backend="auto"):
     """Read in a separate worker to keep the two model libraries independent."""
     import subprocess
 
     rows = load(voice, app)
     if rows is not None:
         return rows
-    command = [sys.executable, "-B", "-u", str(Path(__file__).absolute()), str(voice)]
+    command = [sys.executable, "-B", "-u", str(Path(__file__).absolute()), str(voice),
+               backend]
     with subprocess.Popen(
         command, stdout=subprocess.PIPE, text=True, encoding="utf-8"
     ) as worker:
@@ -288,7 +309,8 @@ def main():
         print(json.dumps(item), flush=True)
 
     try:
-        rows = transcribe(Path(sys.argv[1]), engine.APP, lambda x: send(status=x))
+        backend = sys.argv[2] if len(sys.argv) > 2 else "auto"
+        rows = transcribe(Path(sys.argv[1]), engine.APP, lambda x: send(status=x), backend)
         send(sections=rows)
     except (OSError, ValueError, ImportError, RuntimeError, IndexError) as err:
         send(error=str(err)[:260])
