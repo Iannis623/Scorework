@@ -140,6 +140,7 @@ def enhance(out, folder, title, opts, info, warnings, app, bin, call, tell):
                 lambda part, text: tell(64 + int(24 * part), text),
                 warnings,
                 opts.get("backend", "auto"),
+                clean_vocals=opts.get("clean_vocals", True),
             )
             if words:
                 lyrics.sidecars(out, words)

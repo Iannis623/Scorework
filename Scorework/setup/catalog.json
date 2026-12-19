@@ -379,8 +379,8 @@
     }
   },
   "turbo": {
-    "title": "Second lyric pass",
-    "about": "Whisper large-v3-turbo checks uncertain English lyrics.",
+    "title": "Whisper Turbo for lyrics",
+    "about": "With Cross-check lyrics on, Whisper large-v3-turbo reads English words and timing first. The standard English model remains available as a fallback.",
     "license": "OpenAI Whisper · MIT · see aligner terms in notices",
     "terms": "https://github.com/openai/whisper#license",
     "requires": [
@@ -1669,7 +1669,7 @@
   },
   "reader": {
     "title": "Lyric reader",
-    "about": "Qwen3-ASR reads the sung words for new transcriptions and checks edited clips on the CPU.",
+    "about": "Qwen3-ASR reads sung words and checks transcripts locally. It works on the CPU. Install Song lead sheets to use a Vulkan GPU for lyric recognition.",
     "license": "Apache-2.0",
     "terms": "https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf",
     "requires": [],
@@ -1717,7 +1717,7 @@
   },
   "separator": {
     "title": "Clean vocals for lyrics",
-    "about": "Mel-Band RoFormer isolates a cleaner voice for automatic lyrics. Runs on a Vulkan GPU only. Scorework keeps using Demucs for the separate tracks.",
+    "about": "Optional. Mel-Band RoFormer isolates vocals for lyric recognition on a Vulkan GPU. Turn it on or off in Settings. Your six saved tracks still come from Demucs.",
     "license": "Mel-Band RoFormer · MIT",
     "terms": "https://huggingface.co/KimberleyJSN/melbandroformer",
     "requires": [

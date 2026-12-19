@@ -78,6 +78,7 @@ def generate(opts, engine, announce=None, prior_warnings=()):
                         lambda part, text: tell(6 + int(11 * part), text),
                         warnings,
                         opts.get("backend", "auto"),
+                        clean_vocals=opts.get("clean_vocals", True),
                     )
                 except Exception as exc:
                     if not stereo:

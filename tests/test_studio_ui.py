@@ -106,6 +106,46 @@ def exercise(base):
     assert w.options()["backend"] == w.config.value("compute/backend") == "cpu"
     w.resetOptions()
     assert w.backend.currentData() == "cpu"
+    assert not w.options()["clean_vocals"]
+
+    def separator_option(d):
+        return next(c for c in d.findChildren(QCheckBox) if c.text() == packs.CATALOG["separator"]["title"])
+
+    def decline_separator(d):
+        assert isinstance(d, models) and d.request[1] == ("separator",)
+        assert "Clean vocals for lyrics" in d.terms.text() and "Song lead sheets" in d.terms.text()
+        d.reject()
+
+    def try_separator(d):
+        clean = separator_option(d)
+        assert not clean.isEnabled() and not clean.isChecked()
+        processor = next(c for c in d.findChildren(QComboBox) if c.accessibleName() == "Run models on")
+        processor.setCurrentIndex(processor.findData("auto"))
+        assert clean.isEnabled()
+        clean.click()
+        next_page(decline_separator)
+        button(d, "Apply settings").click()
+        assert d.isVisible() and not clean.isChecked()
+        button(d, "Cancel").click()
+
+    with patch.object(models, "run") as download:
+        next_page(try_separator)
+        w.preferences()
+        assert not download.called and not w.cleanVocals() and w.backend.currentData() == "cpu"
+    # A user can disable an installed pack without giving up GPU recognition.
+    with patch.dict(w.setupInfo["models"]["separator"], state="ready"):
+        w.backend.setCurrentIndex(w.backend.findData("vulkan"))
+        assert w.options()["clean_vocals"]
+
+        def disable_separator(d):
+            separator_option(d).click()
+            button(d, "Apply settings").click()
+
+        next_page(disable_separator)
+        w.preferences()
+        assert w.backend.currentData() == "vulkan" and not w.options()["clean_vocals"]
+        w.backend.setCurrentIndex(w.backend.findData("cpu"))
+    assert not failures, failures
     # No GPU probe on a CPU-only launch. An integrated card is eligible for
     # explicit GPU lyrics, even though Auto does not pick it.
     with patch.dict(w.setupInfo["models"]["song"], state="ready"):

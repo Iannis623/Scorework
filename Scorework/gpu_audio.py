@@ -99,7 +99,7 @@ def lyric_voice(voice, source, app, gpu, folder):
     mix = folder / "mix.wav"
     run(
         [
-            "ffmpeg", "-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file",
+            host.media("ffmpeg"), "-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file",
             "-i", source, "-map", "0:a:0", "-vn", "-ar", "44100", "-ac", "2",
             "-c:a", "pcm_s16le", mix,
         ]
@@ -118,7 +118,7 @@ def lyric_voice(voice, source, app, gpu, folder):
         raise RuntimeError("The separator did not return one vocal track.")
     data, rate = sf.read(found[0], dtype="float32", always_2d=True)
     before = sf.info(str(voice))
-    if rate != 44100 or abs(len(data) / rate - before.frames / before.samplerate) > 0.25:
+    if not len(data) or rate != 44100 or abs(len(data) / rate - before.frames / before.samplerate) > 0.25:
         raise RuntimeError("The separated voice does not match the recording length.")
     path = folder / "vocals.flac"
     sf.write(path, data / max(1.0, abs(data).max() * 1.01), rate, subtype="PCM_24")

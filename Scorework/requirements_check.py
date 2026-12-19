@@ -350,7 +350,8 @@ def recommended(opts, data):
             # GPU Qwen3 uses the Song runtime even for a stems-only project.
             packs.append("song")
     if (mode in ("Generate", "Song") and opts.get("stem", "mix") == "mix"
-            and opts.get("lyrics") and opts.get("backend", "auto") != "cpu" and data.get("gpu")
+            and opts.get("lyrics") and opts.get("clean_vocals", False)
+            and opts.get("backend", "auto") != "cpu" and data.get("gpu")
             and not any(opts.get(k) for k in ("latest_words", "saved_words", "automatic_words"))):
         packs.append("separator")
     return missing(packs, data)

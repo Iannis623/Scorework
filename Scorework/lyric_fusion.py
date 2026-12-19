@@ -285,7 +285,7 @@ def envelope(x, rate=16000):
     return np.sqrt((x[: len(x) // step * step].reshape(-1, step) ** 2).mean(1))
 
 
-def transcribe(voice, source, app, double_check, tell, warnings, backend="auto"):
+def transcribe(voice, source, app, double_check, tell, warnings, backend="auto", *, clean_vocals=True):
     """Return timed words for a song. tell() takes a 0 to 1 fraction and text.
 
     With the optional GPU separator, read a cleaner voice made from the source
@@ -294,7 +294,8 @@ def transcribe(voice, source, app, double_check, tell, warnings, backend="auto")
     import gpu_audio
 
     with tempfile.TemporaryDirectory(prefix="scorework-voice-") as folder:
-        gpu = gpu_audio.separator(app, source, backend, warnings)
+        gpu = (gpu_audio.separator(app, source, backend, warnings)
+               if clean_vocals and backend != "cpu" else None)
         if gpu:
             tell(0, f"Isolating a cleaner voice on {gpu['name']}")
             try:

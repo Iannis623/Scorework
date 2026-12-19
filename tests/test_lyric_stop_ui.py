@@ -1,4 +1,4 @@
-"""On Linux Stop must cancel the nested decoder and remove its working audio."""
+"""Stop must cancel the nested decoder and remove its working audio."""
 
 import os
 from pathlib import Path
@@ -26,17 +26,21 @@ def check(root):
     reader.write_text("""
 import subprocess, sys
 from pathlib import Path
+if sys.platform == "win32":
+    sys.path.insert(0, APP_DIR)
+    import windows_worker
+    windows_worker.offline_worker()
 subprocess.run([sys.executable, "-c", '''
 import sys, tempfile, time
 from pathlib import Path
 root = Path(sys.argv[1])
 clip = Path(tempfile.mkdtemp()) / "part.wav"
 clip.touch()
-(root / "started").write_text(str(clip))
+(root / "started").write_text(str(clip), encoding="utf-8")
 time.sleep(1.0)
 (root / "finished").touch()
 ''', str(Path(__file__).parent)])
-""")
+""".replace("APP_DIR", repr(str(Path(word_dialog.__file__).parent))), encoding="utf-8")
     errors = []
 
     def stop():
@@ -49,7 +53,7 @@ time.sleep(1.0)
                 if started.is_file() and started.stat().st_size:
                     break
                 QTest.qWait(20)
-            part = Path(started.read_text())
+            part = Path(started.read_text(encoding="utf-8"))
             assert part.is_file() and button.text() == "Stop transcription"
             button.click()
             QTest.qWait(1200)
@@ -67,7 +71,7 @@ time.sleep(1.0)
     assert not errors, errors
 
 
-if __name__ == "__main__" and sys.platform == "linux":
-    with tempfile.TemporaryDirectory() as name:
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="Scorework café ") as name:
         check(Path(name))
     print("Nested decoder cancellation and scratch audio cleanup passed")
