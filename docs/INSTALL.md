@@ -7,7 +7,7 @@ Scorework is a per-user Linux desktop application. The GUI uses the system Pytho
 ## Hardware and software
 
 - Target platform is a 64-bit x86 Linux desktop. The tested host used Ubuntu 26.04, system Python 3.14 and PyQt6 6.10. Use a recent distribution with glibc, Python 3.10 or later, Qt 6 SVG support and libseccomp. The installer uses x86-64 Linux wheel hashes and Ubuntu packages for certain instruments and notation tools. Other distributions may need adjustments. macOS and ARM are untested.
-- CPU is sufficient. Vulkan is optional for SheetSage2. **Auto** tries Vulkan first, then CPU. Choose **CPU** to avoid GPU initialization. The other bundled workflows use CPU. The current Linux song binaries require glibc 2.38 or newer and libstdc++ with GLIBCXX_3.4.32. Run `./install --dry-run --models song` to check before downloading.
+- CPU is sufficient. Vulkan is optional for SheetSage2 and the Qwen3 lyric reader. The optional `separator` pack needs a Vulkan GPU. **Run models on → Auto** tries Vulkan first, then CPU. Choose **CPU** to avoid GPU initialization. The other bundled workflows use CPU. The current Linux song binaries require glibc 2.38 or newer and libstdc++ with GLIBCXX_3.4.32. Run `./install --dry-run --models song` to check before downloading.
 - For planning, allow 8 GiB of RAM for basic notation, 16 GiB for lead sheets and more for long recordings, multiple singers or large optional voices. These are estimates. Start with a short clip. The model window reports approximate pack sizes before download.
 - Allow at least 4 GiB of free space for the base install and its working files. The tested full set of model packs occupied about 21 GiB including runtimes. Allow 30 GiB or more for a full setup, plus room for projects, downloads, caches and backups. Longer recordings create multiple full-length audio tracks.
 
@@ -28,9 +28,9 @@ Long songs, cold caches, source separation and synthesis can cost considerably m
 
 Download the **.deb** from [GitHub Releases](https://github.com/Iannis623/Scorework/releases/latest). Open it with Discover or your package installer on Ubuntu or Kubuntu x86-64. Launch **Scorework** from the application menu. A setup window shows the audio runtime downloading into your home directory. Allow 4 GiB or more. Click **Try the 16-second demo** and **Transcribe** to test it.
 
-If your desktop cannot open a local package, run `sudo apt install ./scorework_0.2.0_amd64.deb` in the download directory and then launch Scorework. The Debian package installs the system dependencies, the menu entry and a small first-run launcher. Audio processing runs as your normal user.
+If your desktop cannot open a local package, run `sudo apt install ./scorework_0.3.0_amd64.deb` in the download directory and then launch Scorework. The Debian package installs the system dependencies, the menu entry and a small first-run launcher. Audio processing runs as your normal user.
 
-For a per-user install you can instead download the **.run** file and run `python3 Scorework-0.2.0-Linux-x86_64.run`. The installer can ask your package manager to add missing system libraries on Ubuntu and Kubuntu. On other distributions, install the equivalent system packages first. Use `--dry-run` to preview requirements or `--install-only` for terminal setup without launching the desktop.
+For a per-user install you can instead download the **.run** file and run `python3 Scorework-0.3.0-Linux-x86_64.run`. The installer can ask your package manager to add missing system libraries on Ubuntu and Kubuntu. On other distributions, install the equivalent system packages first. Use `--dry-run` to preview requirements or `--install-only` for terminal setup without launching the desktop.
 
 ## Install from source
 
@@ -69,7 +69,9 @@ Open **Models → This computer → Run checks** to test the worker and media to
 | Stereo reconstruction with CHiAKi and RVC | `reconstruct` | 5.86 GiB |
 | Edit sung words in an existing generated take | `edit-words` | 3.50 GiB |
 
-Shared files only need to be installed once. These numbers include shared model files and exclude temporary downloads and some supporting Python packages. For isolated instruments choose `stems`. For piano use `piano`. For a lead sheet without vocal analysis use `song` and turn off the optional enhancements. The optional second English pass uses `turbo`. Adding `guide`, `phones` or `speech` is separate from the basic word editor.
+Shared files only need to be installed once. These numbers include shared model files and exclude temporary downloads and some supporting Python packages. For isolated instruments choose `stems`. For piano use `piano`. For a lead sheet without vocal analysis use `song` and turn off the optional enhancements. Adding `guide`, `phones` or `speech` is separate from the basic word editor.
+
+With **Cross-check lyrics** on, the optional Qwen3 `reader` supplies words and Whisper supplies timing. The optional `turbo` model runs first when available. The reader also works with the standard English model. **Help → Settings → Clean vocals for lyrics** offers the separate `separator` pack (457 MB). It requires `song` and a Vulkan GPU. Leave cleanup off to use the standard vocals even when using GPU recognition.
 
 **Review [the terms and credits](../THIRD_PARTY.md) before choosing packs.** Selecting packs on the command line authorizes their downloads, including dependencies. Use `--dry-run` to see the plan and links without changing files.
 

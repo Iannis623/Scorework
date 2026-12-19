@@ -521,9 +521,14 @@ def classify(words, e, probs=None):
     return missing, held
 
 
-def recover(words, path, app, tell, warnings, double_check=True, probs=None):
+def recover(
+    words, path, app, tell, warnings, double_check=True, probs=None, backend="auto"
+):
     tell(17, "Checking missed lines against repeated vocals")
-    clean = unprompt(words)
+    import lyric_fusion
+
+    # Saved words from earlier versions can still contain both.
+    clean = lyric_fusion.drop_captions(unprompt(words), probs)
     stats = dict(
         removed_prompt_words=len(words) - len(clean), repeat_words=0, retry_words=0
     )
@@ -539,7 +544,9 @@ def recover(words, path, app, tell, warnings, double_check=True, probs=None):
         if double_check and holes:
             sys.path.insert(0, str(app / "song-libs"))
             try:
-                more = retry(path, app, holes, tell, clean)
+                more = lyric_fusion.drop_captions(
+                    retry(path, app, holes, tell, clean), probs
+                )
                 clean = sorted(clean + more, key=lambda w: w["start"])
                 stats["retry_words"] = len(more)
             except Exception as exc:
@@ -563,12 +570,17 @@ def recover(words, path, app, tell, warnings, double_check=True, probs=None):
             clean, shifted = refrains.squeezed(clean, probs, e)
             if timed or shifted:
                 stats["retimed_words"] = stats.get("retimed_words", 0) + timed + shifted
-            if len(clean) >= 6 and probs is not None and len(probs):
+            # Words that already came from this reader may have used a cleaner
+            # voice. Do not compare them with a reading of the standard track.
+            fused = any(w.get("reader") for w in clean)
+            if len(clean) >= 6 and probs is not None and len(probs) and not fused:
                 try:
                     import word_listen, word_verify
                     if word_listen.available(app):
                         tell(17, "Comparing a second local transcript")
-                        parts = word_listen.check(path, app, lambda message: tell(17, message))
+                        parts = word_listen.check(
+                            path, app, lambda message: tell(17, message), backend
+                        )
                         clean, revised = word_verify.repair(clean, parts, probs, e)
                         stats["second_reader_words"] = revised
                         stats["second_reader_ranges"] = [

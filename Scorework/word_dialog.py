@@ -8,7 +8,7 @@ from pathlib import Path
 import setup_dialog
 import studio_ui as ui
 import platform_support as host
-from PyQt6.QtCore import QProcess, Qt, QEvent, QTimer
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QTemporaryDir, Qt, QEvent, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -1773,7 +1773,7 @@ class CutReview(QDialog):
         super().done(result)
 
 
-def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None):
+def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None, backend="auto"):
     d = QDialog(parent)
     d.setWindowTitle("Scorework  ·  Compare lyrics")
     d.resize(855, 615)
@@ -1789,6 +1789,7 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
     isolated = voice is not None and voice.is_file()
     can_read = isolated and app and interpreter
     reader = QProcess(d)
+    scratch = None
     clip = QProcess(d)
     local_text = None
     running = False
@@ -1947,7 +1948,11 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
                 continue
 
     def ended(*args):
+        nonlocal scratch
         read()
+        if scratch is not None and reader.state() == QProcess.ProcessState.NotRunning:
+            scratch.remove()
+            scratch = None
         if running:
             idle()
             msg.setText(
@@ -1957,11 +1962,18 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
 
     def halt(proc):
         if proc.state() != QProcess.ProcessState.NotRunning:
-            proc.kill()
-            proc.waitForFinished(1800)
+            if proc is reader:
+                # The GPU decoder is a child of the Python reader.
+                host.stop_group(proc)
+                if not proc.waitForFinished(1200):
+                    host.stop_group(proc, force=True)
+                    proc.waitForFinished(600)
+            else:
+                proc.kill()
+                proc.waitForFinished(1800)
 
     def listen():
-        nonlocal running, reader_error
+        nonlocal running, reader_error, scratch
         if running:
             idle()
             halt(reader)
@@ -1969,20 +1981,31 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
             return
         if not can_read or ref.toPlainText().strip():
             return
-        if not setup_dialog.require(d, "Transcribe the isolated vocal", ["reader"]):
+        packs = ["reader", "song"] if backend == "vulkan" else ["reader"]
+        if not setup_dialog.require(d, "Transcribe the isolated vocal", packs):
             return
-        saved = word_listen.load(voice, app)
+        saved = word_listen.load(voice, app, backend)
         if saved is not None:
             transcript(saved)
             return
+        # The desktop owns this directory so it can also clean up after a
+        # forced stop, including when Windows terminates the whole job.
+        scratch = QTemporaryDir()
+        if not scratch.isValid():
+            msg.setText("Could not create a temporary folder for the lyric reader.")
+            return
+        env = QProcessEnvironment.systemEnvironment()
+        for key in ("TMPDIR", "TEMP", "TMP"):
+            env.insert(key, scratch.path())
+        reader.setProcessEnvironment(env)
         running = True
         reader_error = None
         ref.setReadOnly(True)
         compare_btn.setEnabled(False)
         transcribe.setText("Stop transcription")
         msg.setText("Starting the local lyric reader…")
-        reader.start(
-            str(interpreter), ["-B", "-u", str(Path(word_listen.__file__)), str(voice)]
+        host.start_group(
+            reader, interpreter, ["-B", "-u", str(Path(word_listen.__file__)), str(voice), backend]
         )
 
     def play_cue():

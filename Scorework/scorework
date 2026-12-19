@@ -19,7 +19,7 @@ if host.WINDOWS:
 import stem_audio
 import studio_ui as ui
 from vocal_workspace import LyricLines, LyricSearch
-import setup_dialog, requirements_check as setup_check, model_store
+import setup_dialog, requirements_check as setup_check, model_store, gpu_audio
 import releases, update_dialog
 import word_edits, word_dialog, word_report, sheet_editor, word_library, word_samples
 sys.path.pop(0)
@@ -1465,16 +1465,22 @@ class Studio(QMainWindow):
         )
         self.backend = field(
             "backend",
-            "Compute",
-            combo([("Auto", "auto"), ("Vulkan", "vulkan"), ("CPU", "cpu")]),
+            "Run models on",
+            combo([("Auto", "auto"), ("GPU", "vulkan"), ("CPU", "cpu")]),
             "S",
-            "Auto tries Vulkan first, then falls back to CPU.",
+            "For the song melody, cleaner lyric vocals and the Qwen3 lyric reader. "
+            "Auto uses a graphics card if there is one, then falls back to the CPU. "
+            "Other models always use the CPU.",
         )
+        self.backend.setCurrentIndex(
+            max(0, self.backend.findData(self.config.value("compute/backend", "auto")))
+        )
+        self.backend.currentIndexChanged.connect(self.saveBackend)
         self.song_options = {}
         for key, title, tip in [
             ("full_stereo", "Full stereo reconstruction", "Automatically make a full-length stereo performance, mixer parts, FLAC and MP3. Uses the original sound as a spectral reference. Allow extra time and disk space."),
             ("lyrics", "Automatic lyrics · English", "Recognize separated vocals locally with Whisper. Add words to the score and save timed lyrics."),
-            ("double_check", "Cross-check lyrics", "Compare pitch and mix variations, repeated lines and the optional second transcript. Uses more CPU time on new lyrics."),
+            ("double_check", "Cross-check lyrics", "Use the optional Qwen3 lyric reader and Whisper Turbo when installed. Otherwise compare variations of the audio. Takes extra time."),
             ("song_timing", "Follow recorded tempo", "Check drum pulse and align MIDI playback with the original recording."),
             ("song_lead", "Check repeated lead parts", "Review repeated figures against separated instruments. Estimates can include backing notes."),
             ("keep_parts", "Save six separate tracks", "Save six audio tracks and a combined stem mix for playback. Uses additional disk space."),
@@ -1732,7 +1738,8 @@ class Studio(QMainWindow):
         self.workspaceLayout()
         self.player.hide()
         self.openBtn.setFocus()
-        self.setupInfo = setup_check.report(APP)
+        self.cardProbe = self.cardReport = None
+        self.refreshSetup()
         self.select("Piano" if self.setupInfo["models"]["piano"]["state"] == "ready" else "Instrument")
         self.message(setup_check.summary(self.setupInfo))
         self.fitTimer = QTimer(self)
@@ -1792,6 +1799,60 @@ class Studio(QMainWindow):
 
     def midi(self):
         return self.source and self.source.suffix.lower() in (".mid", ".midi")
+
+    def saveBackend(self):
+        """The processor belongs to this computer, not to a project."""
+        self.config.setValue("compute/backend", self.backend.currentData())
+        if hasattr(self, "mode"):
+            self.updateCard()
+            self.adapt()
+
+    def cleanVocals(self):
+        # A separate installation via Models is also an opt-in. Remember an
+        # explicit opt-out even if the user later updates the model pack.
+        installed = self.setupInfo["models"]["separator"]["state"] == "ready"
+        return self.config.value("compute/cleanVocals", installed, type=bool)
+
+    def computeOptions(self):
+        return dict(backend=self.backend.currentData(), clean_vocals=self.cleanVocals())
+
+    def refreshSetup(self):
+        self.setupInfo = setup_check.report(APP)
+        self.updateCard()
+
+    def updateCard(self):
+        """One asynchronous probe per installation. Do not initialize Vulkan on CPU."""
+        mode = self.backend.currentData()
+        self.setupInfo["gpu"] = ""
+        if self.setupInfo["models"]["song"]["state"] != "ready":
+            self.cardReport = None
+            return
+        if mode == "cpu" or self.cardProbe:
+            return
+        if self.cardReport is not None:
+            card = gpu_audio.select_device(self.cardReport, mode)
+            self.setupInfo["gpu"] = (card or {}).get("name", "")
+            return
+        self.cardProbe = proc = QProcess(self)
+        timer = QTimer(proc)
+        timer.setSingleShot(True)
+        timer.timeout.connect(proc.kill)
+
+        def finish(*_):
+            if self.cardProbe is not proc:
+                return
+            timer.stop()
+            self.cardProbe = None
+            self.cardReport = bytes(proc.readAllStandardOutput()).decode(errors="replace")
+            proc.deleteLater()
+            self.updateCard()
+            if hasattr(self, "mode"):
+                self.adapt()
+
+        proc.finished.connect(finish)
+        proc.errorOccurred.connect(finish)
+        timer.start(5000)
+        proc.start(str(gpu_audio.runtime(APP)), ["--list-devices", "--json"])
 
     def updateGridOption(self):
         self.auto_grid.setEnabled(
@@ -1856,7 +1917,8 @@ class Studio(QMainWindow):
             self.modelHint.setVisible(bool(hints))
 
     def options(self):
-        d = {"source": str(self.source), "output": str(self.out), "mode": self.mode}
+        d = {"source": str(self.source), "output": str(self.out), "mode": self.mode,
+             **self.computeOptions()}
         for k, (holder, w, modes) in self.fields.items():
             if ("X" if self.mode == "Stems" else self.mode[0]) in modes:
                 d[k] = w.currentData() if isinstance(w, QComboBox) else w.value()
@@ -1927,6 +1989,8 @@ class Studio(QMainWindow):
 
     def resetOptions(self):
         for k, (_, w, _) in self.fields.items():
+            if k == "backend":
+                continue
             (w.setCurrentIndex if isinstance(w, QComboBox) else w.setValue)(self.defaults[k])
         for key, option in self.song_options.items():
             option.setChecked(key != "full_stereo")
@@ -2055,7 +2119,7 @@ class Studio(QMainWindow):
              "again", self.setupProject, busy or ("" if self.source else "Open an audio or MIDI file first.")),
             ("Manage models", "install setup download missing packs repair verify", "models", self.openModels, busy),
             ("Check for updates", "install new version releases github", "again", self.checkUpdates, busy),
-            ("Display settings", "preferences accessibility accessible larger text size contrast startup", "mix", self.preferences, ""),
+            ("Settings", "display preferences gpu cpu graphics card processor compute clean vocals for lyrics separator accessibility accessible larger text size contrast startup", "mix", self.preferences, ""),
             ("Help and shortcuts", "guide keys instructions about license", "help", self.showHelp, ""),
         ]
         if self.demoFile.is_file():
@@ -2127,7 +2191,7 @@ class Studio(QMainWindow):
             for name, b in self.modes.items():
                 b.setEnabled(not self.midi() or name == "Piano")
             for k, (_, w, modes) in self.fields.items():
-                if k not in o:
+                if k not in o or k == "backend":
                     continue
                 if isinstance(w, QComboBox):
                     idx = w.findData(o[k])
@@ -2537,6 +2601,7 @@ class Studio(QMainWindow):
                         keep_for_vocals=keep.isChecked() and not has_tracks, for_vocals=for_vocals,
                         open_map=bool(open_map),
                         double_check=self.song_options["double_check"].isChecked(),
+                        **self.computeOptions(),
                         singer="rvc_ref" if stereo else singer.currentData(),
                         guitar="partials" if stereo else guitar.currentData())
 
@@ -2856,7 +2921,7 @@ class Studio(QMainWindow):
             else:
                 lines.table.setFocus()
         def compareWords():
-            diff=word_dialog.compare(dialog,editor.toPlainText(),voice=self.result/"vocals.flac",
+            diff=word_dialog.compare(dialog,editor.toPlainText(),backend=self.backend.currentData(),voice=self.result/"vocals.flac",
                 interpreter=PY,app=APP,player=self.player)
             if diff:
                 after,n,index=diff
@@ -3803,7 +3868,8 @@ class Studio(QMainWindow):
             return
         dialog = setup_dialog.ModelDialog(self, APP, key if isinstance(key, str) else None)
         dialog.exec()
-        self.setupInfo = setup_check.report(APP)
+        self.cardReport = None
+        self.refreshSetup()
         self.message(setup_check.summary(self.setupInfo))
         self.adapt()
         dialog.deleteLater()
@@ -3828,7 +3894,7 @@ class Studio(QMainWindow):
         skip = dialog.use_alternative
         selected = dialog.requested()
         dialog.deleteLater()
-        self.setupInfo = setup_check.report(APP)
+        self.refreshSetup()
         self.adapt()
         if skip:
             return None
@@ -3837,7 +3903,7 @@ class Studio(QMainWindow):
         return None if setup_check.missing(packs, self.setupInfo) else True
 
     def checkSetup(self, options, parent=None):
-        self.setupInfo = setup_check.report(APP)
+        self.refreshSetup()
         if setup_check.failures(self.setupInfo):
             self.openModels("computer")
             if setup_check.failures(self.setupInfo):
@@ -3869,7 +3935,7 @@ class Studio(QMainWindow):
             options.update(keep_parts=False, song_timing=False, song_lead=False)
         if "lyrics" in optional:
             options["lyrics"] = False
-        if "turbo" in optional:
+        if "turbo" in optional and self.setupInfo["models"]["reader"]["state"] != "ready":
             options["double_check"] = False
         return True
 
@@ -3990,13 +4056,13 @@ class Studio(QMainWindow):
         if self.queue:
             self.ready(self.queue.pop(0))
             self.countQueue()
-            o = dict(self.batch, source=str(self.source))
+            o = dict(self.batch, source=str(self.source), **self.computeOptions())
             o.pop("reuse", None)
             o.pop("performance_only", None)
             if self.midi():
                 o.update(mode="Piano", stem="mix", companion=False)
             for k, (_, w, modes) in self.fields.items():
-                if k not in o:
+                if k not in o or k == "backend":
                     continue
                 if isinstance(w, QComboBox):
                     idx = w.findData(o[k])
@@ -4037,10 +4103,14 @@ class Studio(QMainWindow):
 
     def preferences(self):
         d = QDialog(self)
-        d.setWindowTitle("Display settings")
-        d.setMinimumWidth(420)
-        layout = box(d, pad=20, gap=12)
-        layout.addWidget(label("Display settings", "head"))
+        d.setWindowTitle("Settings")
+        screen = self.screen().availableGeometry()
+        d.resize(min(530, screen.width() - 45), min(565, screen.height() - 55))
+        page = box(d, pad=18, gap=12)
+        page.addWidget(label("Settings", "head"))
+        body = frame("clear")
+        layout = box(body, pad=4, gap=12)
+        page.addWidget(ui.scroll(body), 1)
         large = QCheckBox("Larger interface text")
         large.setChecked(self.largeText)
         contrast = QCheckBox("Higher contrast")
@@ -4052,12 +4122,59 @@ class Studio(QMainWindow):
         reopen = QCheckBox("Open my last project at startup")
         reopen.setChecked(self.config.value("display/restore",True,type=bool))
         layout.addWidget(reopen)
-        layout.addLayout(row(None,button("Cancel",d.reject,"quiet"),button("Apply settings",d.accept,"primary")))
+        layout.addWidget(ui.rule())
+        processor = combo([("Auto", "auto"), ("GPU", "vulkan"), ("CPU", "cpu")])
+        processor.setCurrentIndex(self.backend.currentIndex())
+        processor.setAccessibleName("Run models on")
+        layout.addLayout(row(label("Run models on"), None, processor))
+        details = label("", "sub", True)
+        layout.addWidget(details)
+        clean = QCheckBox("Clean vocals for lyrics")
+        clean.setChecked(self.cleanVocals())
+        layout.addWidget(clean)
+        layout.addWidget(label(
+            "Optional 457 MB model for lyric recognition. Requires Song lead sheets and a "
+            "Vulkan GPU. Your saved tracks stay unchanged.", "sub", True))
+        layout.addStretch()
+
+        def explain():
+            mode = processor.currentData()
+            clean.setEnabled(mode != "cpu")
+            card = gpu_audio.select_device(self.cardReport or "", mode)
+            if mode == "cpu":
+                status = "GPU detection and vocal cleanup are off in CPU mode."
+            elif self.setupInfo["models"]["song"]["state"] != "ready":
+                status = "Install Song lead sheets to use GPU models."
+            elif self.cardReport is None:
+                status = "Checking graphics cards…" if self.cardProbe else "Apply to check for graphics cards."
+            elif card:
+                status = f"Graphics card: {card['name']}."
+            elif gpu_audio.select_device(self.cardReport, "vulkan"):
+                status = "Choose GPU to use the integrated graphics card for lyrics."
+            else:
+                status = "No compatible graphics card found for Song models."
+            details.setText(status + " Auto falls back to the CPU. GPU reports a problem instead. "
+                            "Whisper, Demucs and the singers always use the CPU.")
+
+        def apply():
+            if clean.isEnabled() and clean.isChecked() != self.cleanVocals():
+                if clean.isChecked() and not self.requestModels(d, clean.text(), ["separator"]):
+                    clean.setChecked(False)
+                    explain()
+                    return
+                self.config.setValue("compute/cleanVocals", clean.isChecked())
+            d.accept()
+
+        processor.currentIndexChanged.connect(explain)
+        explain()
+        page.addLayout(row(None,button("Cancel",d.reject,"quiet"),button("Apply settings",apply,"primary")))
         if d.exec():
             self.largeText, self.highContrast = large.isChecked(), contrast.isChecked()
             self.config.setValue("display/larger", self.largeText)
             self.config.setValue("display/contrast", self.highContrast)
             self.config.setValue("display/restore", reopen.isChecked())
+            self.backend.setCurrentIndex(processor.currentIndex())
+            self.adapt()
             QApplication.instance().setStyleSheet(ui.appearance(STYLE, self.largeText, self.highContrast))
             self.workspaceLayout()
             self.setOut()
@@ -4091,6 +4208,10 @@ class Studio(QMainWindow):
             ("Reconstruct a full song", "Choose Song with vocals, Full mix and Full stereo reconstruction. "
              "In a saved song, choose Generate music, then Reconstruct the full recording. "
              "Leave English lyrics enabled to edit the words afterward."),
+            ("Recognize English lyrics", "Use Cross-check lyrics with the optional Qwen3 Lyric reader. "
+             "For a saved song, choose Generate music → English lyrics → Recognize again. "
+             "Settings lets you choose Auto, GPU or CPU. Clean vocals for lyrics is an optional "
+             "Vulkan separator. Switch it off to use the usual vocal track and keep GPU recognition."),
             ("Change a word", "Open Edit vocals. Select a line and type in Edit line, or use Ctrl+F to find and replace. "
              "Press Enter in the search field to go to the next match or Shift+Enter to go back. "
              "Play line checks the current audio. Save lyrics writes timed text. Render changes makes a new audio mix. "
@@ -4139,7 +4260,7 @@ class Studio(QMainWindow):
             viewport.verticalScrollBar().setValue(0)
 
         search.textChanged.connect(filter_topics)
-        layout.addLayout(row(button("Display settings", lambda:d.done(3), "ghost"),
+        layout.addLayout(row(button("Settings", lambda:d.done(3), "ghost"),
                              button("Full guide", lambda:reveal(HERE/"Guide.md"), "quiet"),
                              button("Licenses",lambda:self.licenses(d),"quiet"),
                              None, button("Close", d.accept, "primary")))
@@ -4237,6 +4358,10 @@ class Studio(QMainWindow):
             if self.job and not self.job.waitForFinished(4000) and self.job:
                 self.job.kill()
                 self.job.waitForFinished(500)
+        if self.cardProbe:
+            probe = self.cardProbe
+            probe.kill()
+            probe.waitForFinished(500)
         self.sheet.shutdown()
         self.player.pause()
         if self.player.probe:

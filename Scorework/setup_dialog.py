@@ -40,7 +40,7 @@ STATES = {
 INK = {"missing": "#a7aec6", "incomplete": "#ffbe8e", "blocked": "#ffbe8e", "ready": "#81e4c3"}
 GROUPS = (
     ("Scores and instruments", ("playback", "piano", "song", "stems", "band")),
-    ("Lyrics and timing", ("dictionary", "lyrics", "turbo", "reader", "phones")),
+    ("Lyrics and timing", ("dictionary", "lyrics", "turbo", "reader", "separator", "phones")),
     (
         "Vocals and pronunciation",
         ("studio", "pitch", "guide", "speech", "chiaki", "rvc", "nishiren"),

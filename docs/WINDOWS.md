@@ -13,6 +13,10 @@ The installer downloads about 1.1 GiB for the base install, including the privat
 
 The base workflow runs on CPU. For Song, **Auto** can use Vulkan with a compatible driver and fall back to CPU. Start with **CPU** if a driver fails to initialize. Allow about 8 GiB of RAM for basic notation and 16 GiB or more for Song. Larger singers and long stereo sessions may need considerably more. Allow 30 GiB or more for all packs, plus projects and backups. These figures are planning estimates.
 
+In **Help → Settings → Run models on**, **Auto** uses a dedicated Vulkan GPU for the Qwen3 **Lyric reader** when available. **GPU** also allows integrated graphics. Install **Song lead sheets** for the GPU runtime. The reader works on CPU without that runtime. Whisper and Demucs always run on CPU.
+
+**Clean vocals for lyrics** is a separate, optional 457 MB model. Select it in **Settings** and choose **Apply settings** to review the download. It needs **Song lead sheets** and a Vulkan GPU. You can turn it off independently of GPU recognition. CPU mode skips it. The saved vocal and instrument tracks stay unchanged.
+
 ## Try the demo
 
 Choose **Try the 16-second demo** on the welcome screen, then press **Transcribe**. The generated examples are in `%LOCALAPPDATA%\Scorework\app\examples`.

@@ -15,6 +15,7 @@ SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE / "Scorework"))
 sys.path.insert(0, str(SOURCE / "tests"))
 import platform_support as host
+import gpu_audio
 import model_store
 import requirements_check
 import setup_cli
@@ -31,6 +32,29 @@ def install(root, args):
     report = requirements_check.report(root, detailed=True)
     assert not requirements_check.failures(report), report
     print("Windows desktop and playback bank verified.", flush=True)
+
+
+def check_song_runtime():
+    """Run the pinned Windows CLI on CI without downloading any Song weights."""
+    pack = model_store.CATALOG["song"]
+    source = next(s for s in pack["sources"] if "audiocpp_cli.exe" in s.get("zip", {}))
+    with tempfile.TemporaryDirectory(prefix="Scorework audio ") as tmp:
+        root = Path(tmp)
+        archive = root / "runtime.zip"
+        worker_setup.download(source["url"], archive, source["sha256"], source["bytes"])
+        model_store.unpack(archive, source, pack, root / "models")
+        for path in source["zip"].values():
+            assert worker_setup.digest(root / "models" / path) == pack["files"][path][1], path
+        cli = gpu_audio.runtime(root)
+        assert cli.name == "audiocpp_cli.exe" and cli.is_file()
+        help_text = gpu_audio.run([cli, "--help"], timeout=30)
+        for flag in ("--list-devices", "--batch-audio-dir", "--batch-manifest-out", "--out-dir"):
+            assert flag in help_text, flag
+        text = gpu_audio.run([cli, "--list-devices", "--json"], timeout=30)
+        report = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
+        assert any(item["backend"] == "cpu" for item in report["devices"]), report
+        assert gpu_audio.select_device(text, "cpu") is None
+        print("Windows Song runtime, lyric batch options and device detection passed.", flush=True)
 
 
 def worker_checks(root):
@@ -163,6 +187,8 @@ def main():
     os.environ["PYTHONFAULTHANDLER"] = "1"
     install(root, args)
     worker_checks(root)
+    if os.environ.get("GITHUB_ACTIONS") == "true" and not args.offline:
+        check_song_runtime()
     with tempfile.TemporaryDirectory() as tmp:
         desktop(root, Path(tmp) / "Audio demo")
     # The Linux setup and source guard tests use Linux paths, symlinks, Git

@@ -1,19 +1,21 @@
-Scorework 0.2.0 puts the tools for each project in the sidebar. Press Ctrl+K to find a tool by what you want to do.
+Scorework 0.3.0 improves automatic English lyrics and lets you choose which processor to use.
 
-- Open a song, choose Edit vocals and select a line. Change a word, choose Pronunciation, then use Timing and preview to hear a short clip.
-- If a model is missing, review its size and terms. Install and continue resumes your task. Edit text only lets you save lyrics without downloading a singer.
-- Filter Project files by type, press F6 to focus on the sheet or use Compare audio to switch between mixes.
-- Press F1 for help. Open Display settings for larger text and higher contrast.
+- Turn on Cross-check lyrics to use Qwen3 for words and Whisper for timing. You can use the Lyric reader without Whisper Turbo.
+- Open Help → Settings to choose Auto, GPU or CPU. Auto can fall back to the CPU.
+- Clean vocals for lyrics is a separate, optional 457 MB download for Vulkan GPUs. Leave it off to use the usual vocal track. Your saved tracks stay unchanged.
+- Stop transcription now closes the decoder and clears temporary audio. Switching processors gives you a separate transcript for each setting.
 
-To update from 0.1.0 or 0.1.1, choose Help → Check for updates… and download the installer. Once verification finishes, choose Install and restart. Your projects, settings and installed models stay in place.
+To update, open Help → Check for updates…, download the installer and choose Install and restart. Your projects, settings and installed models stay in place.
 
 <!-- downloads -->
 
-## Try the new editor
+## Try it on a saved song
 
-Use **Save lyrics** for text changes or **Render changes** to create a new audio mix. **Back** and Esc return one page. If the editor offers **Generate music** or **Prepare tracks**, it needs a vocal take or missing tracks before it can sing a change.
+1. Open a song project. Under **Song with vocals → Advanced settings**, leave **Cross-check lyrics** on.
+2. Choose **Generate music → English lyrics → Recognize again** to try a fresh transcript. Choose **Latest checked words** or **Saved vocal edits** to reuse existing words when available.
+3. For a comparison, use **Help → Settings → Clean vocals for lyrics** and recognize the song again. This optional model requires **Song lead sheets** and a Vulkan GPU. You can turn it off and still run the lyric reader on the GPU.
 
-![Select a word and choose how to pronounce it](https://raw.githubusercontent.com/Iannis623/Scorework/v@VERSION@/docs/images/pronunciation.png)
+Thanks to [Eitchx](https://github.com/Eitchx) for contributing [the lyric and processor changes](https://github.com/Iannis623/Scorework/pull/1).
 
 [Read the user guide](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md) · [Report a problem](https://github.com/Iannis623/Scorework/issues)
 

@@ -129,32 +129,19 @@ def enhance(out, folder, title, opts, info, warnings, app, bin, call, tell):
     if opts.get("lyrics", True):
         sys.path.insert(0, str(app / "song-libs"))
         try:
-
-            def progress(i, n):
-                tell(64 + int(12 * i / n), f"Whisper  ·  English vocals {i + 1} of {n}")
+            import lyric_fusion
 
             tell(63, "Loading local English recognition")
-            data, spans = lyrics.recognize(
-                folder / "vocals.flac", app / "models/medium.en.pt", title, progress
+            words = lyric_fusion.transcribe(
+                folder / "vocals.flac",
+                opts.get("source", ""),
+                app,
+                opts.get("double_check", True),
+                lambda part, text: tell(64 + int(24 * part), text),
+                warnings,
+                opts.get("backend", "auto"),
+                clean_vocals=opts.get("clean_vocals", True),
             )
-            words = lyrics.clean(data, spans)
-            if words and opts.get("double_check", True):
-                try:
-                    import second_pass
-
-                    words = second_pass.check(
-                        words,
-                        folder / "vocals.flac",
-                        spans,
-                        app,
-                        opts.get("source", ""),
-                        title,
-                        lambda i, n: tell(
-                            76 + int(12 * i / n), f"Checking English lyrics  ·  {i + 1} of {n}"
-                        ),
-                    )
-                except Exception as exc:
-                    warnings.append("Using first-pass lyrics. " + str(exc))
             if words:
                 lyrics.sidecars(out, words)
                 info["words"] = len(words)
