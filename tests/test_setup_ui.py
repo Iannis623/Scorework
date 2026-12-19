@@ -132,26 +132,62 @@ def check(home):
         assert opened.call_count == 1
         assert not studio.checkSetup({"mode": "Stems", "stem": "mix"})
         assert opened.call_count == 2
-    with (
-        patch.object(ui["setup_check"], "failures", return_value=[]),
-        patch.object(studio, "openModels") as open_models,
-    ):
+    with patch.object(ui["setup_check"], "failures", return_value=[]):
+        requests = []
+        def check_install():
+            window = app.activeModalWidget()
+            requests.append(window.request)
+            window.reject()
+
+        QTimer.singleShot(40, check_install)
         assert not studio.checkSetup({"mode": "Song", "lyrics": True})
-        open_models.assert_called_once_with("song-lyrics")
-        # A partial setup can still use the remaining transcription features.
+        assert len(requests) == 1
+        assert {"playback", "song", "lyrics", "dictionary", "stems"} <= set(requests[0][1])
         options = {"mode": "Instrument", "companion": True}
 
         def partial():
             window = app.activeModalWidget()
-            for button in window.buttons():
-                if button.text() == "Continue without":
-                    button.click()
-                    return
-            window.reject()
+            requests.append(window.request)
+            assert window.alternative.text() == "Skip optional models"
+            assert not window.extras.isVisible() and "Optional" in window.terms.text()
+            window.alternative.click()
 
         QTimer.singleShot(40, partial)
         assert studio.checkSetup(options)
+        assert len(requests) == 2 and "song" in requests[1][1]
         assert not options["companion"]
+        # A combined request must let the user install just the essentials.
+        inventory = ui["model_store"].inventory(ui["APP"])
+        for key in inventory:
+            inventory[key]["state"] = "missing"
+        selected = []
+
+        def just_scores():
+            window = app.activeModalWidget()
+            selected.append((window.extras.isVisible(), window.terms.text()))
+            window.extras.click()
+            selected.append(window.terms.text())
+            window.action.click()
+
+        def finish(dialog, args):
+            selected.append(args)
+            for key in args[-1].split(","):
+                inventory[key]["state"] = "ready"
+            dialog.accept()
+
+        options = dict(mode="Song", song_timing=True, keep_parts=True, lyrics=True, double_check=True)
+        with patch.object(ui["model_store"], "inventory", return_value=inventory), \
+                patch.object(dialog_class, "run", finish):
+            QTimer.singleShot(60, just_scores)
+            assert studio.checkSetup(options)
+        assert selected[0][0] and "Optional" in selected[0][1]
+        assert "Optional" not in selected[1] and selected[-1] == ["--models", "playback,song"]
+        assert not any(options[name] for name in ("song_timing", "keep_parts", "lyrics", "double_check"))
+        with patch.object(ui["model_store"], "inventory", return_value=inventory), \
+                patch.object(dialog_class, "exec", return_value=1) as malicious_success:
+            assert not studio.requestModels(studio, "Check voice", ["review"])
+            assert studio.requestModels(studio, "Create score", ["song"])
+            assert malicious_success.call_count == 1
     studio.close()
     app.processEvents()
 

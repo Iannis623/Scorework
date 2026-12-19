@@ -9,7 +9,7 @@ from unittest.mock import patch
 import wave
 
 os.environ.update(QT_QPA_PLATFORM="offscreen", SDL_AUDIODRIVER="dummy")
-from PyQt6.QtCore import Qt, QProcess
+from PyQt6.QtCore import Qt, QProcess, QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QFileDialog
 
@@ -17,6 +17,7 @@ root = Path(__file__).resolve().parents[1]
 src = root / ("app" if (root / "app").exists() else "Scorework")
 sys.path.insert(0, str(src))
 import platform_support as host
+import studio_ui
 from word_panel import ClipPlayer, VERSIONS, RATE, excerpt
 
 
@@ -297,6 +298,9 @@ def check(data, style=""):
         panel.show()
         wait(lambda: panel.ready)
         assert len(panel.names) == 16 and panel.balance_buttons["raw"].isChecked()
+        assert panel.mix_toggle.isVisible() and not panel.adjust.isVisible()
+        panel.mix_toggle.click()
+        assert panel.adjust.isVisible()
         assert panel.checked_data() is first["balances"]["raw"]
         assert abs(panel.listen_gain["voice"] - 0.72) < 0.00001
         assert panel.listen_gain["music_alt_voice"] == 1
@@ -326,6 +330,33 @@ def check(data, style=""):
         wait(lambda: panel.checking is None)
         assert "audit" in first["balances"]["raw"] and "audit" not in first
         assert panel.audit.text() == "Check clip"
+        panel.reject()
+        # Exercise the actual embedded preview. Escape must stop the clip's
+        # playback process and return to the same parent window.
+        workspace = studio_ui.Workspace(None, "Edit vocals")
+        workspace.show()
+        panel = ClipPlayer(workspace, host.interpreter(home), src / "word_try.py",
+                           fixture(), "Held → bright")
+        checked = []
+
+        def verify_page():
+            try:
+                wait(lambda: panel.ready)
+                panel.timeline.setFocus()
+                start = panel.timeline.current
+                QTest.keyClick(panel.timeline, Qt.Key.Key_Right)
+                wait(lambda: panel.timeline.current > start)
+                checked.append(workspace.currentPage() is panel and panel.window() is workspace)
+            except Exception as exc:
+                checked.append(str(exc))
+            finally:
+                QTest.keyClick(workspace, Qt.Key.Key_Escape)
+
+        QTimer.singleShot(100, verify_page)
+        studio_ui.present(panel, "Compare clip")
+        assert checked == [True] and panel.closed, checked
+        assert workspace.isVisible() and workspace.currentPage() is workspace
+        workspace.close()
     finally:
         panel.reject()
         assert panel.process.state() == QProcess.ProcessState.NotRunning

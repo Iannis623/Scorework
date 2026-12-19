@@ -16,7 +16,6 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QComboBox,
     QPlainTextEdit,
     QPushButton,
@@ -102,19 +101,17 @@ def test(directory):
     def select():
         dialog = app.activeModalWidget()
         try:
-            boxes = {b.text(): b for b in dialog.findChildren(QCheckBox)}
-            stereo = boxes["Full stereo reconstruction"]
-            assert stereo.isEnabled()
-            stereo.setChecked(True)
             combos = dialog.findChildren(QComboBox)
+            plan = next(c for c in combos if c.accessibleName() == "What to generate")
+            assert plan.currentData() == "notes" and plan.findData("stereo") >= 0
+            assert plan.findData("lead") == plan.findData("quick") == -1
+            plan.setCurrentIndex(plan.findData("stereo"))
             choices = next(c for c in combos if c.findData("automatic") >= 0)
             choices.setCurrentIndex(choices.findData("off"))
             assert "Audio only" in choices.currentText()
-            assert not boxes["Re-sing lead only"].isEnabled()
-            assert not boxes["Quick rebuild from latest take"].isEnabled()
-            assert all(c.isHidden() for c in combos if c != choices)
+            assert all(c.isHidden() for c in combos if c not in (choices, plan))
             choices.setCurrentIndex(choices.findData("automatic"))
-            dialog.accept()
+            next(b for b in dialog.findChildren(QPushButton) if b.text()=="Generate").click()
         except Exception:
             traceback.print_exc()
             dialog.reject()
@@ -126,7 +123,8 @@ def test(directory):
         system={}, worker=[],
         models={key: {"state": "ready"} for key in ui["model_store"].CATALOG},
     )
-    with patch.object(ui["setup_check"], "report", return_value=installed):
+    with (patch.object(ui["setup_check"], "report", return_value=installed),
+          patch.object(ui["model_store"], "inventory", return_value=installed["models"])):
         w.generate.click()
     assert (
         calls
@@ -205,6 +203,33 @@ def test(directory):
     QTimer.singleShot(60, report)
     w.reportButton.click()
     assert state
+    (take / "Arrangement.json").write_text("{}")
+    (take / "Lyrics.lrc").write_text(lrc.read_text())
+
+    def replace_without_vocals():
+        dialog = app.activeModalWidget()
+        try:
+            combos = dialog.findChildren(QComboBox)
+            plan = next(c for c in combos if c.accessibleName() == "What to generate")
+            singer = next(c for c in combos if c.accessibleName() == "Lead singer")
+            assert plan.findData("lead") >= 0 and plan.findData("quick") == -1
+            plan.setCurrentIndex(plan.findData("lead"))
+            assert singer.isVisible() and singer.currentData() == "rvc_lite"
+            singer.setCurrentIndex(singer.findData("studio"))
+            assert any(b.text() == "Generate" for b in dialog.findChildren(QPushButton))
+            singer.setCurrentIndex(singer.findData("rvc_lite"))
+            next(b for b in dialog.findChildren(QPushButton)
+                 if b.text() == "Prepare tracks and generate").click()
+        except Exception:
+            traceback.print_exc()
+            dialog.reject()
+
+    QTimer.singleShot(60, replace_without_vocals)
+    with (patch.object(ui["setup_check"], "report", return_value=installed),
+          patch.object(ui["model_store"], "inventory", return_value=installed["models"])):
+        w.generate.click()
+    assert calls[-1]["mode"] == "Resing" and calls[-1]["singer"] == "rvc_lite"
+    assert calls[-1]["prepare_tracks"] and calls[-1]["take"] == "Generated"
     w.close()
     print(
         "New song, first take, audio-only label, restored settings and stereo report controls passed"

@@ -127,7 +127,7 @@ class References:
         if type(selected) is int:
             if selected not in self.ranks:
                 raise ValueError(
-                    "This singer reference is unavailable. Reopen Review timing and select a lead phrase."
+                    "This singer reference is unavailable. Choose a lead phrase in Timing and preview → Voice and mix settings."
                 )
             return selected
         if selected == "closest" or (selected == "auto" and layered):

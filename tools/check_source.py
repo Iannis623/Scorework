@@ -24,7 +24,10 @@ SPECIAL = {
     "phrase-voice/LICENSE-STABILITY",
     "phrase-voice/YingMusic-LICENSE",
 }
-SCREENSHOTS = {"docs/images/sheet.png", "docs/images/models.png", "docs/images/mixer.png"}
+SCREENSHOTS = {
+    "docs/images/sheet.png", "docs/images/models.png", "docs/images/mixer.png",
+    "docs/images/pronunciation.png",
+}
 BLOCKED = {
     ".env",
     ".local-rvc",

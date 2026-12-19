@@ -341,5 +341,7 @@ def generate(opts, engine, announce=None, prior_warnings=()):
         (out / "Performance.json").write_text(json.dumps(report, indent=2))
         from resing import publish
 
+        if opts.get("keep_for_vocals") and stems != folder:
+            stem_audio.keep_for_editing(folder, stems, out / stem_audio.GENERATED_MIX)
         dest = publish(folder, out)
     notify(100, "Ready", result=str(folder), generated=str(dest), warnings=warnings)

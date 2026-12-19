@@ -1,0 +1,500 @@
+"""Desktop navigation, lyric editing and install-on-demand without downloading models."""
+
+import json
+import os
+from pathlib import Path
+import runpy
+import tempfile
+import traceback
+from unittest.mock import patch
+import wave
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["SDL_AUDIODRIVER"] = "dummy"
+from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QLineEdit,
+    QListWidget,
+    QPlainTextEdit,
+    QPushButton,
+)
+
+
+def button(window, caption):
+    return next(b for b in window.findChildren(QPushButton) if b.text().startswith(caption))
+
+
+def exercise(base):
+    os.environ.update(
+        HOME=str(base),
+        USERPROFILE=str(base),
+        LOCALAPPDATA=str(base / "local"),
+        APPDATA=str(base / "roaming"),
+        XDG_CONFIG_HOME=str(base / "config"),
+    )
+    source = Path(__file__).resolve().parents[1] / "Scorework"
+    gui = runpy.run_path(str(source / "scorework"))
+    ui = gui["ui"]
+    packs = gui["model_store"]
+    models = gui["setup_dialog"].ModelDialog
+    audio = gui["stem_audio"]
+    worker = gui["PY"]
+    assert worker.is_relative_to(base)
+    worker.parent.mkdir(parents=True)
+    worker.write_text("#!/bin/sh\nexit 1\n")
+    worker.chmod(0o700)
+    song = base / "test song.wav"
+    with wave.open(str(song), "wb") as track:
+        track.setnchannels(1)
+        track.setsampwidth(2)
+        track.setframerate(8000)
+        track.writeframes(bytes(80000))
+    folder = base / "Test project"
+    generated = folder / "Generated"
+    generated.mkdir(parents=True)
+    (folder / "Session.json").write_text(
+        json.dumps({"options": {"mode": "Song", "source": str(song)}})
+    )
+    (generated / "Performance.json").write_text('{"lead_mode":"rvc_stereo"}')
+    words = "[00:01.00]Sing a note\n[00:03.00]Sing a note\n"
+    (generated / "Lyrics.lrc").write_text(words)
+    for f in [
+        *audio.files(folder),
+        *audio.generated_files(generated),
+        generated / audio.GENERATED_MIX,
+    ]:
+        f.touch()
+    app = QApplication([])
+    app.setStyle("Fusion")
+    app.setStyleSheet(gui["STYLE"])
+    w = gui["Studio"]()
+    w.resize(900, 660)
+    w.show()
+    w.activateWindow()
+    QTest.qWait(70)
+    assert w.openBtn.isVisible() and not w.rail.isVisible() and not w.sidebar.isVisible()
+    failures = []
+    observed = []
+
+    def next_page(callback):
+        def run():
+            d = app.activeModalWidget()
+            try:
+                assert d is not None, (callback.__name__, app.activeWindow())
+                callback(d)
+            except Exception:
+                failures.append(traceback.format_exc())
+                if d:
+                    d.reject()
+
+        QTimer.singleShot(60, run)
+
+    def preferences(d):
+        for option in d.findChildren(QCheckBox)[:2]:
+            option.setChecked(True)
+        button(d, "Apply settings").click()
+
+    next_page(preferences)
+    w.preferences()
+    assert w.largeText and w.highContrast and w.width() == 900
+    w.ready(song)
+    w.backProject.click()
+    assert w.openBtn.isVisible() and w.source is None and not w.player.isVisible()
+    w.ready(song)
+    w.select("Song")
+    assert w.sidebar.isVisible() and not w.moreSettings.isChecked()
+    assert w.song_options["lyrics"].isVisible() and not w.backend.isVisible()
+    w.moreSettings.click()
+    assert w.backend.isVisible()
+    assert w.start.isEnabled() and w.modelHint.isVisible()
+    word_check = packs.CATALOG["turbo"]["title"]
+    assert word_check in w.modelHint.text() and "Optional" in w.modelHint.text()
+    w.song_options["double_check"].click()
+    assert word_check not in w.modelHint.text()
+    w.song_options["double_check"].click()
+    assert word_check in w.modelHint.text()
+    w.resize(800, 530)
+    QTest.qWait(70)
+    assert w.width() == 800 and w.height() == 530 and not w.taskHeading.isVisible()
+    assert all(b.height() >= b.fontMetrics().height() + 6 for b in w.modes.values())
+    w.resize(900, 660)
+    w.restore(folder)
+    QTest.qWait(90)
+    assert w.rail.isVisible() and w.filesBtn.isChecked() and w.editCues.isVisible()
+    assert not w.sheetNav.isEnabled() and not w.sidebar.isVisible()
+    assert w.listing.selected_path() == generated / audio.GENERATED_MIX
+    assert w.openFile.text() == "Load in player"
+    w.fileKind.setCurrentText("Lyrics")
+    assert w.fileCount.text() == "1" and w.listing.selected_path() == generated / "Lyrics.lrc"
+    assert not w.useFile.isVisible() and w.openFile.text() == "Open file"
+    w.fileFilter.setText("unavailable name")
+    assert not w.openFile.isEnabled()
+    assert w.listing.selected_path() is None
+    with patch.object(w.player, "pause") as pause:
+        QTest.keyClick(w.fileFilter, Qt.Key.Key_Return)
+        assert not pause.called
+    w.fileKind.setCurrentText("Audio")
+    w.fileFilter.setText("generated lead vocal")
+    assert w.listing.selected_path() == generated / "Singing.flac"
+    w.fileKind.setCurrentIndex(0)
+    w.fileFilter.setText("vocals.flac")
+    assert w.listing.selected_path() == folder / "vocals.flac" and w.useFile.isVisible()
+    QTest.keyClick(w.fileFilter, Qt.Key.Key_Return)
+    assert w.player.track.currentData() == str(folder / "vocals.flac")
+    assert ui.file_details(generated / "Lyrics.lrc", True)[1] == "Lyrics"
+    assert ui.file_details(folder / "Vocal lead sheet.pdf", False)[1] == "Sheet music"
+    assert ui.file_details(folder / "Lyric edit 123.flac", False)[2] == "Edited mix"
+    # Earlier takes can contain a same-named transcript, and edits reach four digits.
+    output = base / "File browser"
+    take = output / "Generated"
+    take.mkdir(parents=True)
+    for path in (
+        output / "Lyric edit 999.flac",
+        output / "Lyric edit 1000.flac",
+        output / "Words.json",
+        take / "Words.json",
+    ):
+        path.touch()
+    files = ui.ProjectFiles()
+    files.load(output, take, QComboBox())
+    assert files.filter_files("", None) == 4
+    assert files.selected_path() == output / "Lyric edit 1000.flac"
+    assert files.filter_files("generated words", "Project data") == 1
+    assert files.selected_path() == take / "Words.json"
+    assert files.currentItem().text(0) == str(Path("Generated") / "Words.json")
+    w.viewer.setCurrentWidget(w.sheet)
+    w.doc = str(generated / "Arrangement.json")
+    w.sheetError("This arrangement has no instrument notes to edit.")
+    assert w.filesBtn.isChecked() and "PDF" not in w.status.text()
+    w.again.click()
+    assert w.sidebar.isVisible() and w.backProject.isVisible() and not w.rail.isVisible()
+    w.backProject.click()
+    assert w.filesBtn.isChecked() and w.result == folder
+    with patch.object(w, "startChecked") as start:
+        w.transcribeShortcut()
+        assert w.sidebar.isVisible() and not start.called
+        w.backProject.click()
+
+    (generated / "Arrangement.json").write_text(
+        json.dumps(
+            {
+                "phrases": [
+                    dict(start=i, units=[["Sing", 22], ["a", 19], ["note", 45]]) for i in [1, 3]
+                ]
+            }
+        )
+    )
+
+    def choose_edit(d):
+        assert isinstance(d, ui.Finder)
+        QTest.keyClicks(d.search, "lyrics")
+        assert d.items.count() >= 1
+        d.search.setText("edit vocals")
+        assert d.current()[0] == "Edit vocals"
+        next_page(cancel_models)
+        QTest.keyClick(d.search, Qt.Key.Key_Return)
+
+    def cancel_models(d):
+        assert isinstance(d, models) and d.request[0] == "Edit vocals"
+        assert d.action.text() == "Install and continue" and d.action.isEnabled()
+        assert "Studio words" in d.terms.text() and "Voice conversion" not in d.terms.text()
+        assert d.alternative.text() == "Edit text only"
+        assert d.done_btn.isDefault() and d.proc is None
+        observed.append("cancelled")
+        d.done_btn.click()
+
+    with patch.object(models, "run") as download:
+        w.activateWindow()
+        w.findTool.setFocus()
+        QTest.qWait(120)
+        next_page(choose_edit)
+        QTest.keyClick(w.findTool, Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier)
+        QTest.qWait(90)
+        assert not download.called and observed == ["cancelled"], failures
+        assert not app.activeModalWidget()
+
+    def text_only(d):
+        assert d.request[0] == "Edit vocals"
+        next_page(edit)
+        d.alternative.click()
+
+    def no_install(d):
+        assert isinstance(d, models) and d.request[0] == "Choose pronunciation sources"
+        observed.append("no install")
+        d.reject()
+
+    def edit(d):
+        assert isinstance(d, ui.Workspace)
+        lines = d.lines
+        assert lines.table.isVisible() and lines.table.rowCount() == 2
+        d.activateWindow()
+        lines.table.setFocus()
+        QTest.qWait(70)
+        lines.table.setCurrentCell(1, 2)
+        QTest.keyClick(lines.table, Qt.Key.Key_Return)
+        assert lines.entry.hasFocus(), app.focusWidget()
+        QTest.keyClicks(lines.entry, "Sing a word")
+        assert lines.editor.toPlainText() == words.replace("03.00]Sing a note", "03.00]Sing a word")
+        initial = lines.editor.toPlainText()
+        next_page(no_install)
+        button(d, "Pronunciation").click()
+        assert lines.editor.toPlainText() == initial and d.currentPage() is d
+        d.activateWindow()
+        lines.entry.setFocus()
+        QTest.qWait(70)
+        QTest.keyClick(lines.entry, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        find = next(v for v in d.findChildren(QLineEdit) if v.accessibleName() == "Find lead words")
+        assert find.isVisible()
+        QTest.keyClicks(find, "Sing")
+        assert lines.table.currentRow() == 0
+        QTest.keyClick(find, Qt.Key.Key_Return)
+        assert lines.table.currentRow() == 1
+        QTest.keyClick(find, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        assert lines.table.currentRow() == 0
+        QTest.keyClick(find, Qt.Key.Key_Return)
+        other = next(
+            v for v in d.findChildren(QLineEdit) if v.accessibleName() == "Replacement words"
+        )
+        other.setText("Try")
+        button(d, "Replace").click()
+        assert lines.editor.toPlainText() == initial.replace("03.00]Sing", "03.00]Try")
+        lines.editor.undo()
+        assert lines.editor.toPlainText() == initial
+        find.setFocus()
+        QTest.keyClick(find, Qt.Key.Key_Escape)
+        assert d.isVisible() and not find.isVisible()
+        lines.table.setCurrentCell(1, 2)
+        lines.toggle.click()
+        assert lines.editor.isVisible() and "Sing a word" in lines.editor.toPlainText()
+        lines.toggle.click()
+        assert lines.table.currentRow() == 1
+        next_page(lambda prompt: button(prompt, "Keep editing").click())
+        QTest.keyClick(d, Qt.Key.Key_Escape)
+        assert d.isVisible() and lines.editor.toPlainText() == initial
+        next_page(lambda prompt: button(prompt, "Save lyrics").click())
+        QTest.keyClick(d, Qt.Key.Key_Escape)
+
+    with patch.object(models, "run") as download:
+        next_page(text_only)
+        w.editCues.click()
+        assert not failures and not download.called and "no install" in observed, failures
+        assert "Sing a word" in (folder / "Vocal cues.lrc").read_text()
+        assert (generated / "Lyrics.lrc").read_text() == words
+    installed = packs.inventory(gui["APP"])
+    required = packs.plan(["studio"])
+
+    def install(d):
+        assert isinstance(d, models)
+        next_page(retry)
+        d.action.click()
+
+    def fake_download(d, params):
+        assert params == ["--models", ",".join(required)]
+        for pack in required:
+            installed[pack]["state"] = "ready"
+        observed.append("installed")
+        d.accept()
+
+    def retry(d):
+        assert isinstance(d, ui.Workspace)
+        assert "Sing a word" in d.lines.editor.toPlainText()
+        d.lines.table.setCurrentCell(1, 2)
+        d.activateWindow()
+        d.lines.table.setFocus()
+        QTest.qWait(50)
+        next_page(map_sources)
+        QTest.keyClick(
+            d.lines.table,
+            Qt.Key.Key_R,
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+        )
+        assert d.currentPage() is d and d.lines.entry.isVisible()
+        d.lines.entry.setFocus()
+        d.lines.entry.setSelection(0, 4)
+        next_page(map_selected)
+        QTest.mouseClick(button(d, "Pronunciation"), Qt.MouseButton.LeftButton)
+        assert d.currentPage() is d and d.lines.table.currentRow() == 1
+        d.reject()
+
+    def map_selected(d):
+        page = d.currentPage()
+        selected = page.rows[page.grid.currentRow()]
+        assert selected["row"] == 1 and selected["new"] == "Sing", selected
+        d.back.click()
+
+    def map_sources(d):
+        page = d.currentPage()
+        assert isinstance(page, gui["word_library"].WordMap)
+        assert page.rows[page.grid.currentRow()]["new"] == "word"
+        assert page.create["tts"].isVisible() and page.value.currentText() == "Auto"
+        next_page(speech)
+        page.create["tts"].click()
+        assert d.currentPage() is page and page.isVisible()
+        next_page(capture)
+        page.create["mic"].click()
+        assert d.currentPage() is page
+        d.back.click()
+
+    def speech(d):
+        assert isinstance(d, models) and d.request[1] == ("speech",)
+        assert "Pronunciation checks" in d.terms.text()
+        observed.append("speech")
+        d.reject()
+
+    def capture(d):
+        assert isinstance(d, ui.Workspace) and d.currentPage().op == "mic"
+        assert d.stack.currentWidget() is d.currentPage()
+        assert not d.currentPage().mic.proc
+        observed.append("capture")
+        QTest.keyClick(d, Qt.Key.Key_Escape)
+
+    with (
+        patch.object(packs, "inventory", return_value=installed),
+        patch.object(models, "run", fake_download),
+    ):
+        next_page(install)
+        w.editCues.click()
+    assert not failures, failures
+    assert observed == ["cancelled", "no install", "installed", "speech", "capture"], observed
+
+    def play_lyrics(d):
+        search = d.findChild(QLineEdit)
+        search.setText("unavailable")
+        assert not button(d, "Play from line").isEnabled()
+        search.setText("sing a note")
+        d.findChild(QListWidget).setCurrentRow(1)
+        next_page(selected_line)
+        button(d, "Edit vocals").click()
+
+    def selected_line(d):
+        assert d.lines.table.currentRow() == 1 and d.lines.entry.text() == "Sing a word"
+        observed.append("jump")
+        d.reject()
+
+    with patch.object(packs, "inventory", return_value=installed):
+        next_page(play_lyrics)
+        w.showLyrics()
+    assert not failures and observed[-1] == "jump", failures
+    # A stale success signal must never authorize a missing pack.
+    with patch.object(models, "exec", return_value=QDialog.DialogCode.Accepted):
+        assert not w.requestModels(w, "Test missing model", ["studio"])
+
+    # A previous project can contain a valid take but no retained vocal tracks.
+    # The setup should resume that take, without synthesizing it a second time.
+    partial = base / "Partial project"
+    partial.mkdir()
+    (partial / "Session.json").write_text((folder / "Session.json").read_text())
+    w.restore(partial)
+    calls = []
+
+    def missing_first_take(d):
+        assert isinstance(d, models) and d.request == ("Edit vocals", ("studio", "lyrics"))
+        assert "English lyrics" in d.terms.text() and "Studio words" in d.terms.text()
+        observed.append("new project setup")
+        d.reject()
+
+    with patch.object(models, "run") as download:
+        next_page(missing_first_take)
+        w.editCues.click()
+        assert observed[-1] == "new project setup" and not failures and not download.called, (
+            failures
+        )
+
+    def before_generation(d):
+        assert not d.lines.editor.isVisible() and button(d, "Enter timed text").isVisible()
+        next_page(generation)
+        button(d, "Generate music").click()
+        assert d.currentPage() is d
+        button(d, "Enter timed text").click()
+        assert d.lines.editor.isVisible()
+        d.reject()
+
+    def generation(d):
+        page = d.currentPage()
+        assert page is not d and d.back.isVisible()
+        choice = next(
+            c for c in page.findChildren(QComboBox) if c.accessibleName() == "English lyrics"
+        )
+        assert choice.currentData() == "fresh" and choice.findData("off") < 0
+        keep = next(c for c in page.findChildren(QCheckBox) if "six separated" in c.text())
+        assert keep.isChecked() and not keep.isEnabled()
+        observed.append("new project")
+        d.back.click()
+
+    def existing_take(d):
+        assert d.lines.table.isVisible()
+        button(d, "Prepare tracks").click()
+
+    ready = {k: {"state": "ready"} for k in installed}
+    with (
+        patch.object(packs, "inventory", return_value=ready),
+        patch.object(
+            gui["setup_check"], "report", return_value=dict(system={}, worker=[], models=ready)
+        ),
+        patch.object(w, "begin", calls.append),
+    ):
+        next_page(before_generation)
+        w.editCues.click()
+        assert observed[-1] == "new project" and not failures and not calls, failures
+        take = partial / "Generated"
+        take.mkdir()
+        for path in generated.iterdir():
+            (take / path.name).write_bytes(path.read_bytes())
+        with (
+            patch.object(packs, "inventory", return_value=installed),
+            patch.object(
+                gui["setup_check"],
+                "report",
+                return_value=dict(system={}, worker=[], models=installed),
+            ),
+        ):
+
+            def missing_stems(d):
+                assert d.request == ("Edit vocals", ("studio", "stems"))
+                assert (
+                    "Separate instruments" in d.terms.text()
+                    and "Studio words" not in d.terms.text()
+                )
+                observed.append("missing stems")
+                d.reject()
+
+            next_page(missing_stems)
+            w.editVocals(open_map=True)
+            assert not failures and observed[-1] == "missing stems" and not calls, failures
+        next_page(existing_take)
+        w.editVocals(open_map=True)
+        assert not failures and len(calls) == 1, failures
+        assert calls[0]["mode"] == "PrepareVocals" and calls[0]["open_map"]
+        assert calls[0]["take"] == "Generated" and calls[0]["session"] == str(partial)
+    editor = QPlainTextEdit()
+    original = "[ar:Example]\n\n [01:20.050]  (answer)\n[01:23.0]🎶 Test\n"
+    editor.setPlainText(original)
+    lines = gui["LyricLines"](editor, original)
+    assert lines.table.rowCount() == 2 and lines.table.item(0, 1).text() == "Backing"
+    assert editor.textCursor().blockNumber() == 2
+    lines.toggle.click()
+    cursor = editor.textCursor()
+    cursor.setPosition(0)
+    editor.setTextCursor(cursor)
+    assert editor.textCursor().blockNumber() == 0
+    lines.toggle.click()
+    assert editor.textCursor().blockNumber() == 2
+    lines.table.setCurrentCell(1, 2)
+    lines.entry.setSelection(3, 4)
+    assert lines.selected_column() == len("[01:23.0]🎶 ")
+    lines.write("Café")
+    assert lines.selected_column() is None
+    assert editor.toPlainText() == original.replace("🎶 Test", "Café")
+    editor.undo()
+    assert editor.toPlainText() == original
+    w.close()
+
+
+with tempfile.TemporaryDirectory() as directory:
+    exercise(Path(directory))
+print("Navigation, keyboard, model consent, retry, cancellation and nested vocal pages passed")

@@ -2,7 +2,7 @@
 
 **Local music transcription, sheet editing and vocal experiments for Windows and Linux.** Import a recording or piano MIDI, edit the notation, then compare the performance with the original on the same timeline.
 
-[**Download Scorework 0.1.1**](https://github.com/Iannis623/Scorework/releases/latest) · [Windows setup](docs/WINDOWS.md) · [Linux setup](docs/INSTALL.md) · [User guide](Scorework/Guide.md) · [Development and tests](CONTRIBUTING.md) · [Model credits](THIRD_PARTY.md)
+[**Download Scorework 0.2.0**](https://github.com/Iannis623/Scorework/releases/latest) · [Windows setup](docs/WINDOWS.md) · [Linux setup](docs/INSTALL.md) · [User guide](Scorework/Guide.md) · [Development and tests](CONTRIBUTING.md) · [Model credits](THIRD_PARTY.md)
 
 ![Scorework showing the editable two-hand piano score for Daybreak, an original demo](docs/images/sheet.png)
 
@@ -10,9 +10,9 @@
 
 | Platform | Download | First launch |
 | --- | --- | --- |
-| Windows 10 or 11 x64 | [Windows setup (.exe)](https://github.com/Iannis623/Scorework/releases/download/v0.1.1/Scorework-0.1.1-Windows-x64.exe) | Double-click the installer with your usual account. Scorework opens after setup. |
-| Ubuntu or Kubuntu x86-64 | [Linux package (.deb)](https://github.com/Iannis623/Scorework/releases/download/v0.1.1/scorework_0.1.1_amd64.deb) | Install in Discover or your software center, then open Scorework from the application menu. |
-| Linux x86-64 per-user setup | [Linux installer (.run)](https://github.com/Iannis623/Scorework/releases/download/v0.1.1/Scorework-0.1.1-Linux-x86_64.run) | In the download folder run `python3 Scorework-0.1.1-Linux-x86_64.run`. |
+| Windows 10 or 11 x64 | [Windows setup (.exe)](https://github.com/Iannis623/Scorework/releases/download/v0.2.0/Scorework-0.2.0-Windows-x64.exe) | Double-click the installer with your usual account. Scorework opens after setup. |
+| Ubuntu or Kubuntu x86-64 | [Linux package (.deb)](https://github.com/Iannis623/Scorework/releases/download/v0.2.0/scorework_0.2.0_amd64.deb) | Install in Discover or your software center, then open Scorework from the application menu. |
+| Linux x86-64 per-user setup | [Linux installer (.run)](https://github.com/Iannis623/Scorework/releases/download/v0.2.0/Scorework-0.2.0-Linux-x86_64.run) | In the download folder run `python3 Scorework-0.2.0-Linux-x86_64.run`. |
 
 Setup downloads the audio runtime and playback sounds. Allow about 5 GiB of free space. On Ubuntu and Kubuntu, the package manager handles system libraries. The Windows installer is unsigned and runs without administrator access. The Windows port is still experimental.
 
@@ -22,7 +22,9 @@ See the [Windows guide](docs/WINDOWS.md) or [Linux guide](docs/INSTALL.md) for s
 
 ## Try the included demo
 
-Click **Try the 16-second demo** on the welcome screen, then **Transcribe**. Open the sheet, drag a note and choose **Hear edits**. You can also generate a fresh copy with `python3 examples/demo.py` from the source directory.
+Click **Try the 16-second demo** on the welcome screen, then **Transcribe**. Open the sheet, drag a note and choose **Preview**. You can also generate a fresh copy with `python3 examples/demo.py` from the source directory.
+
+Use **Open music** for your own recording and **Projects** to return to a saved project. **Find a tool** (Ctrl+K) lets you search for a task such as *pronunciation* or *export*. Press F1 for help and Ctrl+, for larger text, higher contrast and startup preferences.
 
 ## Choose a workflow
 
@@ -35,17 +37,27 @@ Click **Try the 16-second demo** on the welcome screen, then **Transcribe**. Ope
 | Reconstruct a song | Stereo reconstruction | Generated parts, arrangement data and a stereo performance |
 | Change words in a generated take | Edit sung words | Short previews, reusable pronunciations and separate saved edits |
 
-Open **Models → This computer** to check the installation. The shortcuts under **Quick setup** reuse installed files. Choose **All models** to download the whole set together. Allow 30 GiB or more for a full setup. The window shows sizes and links to the terms before you download.
+You can go straight to a tool. If it needs a model, Scorework shows the missing packs, sizes and terms. Choose **Install and continue** to resume after setup. Clear **Include optional models** to skip extras. Cancelling leaves your work open.
+
+Use **Models → This computer** to check the installation. **Quick setup** reuses installed files. **All models** downloads the whole set together. Allow 30 GiB or more for a full setup.
 
 ![Quick setup showing the additional packs for stereo reconstruction](docs/images/models.png)
 
 ## Edit and listen
 
 - **On the sheet**, right-click an empty position to add a note. Drag a note to change pitch or timing. Drag across several notes to select a group, then right-click for actions. Click an empty beat to seek.
-- **In Mixer**, press **A** for the original or **B** for the selected mix. Choose a generated take, separated tracks, MIDI or the current sheet when available. Loop a passage, match levels and solo individual parts.
-- **In Edit vocals**, try a short change with **Review timing → Compare clip**. Keep the pronunciation on **Auto**, record a guide, import a file or select a word from the song. Each occurrence can use a different take.
+- **In Compare audio**, press **A** for the original or **B** for the selected mix. Choose a generated take, separated tracks, MIDI or the current sheet when available. Open **Track levels, mute and solo** to adjust individual parts.
 
 ![The local mixer comparing Daybreak with its six separated tracks](docs/images/mixer.png)
+
+## Change a lyric
+
+1. Open a song and choose **Edit vocals**. If the editor offers **Generate music** or **Prepare tracks**, use that first to set up a vocal take.
+2. Select a line and type the new words. To change one repeat, use **Find and replace** (Ctrl+F), step through matches with Enter and choose **Replace**. **Save lyrics** updates the timed text. **Render changes** saves a separate audio mix.
+3. Open **Pronunciation** to keep **Auto**, record your voice, import audio, select a word from this song or generate a spoken guide. Reuse a source for repeated words or give each occurrence a different delivery.
+4. Choose **Timing and preview → Compare clip** to hear a short passage. **Apply timing** keeps the settings for the render. **Back** and Esc return one page.
+
+![Pronunciation sources for an example lyric change in the vocal editor](docs/images/pronunciation.png)
 
 ## What to expect
 
@@ -53,7 +65,7 @@ Transcription and separation are estimates. Check dense chords, overlapping sing
 
 Separated tracks contain audio from the recording. Stereo reconstruction uses the original performance as a spectral reference. Some edit modes can reuse recordings or phrases. Check the mix report and the [guide](Scorework/Guide.md) before sharing audio.
 
-Scorework saves projects in **Music → Scorework** by default. Keep recordings, stems, inferred lyrics, private voice profiles and session files outside the repository. The screenshots use the original demo.
+Scorework saves projects in **Music → Scorework** by default. Keep recordings, stems, inferred lyrics, private voice profiles and session files outside the repository. The screenshots use the original demo and example lyric data.
 
 ## Development
 

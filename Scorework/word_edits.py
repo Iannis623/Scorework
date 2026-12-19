@@ -285,39 +285,20 @@ def minimum_ms(text):
     return max(100, (frames * 5120 + 440) // 441)
 
 
-def substitute(text, old, new, first=False):
-    """Match whole words on lead lines. Never replace part of 'ruined'.
-
-    Allow a phrase to straddle a line break for one-to-one replacements.
-    Preserve punctuation, time tags, capitalization of untouched tokens
-    and parenthesized responses. Longer swaps stay inside one line.
-    """
-    old = unicodedata.normalize("NFC", old)
-    new = unicodedata.normalize("NFC", new)
-    search = [clean(w) for w in TOKEN.findall(old)]
-    replace = TOKEN.findall(new)
-    if not search or not replace:
-        raise ValueError("Enter both the words to find and the replacement.")
-    if any(w not in " \t" for w in TOKEN.sub("", new)):
-        raise ValueError(
-            "Enter words separated by spaces. Edit punctuation in the lyrics."
-        )
-    chunks = []
-    for line in text.splitlines(keepends=True):
+def _lead_matches(text, old):
+    """Share exact, non-overlapping lead matches between the editor and renderer."""
+    search = [clean(w) for w in TOKEN.findall(unicodedata.normalize("NFC", old))]
+    if not search:
+        return
+    hits = []
+    group = pos = 0
+    for i, line in enumerate(text.splitlines(keepends=True)):
         m = TIMED.match(line)
         if (
             m
             and m[2].strip()
             and not (m[2].strip().startswith("(") and m[2].strip().endswith(")"))
         ):
-            chunks.append((line, m))
-        else:
-            chunks.append((line, None))
-    hits = []
-    group = 0
-    pos = 0
-    for i, (line, m) in enumerate(chunks):
-        if m:
             hits.extend(
                 (group, i, pos + v.start(), pos + v.end(), clean(v[0]))
                 for v in TOKEN.finditer(line, m.start(2))
@@ -326,14 +307,41 @@ def substitute(text, old, new, first=False):
             group += 1
         pos += len(line)
     length = len(search)
-    edits = []
-    count = i = 0
+    i = 0
     while i + length <= len(hits):
         window = hits[i : i + length]
         if window[0][0] != window[-1][0] or [v[-1] for v in window] != search:
             i += 1
             continue
-        if length == len(replace):
+        yield window
+        i += length
+
+
+def lead_matches(text, old):
+    """Character ranges of lead phrases, in document order."""
+    return [(window[0][2], window[-1][3]) for window in _lead_matches(text, old)]
+
+
+def substitute(text, old, new, first=False, *, occurrence=None):
+    """Allow a phrase to straddle a line break for one-to-one replacements.
+
+    Preserve punctuation, time tags, capitalization of untouched tokens
+    and parenthesized responses. Longer swaps stay inside one line.
+    """
+    new = unicodedata.normalize("NFC", new)
+    replace = TOKEN.findall(new)
+    if not TOKEN.search(old) or not replace:
+        raise ValueError("Enter both the words to find and the replacement.")
+    if any(w not in " \t" for w in TOKEN.sub("", new)):
+        raise ValueError(
+            "Enter words separated by spaces. Edit punctuation in the lyrics."
+        )
+    edits = []
+    count = 0
+    for index, window in enumerate(_lead_matches(text, old)):
+        if occurrence is not None and occurrence != index:
+            continue
+        if len(window) == len(replace):
             edits.extend(
                 (a, b, word)
                 for (_, _, a, b, token), word in zip(window, replace)
@@ -346,8 +354,7 @@ def substitute(text, old, new, first=False):
                 )
             edits.append((window[0][2], window[-1][3], " ".join(replace)))
         count += 1
-        i += length
-        if first:
+        if first or occurrence is not None:
             break
     for a, b, word in reversed(edits):
         text = text[:a] + word + text[b:]
@@ -391,7 +398,7 @@ def plans(
         if line == change:
             continue
         if back:
-            raise ValueError("Use Save cues and Regenerate to edit backing responses.")
+            raise ValueError("Use Save lyrics and Generate music to edit backing responses.")
         i = next(
             (
                 k
@@ -936,7 +943,7 @@ def apply_reference(text, selected):
             line = TIMED.match(row)
             if line is None or not comparison_tokens(line[2]):
                 raise ValueError(
-                    f"Leave at least one word on line {i + 1}. Use Save cues to remove a whole line."
+                    f"Leave at least one word on line {i + 1}. Use Save lyrics to remove a whole line."
                 )
             body = re.sub(r"[ \t]+(?=[.,!?])", "", line[2].rstrip(" \t\r"))
             body = re.sub(r"[,;:](?=[.!?]$)", "", body)

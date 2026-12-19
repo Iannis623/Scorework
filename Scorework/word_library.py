@@ -1,7 +1,9 @@
 """Per-occurrence assignments and a reusable library for one vocal performance."""
 
 from pathlib import Path
-from PyQt6.QtCore import Qt, QUrl, QItemSelectionModel
+import setup_dialog
+import studio_ui as ui
+from PyQt6.QtCore import QEvent, QTimer, Qt, QUrl, QItemSelectionModel
 from PyQt6.QtGui import QDesktopServices, QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -12,7 +14,6 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QHeaderView,
-    QLineEdit,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -86,7 +87,7 @@ def describe_fit(p, entry, mode):
 
 class WordMap(QDialog):
     def __init__(
-        self, parent, root, base, original, text, phrases, assigned, *, focus=-1
+        self, parent, root, base, original, text, phrases, assigned, *, focus=-1, column=None
     ):
         super().__init__(parent)
         self.root = Path(root)
@@ -106,16 +107,19 @@ class WordMap(QDialog):
         self.focus = None
         self.resultText = text
         self.last_path = self.root
-        self.setWindowTitle("Scorework  ·  Word recordings")
+        self.setWindowTitle("Pronunciation")
         self.resize(1020, 666)
-        self.setMinimumSize(820, 525)
+        # The word list and recording sources scroll independently. Keep
+        # the actions at the bottom visible even on short laptop displays.
+        self.setProperty("scrollableBody", True)
+        self.setMinimumSize(655, 365)
         self.setStyleSheet(
             "QLineEdit{background:#202431;border:1px solid #3b4156;border-radius:6px;padding:5px 8px;} QLineEdit:focus{border-color:#bba2ff;} QLineEdit:disabled{color:#8f96af;}"
         )
         outer = QVBoxLayout(self)
         outer.setContentsMargins(17, 16, 17, 14)
         outer.setSpacing(10)
-        head = label("Word recordings", "head")
+        head = label("Choose a word", "head")
         self.stats = label("", "time", False)
         self.undoBtn = button("Undo", self.undo)
         self.restoreBtn = button("Restore draft", self.restore)
@@ -135,8 +139,7 @@ class WordMap(QDialog):
         outer.addWidget(self.main, 1)
         left = QVBoxLayout()
         content.addLayout(left, 1)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Find an original word, new lyric or recording")
+        self.search = ui.search_field("Find a word or recording…")
         self.filter = choice(
             {
                 "all": "All words",
@@ -150,16 +153,20 @@ class WordMap(QDialog):
         self.allMatching.setToolTip(
             "Select all occurrences of the same new lyric, including other lines."
         )
-        left.addLayout(row(self.search, self.filter, self.allMatching))
+        left.addLayout(row(self.search, self.filter))
         self.grid = QTableWidget(0, 4)
         self.grid.setAccessibleName("Lead words with recording assignments")
-        self.grid.setHorizontalHeaderLabels(["Time", "Original", "Lyric", "Recording"])
+        self.grid.setHorizontalHeaderLabels(["Time", "Original", "New lyric", "Source"])
         self.grid.setStyleSheet("""QHeaderView::section{background:#252936;color:#c0c6d6;padding:6px;border:0;}
         QTableWidget{background:#191c25;alternate-background-color:#1c202b;gridline-color:#272c39;
         border:1px solid #343846;selection-background-color:#483c6a;selection-color:white;}
         QTableWidget::item{padding:1px 5px;} QLineEdit{padding:1px 4px;}""")
         self.grid.setAlternatingRowColors(True)
         self.grid.setShowGrid(False)
+        self.centerWord = QTimer(self)
+        self.centerWord.setSingleShot(True)
+        self.centerWord.timeout.connect(self.center_current)
+        self.grid.viewport().installEventFilter(self)
         self.grid.verticalHeader().hide()
         self.grid.verticalHeader().setDefaultSectionSize(32)
         h = self.grid.horizontalHeader()
@@ -167,7 +174,7 @@ class WordMap(QDialog):
         h.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.grid.setColumnWidth(0, 85)
         h.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        self.grid.setColumnWidth(1, 111)
+        self.grid.setColumnWidth(1, 94)
         self.grid.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.grid.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.grid.setEditTriggers(
@@ -175,26 +182,33 @@ class WordMap(QDialog):
             | QAbstractItemView.EditTrigger.EditKeyPressed
         )
         left.addWidget(self.grid, 1)
-        self.context = label()
-        self.context.setMinimumHeight(33)
+        self.context = label("", "purple")
+        self.context.setMinimumHeight(24)
         left.addWidget(self.context)
-        left.addWidget(
-            label(
-                "Double-click a lyric to change it. Select several rows with Ctrl or Shift."
-            )
-        )
+        self.editBtn = button("Edit word", self.edit_selected)
+        self.swapBtn = button("Swap words", self.swap)
+        self.swapBtn.setToolTip("Select two unchanged words with Ctrl. Swap their lyrics and recordings.")
+        left.addLayout(row(self.editBtn, self.allMatching, self.swapBtn, None))
+        instructions = "Ctrl-click two words to swap. Shift-click selects a range."
+        self.grid.setAccessibleDescription(instructions)
+        self.selectionHelp = label(instructions)
+        left.addWidget(self.selectionHelp)
         panel = QFrame()
         panel.setObjectName("panel")
-        panel.setMinimumWidth(280)
-        panel.setMaximumWidth(322)
+        panel.setMinimumWidth(252)
+        panel.setMaximumWidth(314)
         right = QVBoxLayout(panel)
         right.setContentsMargins(14, 12, 14, 13)
         right.setSpacing(7)
-        content.addWidget(panel)
+        self.sourcePanel = ui.scroll(panel)
+        self.sourcePanel.setMinimumWidth(285)
+        self.sourcePanel.setMaximumWidth(326)
+        content.addWidget(self.sourcePanel, 0)
+        right.addWidget(label("Pronunciation source", "head"))
         self.selected = label("Select a word", "purple")
         right.addWidget(self.selected)
         self.value = QComboBox()
-        self.value.setAccessibleName("Recording")
+        self.value.setAccessibleName("Pronunciation source")
         self.value.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
@@ -212,40 +226,37 @@ class WordMap(QDialog):
         )
         self.useWord.setVisible(False)
         right.addWidget(self.useWord)
-        self.assignBtn = button("Assign to selected", self.assign)
-        self.autoBtn = button("Set Auto", self.clear_selected)
-        right.addLayout(row(self.assignBtn, self.autoBtn))
+        self.assignBtn = button("Use for selection", self.assign)
+        self.autoBtn = button("Reset to Auto", self.clear_selected)
+        right.addWidget(self.assignBtn)
+        right.addWidget(self.autoBtn)
         self.assignAll = button(
             "Assign to all matching lyrics", lambda: self.assign(True)
         )
         right.addWidget(self.assignAll)
         right.addSpacing(5)
-        right.addWidget(label("ADD A RECORDING", "section"))
+        right.addWidget(ui.rule())
+        right.addWidget(label("ADD A SOURCE", "section"))
         self.create = {}
-        for op, caption in (
-            ("mic", "Record…"),
-            ("file", "Choose audio file…"),
-            ("song", "Pick from song…"),
-            ("tts", "Qwen speech…"),
+        for op, caption, key in (
+            ("mic", "Record my voice", "mic"),
+            ("file", "Import audio file", "open"),
+            ("song", "Choose from this song", "wave"),
+            ("tts", "Generate speech", "models"),
         ):
-            item = self.create[op] = button(caption, lambda k=op: self.capture(k))
+            item = self.create[op] = ui.decorate(button(caption, lambda k=op: self.capture(k), "nav"), key)
             right.addWidget(item)
         self.create["tts"].setToolTip(
             "Try local speech using an isolated vocal line as the reference."
         )
-        self.swapBtn = button("Swap selected words", self.swap)
-        self.swapBtn.setToolTip(
-            "Select two original words. Copy both generated vocals first, then swap their text and recordings."
-        )
-        right.addWidget(self.swapBtn)
         right.addStretch()
         self.folderBtn = button("Open recordings folder", self.open_folder, "ghost")
         right.addWidget(self.folderBtn)
         self.status = label()
-        self.status.setMinimumHeight(34)
+        self.status.setMinimumHeight(20)
         outer.addWidget(self.status)
-        self.applyBtn = button("Apply", self.apply)
-        self.reviewBtn = button("Apply and review", lambda: self.apply(True), "primary")
+        self.applyBtn = button("Keep changes", self.apply)
+        self.reviewBtn = button("Keep and review timing", lambda: self.apply(True), "primary")
         self.reviewBtn.setToolTip(
             "Save the draft, then review the changed words and compare a short clip."
         )
@@ -265,11 +276,26 @@ class WordMap(QDialog):
         self.value.currentIndexChanged.connect(self.pick)
         self.mode.currentIndexChanged.connect(self.describe)
         self.refresh_entries()
-        self.reset(text, assigned, focus)
+        self.reset(text, assigned, focus, column)
         if not self.issue:
-            self.message(
-                "Auto sings each changed word. Choose a recording to guide the singer or use its voice."
-            )
+            self.message("Choose a source for the selected words. You can reuse a recording anywhere in this song.")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "selectionHelp"):
+            self.selectionHelp.setVisible(self.height() >= 490)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize and obj is self.grid.viewport():
+            # The table is populated before its page is shown. Keep the
+            # selected word in view once the actual page size is known.
+            self.centerWord.start(0)
+        return super().eventFilter(obj, event)
+
+    def center_current(self):
+        item = self.grid.currentItem()
+        if item and self.isVisible() and not self.grid.isRowHidden(item.row()):
+            self.grid.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
 
     def message(self, s):
         self.status.setText(s)
@@ -279,14 +305,9 @@ class WordMap(QDialog):
         self.value.blockSignals(True)
         fill_values(self.value, self.entries)
         self.value.blockSignals(False)
-        self.folderBtn.setEnabled(ws.folder(self.root).is_dir())
-        self.create["tts"].setVisible(
-            (
-                APP / "models/performance/Qwen3-TTS-12Hz-0.6B-Base/model.safetensors"
-            ).is_file()
-        )
+        self.folderBtn.setVisible(ws.folder(self.root).is_dir())
 
-    def reset(self, text, links, focus=-1):
+    def reset(self, text, links, focus=-1, column=None):
         rows = ws.slots(self.original, text, self.phrases)
         if not rows:
             raise ValueError("This performance has no timed lead words.")
@@ -312,7 +333,12 @@ class WordMap(QDialog):
         self.search.clear()
         self.suppress = False
         self.filter_rows()
-        i = next((i for i, p in enumerate(rows) if p["row"] == focus), None)
+        line = [i for i, p in enumerate(rows) if p["row"] == focus]
+        i = next((i for i in line if column is not None
+                  and rows[i]["left"] <= column < rows[i]["right"]), None)
+        if i is None:
+            i = next((i for i in line if changed(rows[i]) or rows[i].get("sample")),
+                     line[0] if line else None)
         if i is None:
             i = next(
                 (i for i, p in enumerate(rows) if changed(p) or p.get("sample")), 0
@@ -426,11 +452,18 @@ class WordMap(QDialog):
         self.suppress = False
         self.select([i for i in ids if i in visible] or visible[:1])
 
+    def edit_selected(self):
+        ids = self.indices()
+        if len(ids) == 1:
+            self.grid.setCurrentCell(ids[0], 2)
+            self.grid.editItem(self.grid.item(ids[0], 2))
+
     def selection_changed(self):
         if self.suppress:
             return
         self.player.stop()
         ids = self.indices()
+        self.editBtn.setEnabled(len(ids) == 1)
         self.undoBtn.setEnabled(bool(self.history))
         n = sum(bool(p.get("sample")) for p in self.rows)
         self.stats.setText(f"{len(self.rows)} words  ·  {n} assigned")
@@ -450,7 +483,7 @@ class WordMap(QDialog):
         self.allMatching.setEnabled(bool(self.matching()))
         self.assignAll.setEnabled(bool(self.matching()))
         self.assignAll.setText(
-            f"Assign to all matching lyrics ({len(self.matching())})"
+            f"Use for all matches ({len(self.matching())})"
             if self.matching()
             else "Assign to all matching lyrics"
         )
@@ -498,6 +531,11 @@ class WordMap(QDialog):
     def describe(self, *_):
         ids = self.indices()
         entry = self.entries.get(self.value.currentData())
+        self.mode.setVisible(bool(entry))
+        self.preview.setVisible(bool(entry))
+        self.assignBtn.setVisible(bool(entry))
+        self.autoBtn.setVisible(any(self.rows[i].get("sample") for i in ids))
+        self.assignAll.setVisible(bool(entry and len(self.matching()) > 1))
         self.preview.setEnabled(bool(entry))
         self.mode.setEnabled(bool(entry))
         self.useWord.setVisible(
@@ -517,7 +555,7 @@ class WordMap(QDialog):
             self.detail.setText(
                 "Choose a recording or set Auto."
                 if self.value.currentIndex() < 0
-                else "Auto sings edited lyrics and keeps unchanged words as they are."
+                else "Auto sings your changes. Add a recording below to guide the pronunciation."
             )
         else:
             self.detail.setText(description(entry))
@@ -551,7 +589,7 @@ class WordMap(QDialog):
                     "Select Assign to use this recording here."
                     if entry
                     and ws.assignment(p) != ws.recording(entry, self.mode.currentData())
-                    else "Use Apply and review to hear a changed word in context."
+                    else "Choose Keep and review timing to preview the word in context."
                 )
             )
         else:
@@ -663,7 +701,7 @@ class WordMap(QDialog):
         )
         self.message(
             f"{word}  ·  {len(indices)} assigned. "
-            + (alert or "Apply to save this draft.")
+            + (alert or "Keep changes to save this draft.")
         )
 
     def clear_selected(self):
@@ -694,9 +732,12 @@ class WordMap(QDialog):
             if not file:
                 return
             self.last_path = Path(file).parent
+        if op == "tts" and not setup_dialog.require(self, "Generate a spoken pronunciation", ["speech"]):
+            return
         keys = [self.rows[i] for i in indices]
         d = Capture(self, self.root, self.base, op, keys, self.sources, file)
-        if d.exec() and d.entry:
+        title = {"mic":"Record voice","file":"Import audio","song":"Choose from song","tts":"Generate speech"}[op]
+        if ui.present(d, title) and d.entry:
             self.refresh_entries()
             self.assign_value(
                 indices, d.entry, d.entry["mode"], d.replace.isChecked(), reveal=True

@@ -6,6 +6,8 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import setup_dialog
+import studio_ui as ui
 import platform_support as host
 
 from PyQt6.QtCore import QEvent, QProcess, QProcessEnvironment, QTimer, Qt, pyqtSignal
@@ -13,6 +15,8 @@ from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -117,15 +121,14 @@ class SheetEditor(QWidget):
         self.snap.currentIndexChanged.connect(self.parameters)
         self.new_length.currentIndexChanged.connect(self.parameters)
         self.snapName = text("Snap")
-        self.newName = text("New")
-        self.undo = button("↶", "Undo  ·  Ctrl+Z", lambda: self.canvas.undo())
-        self.redo = button("↷", "Redo  ·  Ctrl+Shift+Z", lambda: self.canvas.redo())
-        self.undo.setFixedWidth(37)
-        self.redo.setFixedWidth(37)
-        self.undo.setStyleSheet("font-size:17px;padding:2px;")
-        self.redo.setStyleSheet("font-size:17px;padding:2px;")
+        self.newName = text("Note length")
+        self.undo = ui.decorate(button("", "Undo  ·  Ctrl+Z", lambda: self.canvas.undo()), "undo")
+        self.redo = ui.decorate(button("", "Redo  ·  Ctrl+Shift+Z", lambda: self.canvas.redo()), "redo")
+        for control in (self.undo, self.redo):
+            control.setFixedSize(32, 31)
+            control.setStyleSheet("padding:2px;")
         self.listen = button(
-            "Hear edits",
+            "Preview",
             "Audition the edited score with local instruments",
             lambda: self.start("preview"),
         )
@@ -134,7 +137,9 @@ class SheetEditor(QWidget):
             "Save a new PDF, MusicXML, MIDI, audio preview and timed note data",
             lambda: self.start("export"),
         )
-        self.more = button("•••", "Edit tools and sheet help", self.menu)
+        self.export.setObjectName("primary")
+        self.export.setStyleSheet("QPushButton#primary{padding:5px 11px;font-size:14px;}")
+        self.more = button("Sheet tools", "Sheet tools and keyboard shortcuts", self.menu)
         for w in (
             self.snapName,
             self.snap,
@@ -143,9 +148,9 @@ class SheetEditor(QWidget):
             self.undo,
             self.redo,
             None,
+            self.more,
             self.listen,
             self.export,
-            self.more,
         ):
             if w:
                 header.addWidget(w)
@@ -178,24 +183,23 @@ class SheetEditor(QWidget):
         self.bar.setMinimumWidth(94)
         self.bar.setStyleSheet("padding:4px 7px;font-size:13px;")
         self.bar.setToolTip("Go to a measure and seek the selected track")
+        self.bar.setAccessibleName("Go to bar")
         self.bar.valueChanged.connect(self.goto_bar)
-        self.follow = QCheckBox("Follow")
+        self.follow = QCheckBox("Follow playback")
         self.follow.setToolTip("Scroll with playback")
         self.follow.setChecked(self.config.value("sheet/follow", True, type=bool))
         self.follow.toggled.connect(
             lambda value: self.config.setValue("sheet/follow", value)
         )
         self.review_btn = button("Lyrics", "Review the transcription", self.review.emit)
-        self.folder = button("Edits", "Open this score’s saved copies", self.open_edits)
         self.minus = button("−", "Zoom out", lambda: self.zoom(0.86))
-        self.fit = button("Fit", "Fit to width", lambda: self.zoom(0))
+        self.fit = button("Fit width", "Fit to width", lambda: self.zoom(0))
         self.plus = button("+", "Zoom in", lambda: self.zoom(1 / 0.86))
         for w in (
             self.bar,
             self.follow,
             self.review_btn,
             None,
-            self.folder,
             self.minus,
             self.fit,
             self.plus,
@@ -217,8 +221,17 @@ class SheetEditor(QWidget):
         self.active_buttons()
 
     def set_hint(self, label):
-        self.hint.setText(label)
         self.hint.setToolTip(label)
+        self.hint.setAccessibleName(label)
+        self.fit_hint()
+
+    def fit_hint(self):
+        message = self.hint.toolTip()
+        if self.width() < 640 and message == Canvas.HOTKEYS:
+            message = "Right-click to add   ·   Drag notes to move"
+        self.hint.setText(self.hint.fontMetrics().elidedText(
+            message, Qt.TextElideMode.ElideRight, max(120, self.hint.width() - 5)
+        ))
 
     def active_buttons(self):
         canvas = self.canvas
@@ -241,7 +254,6 @@ class SheetEditor(QWidget):
             w.setEnabled(canvas is not None and not rendering)
         self.undo.setEnabled(bool(canvas and canvas.model.history))
         self.redo.setEnabled(bool(canvas and canvas.model.future))
-        self.folder.setVisible(bool(self.path and self.path.parent.is_dir()))
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -264,9 +276,12 @@ class SheetEditor(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, "newName"):
-            self.newName.setVisible(self.width() >= 626)
-            self.snapName.setVisible(self.width() >= 564)
-            self.listen.setText("Hear edits" if self.width() > 524 else "Hear")
+            self.newName.setText("Note length" if self.width() >= 714 else "Length")
+            self.newName.setVisible(self.width() >= 592)
+            self.more.setText("Sheet tools" if self.width() >= 674 else "Tools")
+            self.follow.setText("Follow playback" if self.width() >= 595 else "Follow")
+            if hasattr(self, "hint"):
+                self.fit_hint()
 
     def resize_score(self):
         if self.canvas and self.isVisible():
@@ -281,7 +296,7 @@ class SheetEditor(QWidget):
         ].start
         c.scale = sm.limit(c.scale * amount, 0.65, 2.15) if amount else 1.0
         c.dimensions(True, bar if bar else None)
-        self.fit.setText(f"{round(c.scale * 100)}%" if c.scale != 1.0 else "Fit")
+        self.fit.setText(f"{round(c.scale * 100)}%" if c.scale != 1.0 else "Fit width")
 
     def parameters(self):
         if self.canvas:
@@ -444,7 +459,7 @@ class SheetEditor(QWidget):
         if not source:
             self.failed.emit("Could not locate editable notation for this PDF.")
             return
-        self.fit.setText("Fit")
+        self.fit.setText("Fit width")
         self.set_hint("Opening the notation and matching the music…")
         self.status.clear()
         self.loading = True
@@ -478,6 +493,12 @@ class SheetEditor(QWidget):
                 )
             if action == "preview" and self.refresh_preview():
                 self.audition(self.last_preview[1], tick)
+                return
+            packs = ["playback"]
+            if self.base.get("band") and action == "export":
+                packs.append("band")
+            if not setup_dialog.require(self, "Preview sheet" if action=="preview" else "Export sheet", packs):
+                self.message.emit("Setup cancelled. Your sheet edits are still here.")
                 return
             job["score"] = c.model.snapshot()
             if self.base.get("band"):
@@ -547,7 +568,7 @@ class SheetEditor(QWidget):
                 else:
                     self.status.setText("Preview saved")
                     self.message.emit(
-                        "Preview saved for an earlier revision. Choose Hear edits to update it."
+                        "Preview saved for an earlier revision. Choose Preview to update it."
                     )
             else:
                 self.last_export = Path(response["export"])
@@ -584,7 +605,7 @@ class SheetEditor(QWidget):
             IndexError,
         ) as err:
             if action == "read":
-                self.failed.emit("Opening original PDF. " + str(err))
+                self.failed.emit(str(err))
             else:
                 self.status.setText("Try again")
                 self.message.emit("Sheet editor  ·  " + str(err))
@@ -621,6 +642,7 @@ class SheetEditor(QWidget):
         c.zoomRequested.connect(self.zoom)
         c.exportRequested.connect(lambda: self.start("export"))
         c.playRequested.connect(self.player.toggle)
+        c.insertRequested.connect(self.add_note)
         self.bar.blockSignals(True)
         self.bar.setRange(1, len(data["bars"]))
         self.bar.setValue(1)
@@ -752,9 +774,101 @@ class SheetEditor(QWidget):
                     + " will play with the band in Compare band edits and Export."
                 )
 
+    def add_note(self):
+        """Keyboard equivalent of right-click insertion, using the same grid and limits."""
+        canvas = self.canvas
+        if not canvas:
+            return
+        d = QDialog(self)
+        d.setWindowTitle("Add a note")
+        d.setMinimumWidth(345)
+        layout = QVBoxLayout(d)
+        layout.setContentsMargins(18, 18, 18, 18)
+        layout.setSpacing(12)
+        layout.addWidget(text("Add a note", "head"))
+        form = QFormLayout()
+        form.setSpacing(10)
+        layout.addLayout(form)
+        data = canvas.model.data
+        bars = data["bars"]
+        anchor = canvas.model.events()
+        chosen = anchor[0] if anchor else None
+        section = canvas.section
+        at = section.tick if section else chosen["at"] if chosen else bars[self.bar.value()-1]["at"]
+        preferred = section.staff if section else chosen["staff"] if chosen else 0
+        track = QComboBox()
+        for i, staff in enumerate(data["staffs"]):
+            track.addItem(str(i+1) + "  ·  " + staff["name"], i)
+        track.setCurrentIndex(preferred)
+        bar = QSpinBox()
+        bar.setRange(1, len(bars))
+        bar.setValue(sm.bar_index(data, at) + 1)
+        start = QComboBox()
+        pitch = QComboBox()
+        length = choices(sm.LENGTHS, self.new_length.currentText(), "Note length")
+        for caption, widget in (("Staff", track), ("Bar", bar), ("Start", start),
+                                ("Pitch", pitch), ("Length", length)):
+            form.addRow(caption, widget)
+            widget.setAccessibleName(caption)
+        note = text("Start positions follow the current snap grid.", "sub")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
+        def pitches():
+            staff = data["staffs"][track.currentIndex()]
+            previous = pitch.currentData()
+            pitch.clear()
+            if staff.get("kit"):
+                for step, (_, name) in sm.KIT.items():
+                    pitch.addItem(name, (step, 0))
+            else:
+                key = sm.key_at(data, start.currentData())
+                for midi in range(128):
+                    if 0 <= midi + staff.get("transpose", 0) <= 127:
+                        step, alter = sm.spelling(midi, key)
+                        pitch.addItem(sm.note_name({"step":step,"alter":alter}), (step, alter))
+            target = previous or ((chosen["step"],chosen["alter"]) if chosen else (35,0))
+            idx = next((i for i in range(pitch.count()) if pitch.itemData(i) == target), 0)
+            pitch.setCurrentIndex(idx)
+
+        def positions():
+            measure = bars[bar.value()-1]
+            start.clear()
+            for offset in range(0, measure["dur"], canvas.grid):
+                beat = 1 + offset * measure["meter"][1] / (4*sm.PPQ)
+                start.addItem(f"Beat {beat:.3f}".rstrip("0").rstrip("."), measure["at"]+offset)
+            if measure["at"] <= at < measure["at"] + measure["dur"]:
+                start.setCurrentIndex(min(start.count()-1, round((at-measure["at"])/canvas.grid)))
+            pitches()
+
+        bar.valueChanged.connect(positions)
+        track.currentIndexChanged.connect(pitches)
+        positions()
+        actions = row()
+        actions.addStretch()
+        actions.addWidget(button("Cancel", "Cancel", d.reject))
+        add = button("Add note", "Insert this note", d.accept)
+        add.setObjectName("primary")
+        add.setDefault(True)
+        actions.addWidget(add)
+        layout.addLayout(actions)
+        if d.exec() and self.canvas == canvas:
+            time = start.currentData()
+            canvas.do("Add note", lambda: canvas.model.add(
+                time, length.currentData(), pitch.currentData()[0], track.currentIndex(), pitch.currentData()[1]))
+            self.go_to(time)
+            canvas.setFocus()
+        d.deleteLater()
+
     def menu(self):
         menu = QMenu(self)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.addAction("Add a note…\tInsert").triggered.connect(self.add_note)
+        if self.canvas.model.selection:
+            menu.addAction("Edit selected notes…\tEnter").triggered.connect(
+                lambda: self.canvas.open_menu(self.more.mapToGlobal(self.more.rect().bottomLeft()))
+            )
+        menu.addSeparator()
         menu.addAction("Go to current playback").triggered.connect(
             lambda: self.go_to(sm.ticks(self.base, self.player.pos, self.canvas.clock))
         )
@@ -772,7 +886,8 @@ class SheetEditor(QWidget):
                 menu.addAction(caption).triggered.connect(
                     lambda checked=False, n=note: self.jump_to_note(n)
                 )
-        if self.player.mixer.isVisible():
+        menu.addSeparator()
+        if not self.player.mixer.isHidden():
             menu.addAction("Compare with recording").triggered.connect(
                 lambda: self.compare.emit()
             )
@@ -821,6 +936,8 @@ class SheetEditor(QWidget):
         menu.addAction("Export a new copy").triggered.connect(
             lambda: self.start("export")
         )
+        if self.path and self.path.parent.is_dir():
+            menu.addAction("Open saved copies").triggered.connect(self.open_edits)
         menu.addAction("Restore original notes").triggered.connect(self.reset)
         menu.addSeparator()
         menu.addAction("Sheet controls").triggered.connect(self.help)
@@ -851,11 +968,12 @@ class SheetEditor(QWidget):
         QMessageBox.information(
             self,
             "Edit a sheet",
-            "Right-click a blank slot to add a note. Choose its starting length in New. Left-click a slot to seek.\n\n"
+            "Right-click a blank slot or press Insert to add a note. Set the duration with Note length. Click a blank slot to seek.\n\n"
+            "Ctrl+Left or Ctrl+Right selects notes. Hold Shift too to extend a selection. Press Enter for note actions.\n\n"
             "Click a note to select it. Drag horizontally for time and vertically for pitch. Snap sets the time division. The arrow keys nudge selected notes.\n\n"
             "Hover for details or press Delete to remove that note. Right-click a note to change its duration, pitch, lyric or articulation. Saved studio edits can supply words on the corresponding vocal sheet.\n\n"
             "Drag across empty space to select a group. Shift-click to adjust it. Right-click for slurs, ties and beams. Use Ctrl+Z and Ctrl+Shift+Z for undo and redo.\n\n"
-            "Drafts save automatically. Hear edits uses local instruments. Export creates a new copy of the score and timed note data. Original audio and PDFs stay intact.",
+            "Drafts save automatically. Preview uses local instruments. Export creates a new copy of the score and timed note data. Original audio and PDFs stay intact.",
         )
 
     def shutdown(self):

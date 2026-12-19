@@ -65,7 +65,7 @@ result, changed = fit.fit(original, frames, None, LEX)
 assert changed == {0, 1} and original == saved
 assert result[2:] == original[2:]
 assert fit.fit(result, frames, None, LEX)[1] == set()
-assert "Review timing" in fit.summary(original, frames, LEX)[0]
+assert "Timing and preview" in fit.summary(original, frames, LEX)[0]
 for slot in [cut(0.0), cut(11.721)]:
     updated, changed = fit.fit([slot], frames, None, LEX)
     assert changed == {0}

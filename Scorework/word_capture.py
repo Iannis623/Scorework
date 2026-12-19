@@ -4,6 +4,8 @@ from array import array
 import base64
 import json
 from pathlib import Path
+import setup_dialog
+import studio_ui as ui
 import shutil
 import sys
 
@@ -356,7 +358,8 @@ class Capture(QDialog):
         outer.setSpacing(9)
         self.controls = QWidget()
         self.controls.setObjectName("clear")
-        outer.addWidget(self.controls)
+        self.setProperty("scrollableBody", True)
+        outer.addWidget(ui.scroll(self.controls), 1)
         layout = QVBoxLayout(self.controls)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(9)
@@ -384,6 +387,7 @@ class Capture(QDialog):
         if op == "mic":
             self.meter = QProgressBar()
             self.meter.setRange(0, 100)
+            self.meter.setAccessibleName("Microphone level")
             self.meter.setTextVisible(False)
             self.counter = label("0.0 / 8 s", "time", False)
             layout.addLayout(row(self.recButton, self.meter, self.counter))
@@ -409,9 +413,8 @@ class Capture(QDialog):
                 "Choose a clean voice. Use Start to move through a longer file in 12-second windows."
             )
         if op in ("song", "tts"):
-            self.find = QLineEdit()
-            self.find.setMaximumWidth(185)
-            self.find.setPlaceholderText("Search original lyrics")
+            self.find = ui.search_field("Find lyrics…", "Search original lyrics")
+            self.find.setMaximumWidth(207)
             self.source = QComboBox()
             self.source.setAccessibleName(
                 "Source line" if op == "tts" else "Source word"
@@ -501,10 +504,7 @@ class Capture(QDialog):
         self.locate.setToolTip(
             "Find a single English dictionary word in this audio window. Adjust either edge after locating it."
         )
-        self.locate.setVisible(
-            op in ("mic", "file", "tts")
-            and (APP / "models/performance/WordPhones/model.int8.onnx").is_file()
-        )
+        self.locate.setVisible(op in ("mic", "file", "tts"))
         self.length = label("0.00 s", "time", False)
         layout.addLayout(
             row(
@@ -537,6 +537,7 @@ class Capture(QDialog):
         self.advanced.setObjectName("clear")
         choices = QVBoxLayout(self.advanced)
         choices.setContentsMargins(0, 0, 0, 0)
+        self.advancedToggle = ui.Disclosure("Pronunciation details", self.advanced)
         self.analyze = button("Read English sounds", self.analyze_take)
         self.phones = QLineEdit()
         self.phones.setPlaceholderText("Automatic pronunciation")
@@ -552,17 +553,18 @@ class Capture(QDialog):
         self.analysis = label()
         self.analysis.hide()
         choices.addWidget(self.analysis)
+        layout.addWidget(self.advancedToggle)
         layout.addWidget(self.advanced)
+        layout.addStretch()
         self.mode.currentIndexChanged.connect(self.mode_changed)
         self.style.currentIndexChanged.connect(self.rename)
         self.word.textChanged.connect(self.word_changed)
         self.mode_changed()
         self.status = label("Drag the handles to trim your take to 0.1–8 seconds.")
         outer.addWidget(self.status)
-        outer.addStretch()
         self.saveBtn = button("Save and assign", self.save, "primary")
         self.cancel = button("Cancel", self.reject, "ghost")
-        outer.addLayout(row(self.cancel, None, self.saveBtn))
+        outer.addLayout(row(None, self.cancel, self.saveBtn))
         self.rename()
         self.enable_audio()
         if op in ("song", "tts"):
@@ -649,7 +651,8 @@ class Capture(QDialog):
             if guide
             else "Use voice puts this recording in the song. It fits the length and adjusts pitch where the melody is clear."
         )
-        self.advanced.setVisible(guide)
+        self.advancedToggle.setVisible(guide)
+        self.advanced.setVisible(guide and self.advancedToggle.isChecked())
 
     def choose(self):
         path = QFileDialog.getOpenFileName(
@@ -750,6 +753,8 @@ class Capture(QDialog):
     def fetch(self, offset=None):
         if self.busy or self.mic.proc:
             return
+        if self.op == "tts" and not setup_dialog.require(self, "Generate speech", ["speech"]):
+            return
         self.clear()
         req = dict(op=self.op)
         if self.op == "file":
@@ -849,6 +854,8 @@ class Capture(QDialog):
         if self.busy or not self.pcm:
             return
         self.player.stop()
+        if not setup_dialog.require(self, "Find the word in this recording", ["phones"]):
+            return
         self.busy_state(True, "Looking for an English word in this window…")
         self.job.start(
             dict(op="locate", word=self.word.text().strip(), pcm=b64(self.pcm)),
@@ -879,6 +886,8 @@ class Capture(QDialog):
         if not self.valid():
             return
         self.player.stop()
+        if not setup_dialog.require(self, "Read English sounds", ["phones", "dictionary"]):
+            return
         self.busy_state(True, "Reading the sounds in the selection…")
         self.job.start(
             dict(

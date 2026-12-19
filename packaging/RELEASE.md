@@ -1,12 +1,21 @@
-Edit sheet now opens lead sheets that change key inside a measure, even during a rest.
+Scorework 0.2.0 puts the tools for each project in the sidebar. Press Ctrl+K to find a tool by what you want to do.
 
-- Open your existing song and click Edit sheet. No new transcription is needed.
-- Newly added notes follow the key at the selected beat. Key changes keep lyrics and ties in place.
-- MIDI and MusicXML exports preserve the timing of key changes.
+- Open a song, choose Edit vocals and select a line. Change a word, choose Pronunciation, then use Timing and preview to hear a short clip.
+- If a model is missing, review its size and terms. Install and continue resumes your task. Edit text only lets you save lyrics without downloading a singer.
+- Filter Project files by type, press F6 to focus on the sheet or use Compare audio to switch between mixes.
+- Press F1 for help. Open Display settings for larger text and higher contrast.
 
-To update from 0.1.0, choose Help → Check for updates… and download the installer. Once verification finishes, choose Install and restart.
+To update from 0.1.0 or 0.1.1, choose Help → Check for updates… and download the installer. Once verification finishes, choose Install and restart. Your projects, settings and installed models stay in place.
 
 <!-- downloads -->
+
+## Try the new editor
+
+Use **Save lyrics** for text changes or **Render changes** to create a new audio mix. **Back** and Esc return one page. If the editor offers **Generate music** or **Prepare tracks**, it needs a vocal take or missing tracks before it can sing a change.
+
+![Select a word and choose how to pronounce it](https://raw.githubusercontent.com/Iannis623/Scorework/v@VERSION@/docs/images/pronunciation.png)
+
+[Read the user guide](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md) · [Report a problem](https://github.com/Iannis623/Scorework/issues)
 
 ## Install
 

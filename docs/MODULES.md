@@ -2,6 +2,9 @@
 
 These files live in [Scorework](../Scorework). See the [user guide](../Scorework/Guide.md) for the controls and the [setup guide](INSTALL.md) for optional packs.
 
+- `scorework` owns the desktop, project state and job launcher. `studio_ui.py` provides navigation, focus styles, search, the project file browser and the multi-page editor. `vocal_workspace.py` edits timed lyrics by line without rewriting LRC timestamps or metadata.
+- `requirements_check.py` identifies required and optional packs. Tools can call `setup_dialog.require` with their parent and pack names to reach the desktop’s live check. `setup_dialog.py` handles consent, installation progress and retry. The caller resumes only after checking the new inventory.
+
 
 - `word_balance.py` compares the edited voice with the earlier singer and the instruments. Smooth adapts the vowel colour and stereo harmonies where the signal warrants it. The band stays fixed. The same audio path handles a short audition and a saved lyric edit.
 - `word_levels.py` matches the recording and generated clips for listening only. `word_adjust.py` exposes four live controls in the Qt player. `word_fine.py` supplies the center and side signals to the mixer and applies the same controls when saving. The sliders are stored per occurrence. Press **T** in the clip player or use **Review timing → Voice**.
@@ -16,7 +19,7 @@ These files live in [Scorework](../Scorework). See the [user guide](../Scorework
 - `sheet_model.py` and `sheet_read.py` store reversible edits, import the app’s ABC and MusicXML, and map score time to recording time. The Qt view uses `sheet_canvas.py`, `sheet_layout.py`, `sheet_paint.py` and `sheet_editor.py`.
 - `sheet_performance.py` matches piano key presses to sheet events, applies note changes, preserves control events and renders the before and after comparison.
 - `word_singer.py` runs the optional stereo phrase model on CPU. `word_context.py` selects a reference, prepares the new text, aligns the attack and release, and keeps only the replacement audio.
-- `word_try.py` shares the offline edit worker and returns short vocal and mix previews in memory. **Review timing** can keep a specific blend for a single word, including stronger stereo harmonies.
+- `word_try.py` shares the offline edit worker and returns short vocal and mix previews in memory. **Timing and preview** can keep a specific blend for a single word, including stronger stereo harmonies.
 - `sheet_worker.py` and `sheet_export.py` run in the music environment. They generate instrumental previews, MIDI, MusicXML, PDF and timed JSON. The notation view reads the Bravura font supplied with the installed Verovio library.
 - `sheet_words.py` maps existing lyric notes to and from a take. `word_pitch.py` applies local lead pitch changes. `word_reuse.py` carries unchanged saved vocal patches into a later take.
 - `word_listen.py` transcribes the isolated voice offline. `word_verify.py` evaluates proposed automatic lyric corrections against independent CTC letter probabilities.

@@ -19,8 +19,8 @@ One warm run on a Ryzen 9 7900X with 64 GB RAM, no GPU acceleration, used the [o
 | --- | ---: | ---: |
 | 16 s WAV, Single instrument at 120 BPM | 3.6 s | 353 MiB |
 | 8-bar MIDI, Piano score on Auto | 5.0 s | 1.08 GiB |
-| 16 s WAV, Separate stems with no extra shifts | 5.7 s | 1.22 GiB |
-| 16 s WAV, Song lead sheet on CPU, no enhancements or lyrics | 79.3 s | 7.03 GiB |
+| 16 s WAV, Separate tracks with no extra shifts | 5.7 s | 1.22 GiB |
+| 16 s WAV, Song with vocals on CPU, no enhancements or lyrics | 79.3 s | 7.03 GiB |
 
 Long songs, cold caches, source separation and synthesis can cost considerably more. The piano example starts with MIDI, so that row excludes acoustic note detection.
 
@@ -28,9 +28,9 @@ Long songs, cold caches, source separation and synthesis can cost considerably m
 
 Download the **.deb** from [GitHub Releases](https://github.com/Iannis623/Scorework/releases/latest). Open it with Discover or your package installer on Ubuntu or Kubuntu x86-64. Launch **Scorework** from the application menu. A setup window shows the audio runtime downloading into your home directory. Allow 4 GiB or more. Click **Try the 16-second demo** and **Transcribe** to test it.
 
-If your desktop cannot open a local package, run `sudo apt install ./scorework_0.1.1_amd64.deb` in the download directory and then launch Scorework. The Debian package installs the system dependencies, the menu entry and a small first-run launcher. Audio processing runs as your normal user.
+If your desktop cannot open a local package, run `sudo apt install ./scorework_0.2.0_amd64.deb` in the download directory and then launch Scorework. The Debian package installs the system dependencies, the menu entry and a small first-run launcher. Audio processing runs as your normal user.
 
-For a per-user install you can instead download the **.run** file and run `python3 Scorework-0.1.1-Linux-x86_64.run`. The installer can ask your package manager to add missing system libraries on Ubuntu and Kubuntu. On other distributions, install the equivalent system packages first. Use `--dry-run` to preview requirements or `--install-only` for terminal setup without launching the desktop.
+For a per-user install you can instead download the **.run** file and run `python3 Scorework-0.2.0-Linux-x86_64.run`. The installer can ask your package manager to add missing system libraries on Ubuntu and Kubuntu. On other distributions, install the equivalent system packages first. Use `--dry-run` to preview requirements or `--install-only` for terminal setup without launching the desktop.
 
 ## Install from source
 

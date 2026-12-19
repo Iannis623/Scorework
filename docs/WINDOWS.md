@@ -25,7 +25,7 @@ Extract the whole source ZIP to a short local folder and double-click **Install.
 "%LOCALAPPDATA%\Scorework\env\python.exe" -I -B -X utf8 examples\demo.py
 ```
 
-In Scorework, add `Daybreak.wav` from the directory printed by the command. Choose **Single instrument**, **Full mix**, and a tempo of **120**, then press **Transcribe**. Open **Original PDF** to see the engraved page. Return to the editable sheet, drag a note, then choose **Hear edits**. The second example, `Daybreak.mid`, uses the optional **Piano scores** pack.
+Use **Open music** to select `Daybreak.wav` from the directory printed by the command. Choose **Single instrument**, **Full mix**, and a tempo of **120**, then press **Transcribe**. Open **Original PDF** to see the engraved page. Return to the editable sheet, drag a note, then choose **Preview**. The second example, `Daybreak.mid`, uses the optional **Piano scores** pack.
 
 ## Local files
 
@@ -39,7 +39,7 @@ In Scorework, add `Daybreak.wav` from the directory printed by the command. Choo
 
 Use a local NTFS folder for projects. If Windows redirects Music into a synced directory, select a different output location for private work. Leave the original recording in place. Session files store paths and a session copied from another computer may need its recording added again. Keep the entire project together, including files and folders starting with a dot.
 
-The editor uses the default input device when you choose **Record**. If the device is unavailable, check Windows microphone access for desktop apps and your default input. You can also import a recording or select a word from the song. The Windows worker uses the same on-device models, with Qt PDF and SVG for notation and PortAudio for microphone capture. Local processing disables online model lookups and blocks Python internet sockets in the audio worker. That guard does not replace a firewall for native libraries or external programs.
+The editor uses the default input device when you choose **Edit vocals → Pronunciation → Record my voice → Start recording**. If the device is unavailable, check Windows microphone access for desktop apps and your default input. You can also import a recording or select a word from the song. The Windows worker uses the same on-device models, with Qt PDF and SVG for notation and PortAudio for microphone capture. Local processing disables online model lookups and blocks Python internet sockets in the audio worker. That guard does not replace a firewall for native libraries or external programs.
 
 ## Manage the installation
 

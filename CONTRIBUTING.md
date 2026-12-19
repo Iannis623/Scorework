@@ -28,7 +28,7 @@ python3 -I tests/run_all.py --suite assets
 python3 -I tests/run_all.py --suite all
 ```
 
-The five integration files in the assets suite require installed instruments, a dictionary and singing components. Install `playback,band,nishiren,studio` first and review their [terms](THIRD_PARTY.md). These tests use synthetic sessions. They will report failures if required assets are unavailable. New tests join the core suite by default. A test that genuinely needs external assets must declare them in `tests/run_all.py`.
+The integration tests in the assets suite require installed instruments, a dictionary and singing components. Install `playback,band,nishiren,studio` first and review their [terms](THIRD_PARTY.md). These tests use synthetic sessions. They will report failures if required assets are unavailable. New tests join the core suite by default. A test that genuinely needs external assets must declare them in `tests/run_all.py`.
 
 To smoke-test a new desktop installation, use `python3 examples/demo.py` and transcribe the original examples described in the [README](README.md). Check that the generated score opens, the preview plays and the original files remain intact. The demo generator refuses to replace an existing example.
 

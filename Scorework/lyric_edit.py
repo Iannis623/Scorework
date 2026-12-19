@@ -16,7 +16,7 @@ def changed_lines(before, after, phrases, dictionary):
         (a, c) != (d, f) for (a, b, c), (d, e, f) in zip(original, revised)
     ):
         raise ValueError(
-            "Keep the timestamps and response markers from Latest take. Use Save cues and Regenerate for structural changes."
+            "Keep the timestamps and response markers from Latest take. Use Save lyrics and Generate music for structural changes."
         )
     edits = []
     for (start, line, back), (_, new, _) in zip(original, revised):
@@ -24,7 +24,7 @@ def changed_lines(before, after, phrases, dictionary):
             continue
         if back:
             raise ValueError(
-                "Edit lead lines only here. Use Save cues and Regenerate to change backing responses."
+                "Edit lead lines only here. Use Save lyrics and Generate music to change backing responses."
             )
         phrase = next(
             (

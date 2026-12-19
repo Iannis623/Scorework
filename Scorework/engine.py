@@ -550,6 +550,29 @@ def lead(audio, out, opts, warnings=None):
 
 
 def process(opts):
+    if opts["mode"] == "PrepareVocals" or (opts["mode"] == "Resing" and opts.get("prepare_tracks")):
+        import stem_audio
+
+        prepare_only = opts["mode"] == "PrepareVocals"
+        folder = Path(opts["session"]).resolve()
+        latest = stem_audio.generated(folder)
+        if not latest or latest.name != opts["take"]:
+            raise ValueError("The performance changed. Open Edit vocals again.")
+        if not stem_audio.complete(folder):
+            src = Path(opts["source"])
+            if not src.is_file():
+                raise ValueError("Restore the original recording before preparing the vocal tracks.")
+            with tempfile.TemporaryDirectory(prefix=".prepare-vocals-", dir=folder) as temp:
+                stage = Path(temp)
+                tell(5 if prepare_only else 0, "Reading the original recording")
+                ff(src, stage / "song.wav")
+                tell(20 if prepare_only else 1, "Separating the voice and instruments")
+                split(stage / "song.wav", "all", stage)
+                tell(95 if prepare_only else 2, "Checking the separated tracks")
+                stem_audio.keep_for_editing(folder, stage, latest / stem_audio.GENERATED_MIX)
+        if prepare_only:
+            tell(100, "Vocal tracks ready", result=str(folder))
+            return
     if opts["mode"] == "Resing":
         import resing
         return resing.render(opts,sys.modules[__name__])

@@ -146,6 +146,8 @@ def run(base):
     def defer(callback, *, expect=None):
         def checked(retries=100):
             dlg = QApplication.activeModalWidget()
+            if isinstance(dlg, ui["ui"].Workspace):
+                dlg = dlg.currentPage()
             try:
                 # A retake opens the lyric editor first. Let its event loop
                 # open the nested review before interacting with that dialog.
@@ -199,7 +201,7 @@ def run(base):
         assert not dlg.undo_fit.isVisible() and not dlg.fit_button.isVisible()
         assert dlg.compare.isEnabled() and not dlg.save_clip.isEnabled()
         assert dlg.nearby.isVisible() and not dlg.nearby.isChecked()
-        assert dlg.nearby.text() == "Compare cuts 1–2"
+        assert dlg.nearby.text() == "Compare nearby edits 1–2"
         assert dlg.balance.currentData() == "smooth"
         dlg.balance.setCurrentIndex(dlg.balance.findData("music"))
         assert [p["mix_balance"] for p in dlg.read_cuts()] == ["music", "smooth"]
@@ -339,7 +341,9 @@ def run(base):
             and dlg.try_mix.isEnabled()
             and dlg.try_solo.isEnabled()
         )
-        assert dlg.guide.currentData() == "auto"
+        assert not dlg.guide.isVisible()
+        dlg.tune.click()
+        assert dlg.guide.isVisible() and dlg.guide.currentData() == "auto"
         assert dlg.diction.currentData() == "en"
         dlg.diction.setCurrentIndex(dlg.diction.findData("it"))
         assert dlg.languages == ["it", "en"]
@@ -364,7 +368,8 @@ def run(base):
         assert dlg.blend.currentData() == "auto"
         dlg.blend.setCurrentIndex(dlg.blend.findData("harmony"))
         assert dlg.blends == ["harmony", "auto"]
-        dlg.try_mix.click()
+        assert dlg.try_mix in dlg.more_clips.menu().actions()
+        dlg.try_mix.trigger()
         assert dlg.rehearsal is not None
         dlg.stop()
         assert dlg.rehearsal is None and not dlg.short_cache
@@ -427,6 +432,8 @@ def run(base):
 
     def edit(dlg):
         editor = dlg.findChild(QPlainTextEdit)
+        next(b for b in dlg.findChildren(QPushButton) if b.text().startswith("Voice settings")).click()
+        assert button(dlg, "Last edit").isVisible()
         button(dlg, "Last edit").click()
         keep = next(
             b for b in dlg.findChildren(QCheckBox) if b.text() == "Keep prior audio"
@@ -444,7 +451,8 @@ def run(base):
                 [dict(start=0.6, end=4.2, text="Sing this note. Sing this sound.")],
             )
         defer(compare)
-        button(dlg, "Compare lyrics").click()
+        tools = button(dlg, "More tools").menu()
+        next(a for a in tools.actions() if a.text() == "Compare lyrics…").trigger()
         assert not errors, errors
         assert editor.toPlainText().splitlines() == [
             "[00:01.00]Sing this note",
@@ -452,10 +460,11 @@ def run(base):
         ]
         editor.undo()
         assert editor.toPlainText().strip() == words.strip()
+        button(dlg, "Find and replace").click()
         fields = {v.accessibleName(): v for v in dlg.findChildren(QLineEdit)}
         fields["Find lead words"].setText("this note")
         fields["Replacement words"].setText("this sound")
-        button(dlg, "Replace first").click()
+        button(dlg, "Replace").click()
         assert editor.toPlainText().count("sound") == 1
         editor.undo()
         button(dlg, "Replace all").click()
@@ -467,9 +476,9 @@ def run(base):
         )
         assert choice.currentData() == "word_studio"
         defer(review)
-        button(dlg, "Review timing").click()
+        button(dlg, "Timing and preview").click()
         assert not errors, errors
-        button(dlg, "Render lyric edit").click()
+        button(dlg, "Render changes").click()
         assert not dlg.isVisible()
 
     def mixer(dlg):
@@ -506,8 +515,12 @@ def run(base):
             )
             assert child.grid.item(1, 3).text() == "Check"
             assert "Band preserved" in child.status.text()
+            assert child.grid.isColumnHidden(5) and not child.analysis.isVisible()
+            child.disclosure.click()
+            assert not child.grid.isColumnHidden(5) and child.analysis.isVisible()
             child.grid.setCurrentCell(1, 1)
-            child.jump()
+            assert child.grid.item(1, 1).text() in child.overview.text()
+            QTest.keyClick(child.grid, Qt.Key.Key_Return)
 
         defer(verify)
         dlg.editReport.click()
@@ -611,7 +624,7 @@ def run(base):
         assert next(
             b for b in dlg.findChildren(QCheckBox) if b.text() == "Keep prior audio"
         ).isChecked()
-        button(dlg, "Render lyric edit").click()
+        button(dlg, "Render changes").click()
 
     try:
         defer(edit)

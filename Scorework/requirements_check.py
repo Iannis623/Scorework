@@ -266,7 +266,7 @@ def summary(data):
     return f"Local worker ready  ·  {n} of {len(data['models'])} model packs available"
 
 
-def _missing(keys, data):
+def missing(keys, data):
     return [k for k in store.plan(keys) if data["models"][k]["state"] != "ready"]
 
 
@@ -277,8 +277,11 @@ def needs(opts, data, *, has_stems=False):
     packs = []
     if mode == "Piano" and not opts.get("reuse"):
         packs.append("piano")
-    if mode == "Stems" or (stem != "mix" and not opts.get("reuse")):
+    if (mode in ("Stems", "PrepareVocals") or (mode == "Resing" and opts.get("prepare_tracks"))
+            or (stem != "mix" and not opts.get("reuse"))):
         packs.append("stems")
+    if mode == "PrepareVocals" or (mode == "Generate" and opts.get("for_vocals")):
+        packs.append("studio")
     if mode == "Song":
         if opts.get("full_stereo") and stem == "mix":
             packs.extend(("stems", "band"))
@@ -288,7 +291,7 @@ def needs(opts, data, *, has_stems=False):
         if not has_stems:
             packs.append("stems")
         packs.append("band")
-        if opts.get("lyrics") and not opts.get("full_stereo"):
+        if opts.get("lyrics") and (not opts.get("full_stereo") or opts.get("for_vocals")):
             # Even saved words are aligned with the acoustic model in this pack.
             packs.append("lyrics")
     if mode in ("Generate", "Resing", "LyricEdit") and not (
@@ -303,13 +306,22 @@ def needs(opts, data, *, has_stems=False):
             packs.append("studio")
         if voice in ("studio", "clear", "hybrid", "rvc_ensemble", "rvc_parallel"):
             packs.append("nishiren")
-    return _missing(packs, data)
+    if mode == "LyricEdit" and opts.get("singer") == "word_studio":
+        if opts.get("match_tone"):
+            packs.append("tone")
+        if opts.get("check_words"):
+            packs.append("turbo")
+        if any(c.get("guide") not in (None, "", "auto", "notes") for c in opts.get("cuts", ())):
+            packs.append("guide")
+    return missing(packs, data)
 
 
 def recommended(opts, data):
     """Selected enhancements with a usable fallback if the user declines setup."""
     packs = []
     mode = opts.get("mode")
+    if mode == "Instrument":
+        packs.append("playback")
     if opts.get("companion") and mode in ("Instrument", "Piano"):
         packs.append("song")
     if mode == "Song" and opts.get("stem", "mix") == "mix":
@@ -321,4 +333,9 @@ def recommended(opts, data):
             packs.append("lyrics")
     if mode in ("Generate", "Song") and opts.get("full_stereo") and opts.get("lyrics"):
         packs.extend(("lyrics", "rvc"))
-    return _missing(packs, data)
+    if (mode in ("Generate", "Song") and opts.get("stem", "mix") == "mix"
+            and opts.get("lyrics") and opts.get("double_check")
+            and not opts.get("latest_words") and not opts.get("saved_words")
+            and (not opts.get("automatic_words") or opts.get("full_stereo"))):
+        packs.append("turbo")
+    return missing(packs, data)

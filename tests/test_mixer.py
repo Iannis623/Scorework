@@ -90,6 +90,8 @@ if __name__ == "__main__":
 
 
 def verify_stems():
+    import errno
+    from unittest.mock import patch
     import stem_audio as stems
 
     with tempfile.TemporaryDirectory() as td:
@@ -105,6 +107,44 @@ def verify_stems():
         path = folder / stems.MIX_FILE
         scale = stems.render(folder, path)
         assert scale < 1
+        saved = folder / "saved"
+        saved.mkdir()
+        prior = saved / "bass.flac"
+        sf.write(prior, np.zeros((11 * 44100, 2)), 44100)
+        previous = prior.stat()
+        stems.keep_for_editing(saved, folder, path)
+        assert stems.complete(saved)
+        assert prior.stat().st_ino == previous.st_ino and not sf.read(prior)[0].any()
+        # A drive without hard links gets independent copies. A failed
+        # copy must not leave a partial track or remove a pre-existing one.
+        portable = folder / "portable"
+        portable.mkdir()
+        existing = portable / "piano.flac"
+        existing.write_bytes(prior.read_bytes())
+        with patch.object(stems.os, "link", side_effect=OSError(errno.ENOTSUP, "no links")):
+            with patch.object(stems.shutil, "copyfileobj", side_effect=OSError(errno.ENOSPC, "full")):
+                try:
+                    stems.keep_for_editing(portable, folder, path)
+                except OSError as exc:
+                    assert exc.errno == errno.ENOSPC
+                else:
+                    raise AssertionError("Full drive was ignored")
+            assert list(portable.iterdir()) == [existing]
+            stems.keep_for_editing(portable, folder, path)
+            assert stems.complete(portable) and existing.read_bytes() == prior.read_bytes()
+            assert (portable / "vocals.flac").read_bytes() == (folder / "vocals.flac").read_bytes()
+            assert not (portable / "vocals.flac").samefile(folder / "vocals.flac")
+        # A partial pre-existing set with mismatched lengths stays untouched.
+        conflict = folder / "conflict"
+        conflict.mkdir()
+        sf.write(conflict / "guitar.flac", np.zeros((500, 2)), 44100)
+        try:
+            stems.keep_for_editing(conflict, folder, path)
+        except ValueError as exc:
+            assert "guitar.flac" in str(exc)
+        else:
+            raise AssertionError("Incompatible stems were accepted")
+        assert list(conflict.iterdir()) == [conflict / "guitar.flac"]
         files, info = mx.prepare_stems(original, midi, cache)
         assert files[1:] == stems.files(folder) and len(info["parts"]) == 6
         mix = mx.Mix(files, info)

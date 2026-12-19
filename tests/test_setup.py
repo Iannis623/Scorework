@@ -96,11 +96,22 @@ def test_cli(base):
     assert "Setup needed" in check.summary(data)
     assert check.needs({"mode": "Piano", "reuse": "x"}, data) == []
     assert check.needs({"mode": "Stems"}, data) == ["stems"]
+    assert "stems" in check.needs({"mode": "Resing", "prepare_tracks": True, "singer": "rvc_lite"}, data)
+    assert "stems" not in check.needs({"mode": "Resing", "singer": "studio"}, data)
+    assert {"stems", "studio"} <= set(check.needs({"mode": "PrepareVocals"}, data))
+    assert {"lyrics", "studio"} <= set(check.needs(
+        dict(mode="Generate", lyrics=True, full_stereo=True, for_vocals=True), data))
     stereo = {"mode": "Song", "full_stereo": True, "lyrics": True}
     assert check.needs(stereo, data) == ["stems", "band"]
     assert {"song", "rvc", "lyrics"} <= set(check.recommended(stereo, data))
     assert check.recommended({"mode": "Song", "stem": "vocals"}, data) == []
     assert check.recommended({"mode": "Song", "song_timing": True}, data) == ["stems"]
+    assert "turbo" in check.recommended(dict(stereo, double_check=True), data)
+    assert "turbo" not in check.recommended(dict(stereo, double_check=False), data)
+    edit = dict(mode="LyricEdit", singer="word_studio", cuts=[{"guide": "notes"}])
+    assert "guide" not in check.needs(edit, data)
+    edit.update(match_tone=True, check_words=True, cuts=[{"guide": "phrase"}])
+    assert {"tone", "guide", "turbo", "studio"} <= set(check.needs(edit, data))
     assert check.recommended({"mode": "Instrument", "companion": True}, data) == [
         "playback",
         "song",

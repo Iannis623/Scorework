@@ -31,6 +31,7 @@ class Canvas(QWidget):
     zoomRequested = pyqtSignal(float)
     exportRequested = pyqtSignal()
     playRequested = pyqtSignal()
+    insertRequested = pyqtSignal()
     HOTKEYS = (
         "Right-click to add   ·   Drag notes to move   ·   Drag empty space to select"
     )
@@ -40,6 +41,9 @@ class Canvas(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Editable score")
+        self.setAccessibleDescription("Ctrl and left or right selects a note. Enter opens note actions. Insert adds a note.")
+        self.keyboard_note = None
+        self.keyboard_anchor = None
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.area = area
         self.model = model
@@ -253,6 +257,7 @@ class Canvas(QWidget):
                 self.drag(point)
                 self.edge_timer.start()
             return
+        self.keyboard_note = None
         self.update_hover(point)
 
     def scrolled(self):
@@ -266,6 +271,9 @@ class Canvas(QWidget):
 
     def refresh_hover(self):
         if self.origin is not None or self.context or not self.isVisible():
+            return
+        if self.keyboard_note in self.model.selection:
+            self.show_hint()
             return
         pt = QCursor.pos()
         viewport = self.area.viewport()
@@ -407,6 +415,7 @@ class Canvas(QWidget):
     def mousePressEvent(self, event):
         if event.button() not in (LEFT, RIGHT) or not self.map:
             return
+        self.keyboard_note = self.keyboard_anchor = None
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         QToolTip.hideText()
         pt = self.position(event)
@@ -670,6 +679,43 @@ class Canvas(QWidget):
                 return True
         return super().eventFilter(obj, e)
 
+    def select_adjacent(self, direction, extend=False):
+        if not self.map or not self.model.notes:
+            self.hint.emit("Press Insert to add a note.")
+            return
+        notes = sorted(self.model.notes.values(), key=sm.note_order)
+        ids = [note["id"] for note in notes]
+        selected = self.model.selection
+        current = self.keyboard_note
+        if current not in selected or current not in ids:
+            choices = [n for n in ids if n in selected]
+            current = (choices[-1] if direction > 0 else choices[0]) if choices else None
+        if current:
+            start = ids.index(current)
+            idx = sm.limit(start + direction, 0, len(notes)-1)
+        else:
+            at = self.section.tick if self.section else self.playhead
+            if at is None:
+                top = self.area.verticalScrollBar().value() / self.scale
+                bar = self.map.rows[self.map.row_at(top + 24)].start
+                at = self.model.data["bars"][bar]["at"]
+            idx = next((i for i,n in enumerate(notes) if n["at"] >= at), len(notes)-1)
+            if direction < 0 and notes[idx]["at"] > at:
+                idx = max(0, idx-1)
+        if not extend or self.keyboard_anchor not in selected:
+            self.keyboard_anchor = current if extend and current else ids[idx]
+        start, end = sorted([ids.index(self.keyboard_anchor), idx])
+        self.keyboard_note = ids[idx]
+        self.model.selection = set(ids[start:end+1])
+        self.section = self.pointer = self.hovered = self.last_rect = None
+        head = self.map.by_id[self.keyboard_note][0]
+        self.area.ensureVisible(round(head.x*self.scale), round(head.y*self.scale), 45, 50)
+        self.focusBar.emit(head.bar)
+        detail = self.selection_info()
+        self.setAccessibleDescription(detail)
+        self.hint.emit(detail)
+        self.update()
+
     def keyPressEvent(self, e):
         key = e.key()
         ctrl = bool(e.modifiers() & CTRL)
@@ -696,6 +742,10 @@ class Canvas(QWidget):
             self.exportRequested.emit()
         elif key == KEY.Key_Space:
             self.playRequested.emit()
+        elif key == KEY.Key_Insert:
+            self.insertRequested.emit()
+        elif ctrl and key in (KEY.Key_Left, KEY.Key_Right):
+            self.select_adjacent(-1 if key == KEY.Key_Left else 1, shift)
         elif key in (KEY.Key_Left, KEY.Key_Right) and self.model.selection:
             dt = (-1 if key == KEY.Key_Left else 1) * self.grid
             moves = self.model.moved(dt, 0)
@@ -704,7 +754,8 @@ class Canvas(QWidget):
         elif key in (KEY.Key_Up, KEY.Key_Down) and self.model.selection:
             amount = (1 if key == KEY.Key_Up else -1) * (12 if shift else 1)
             self.do("Transpose", lambda: self.model.transpose(amount))
-        elif key == KEY.Key_Menu and self.model.selection:
+        elif (key in (KEY.Key_Menu, KEY.Key_Return, KEY.Key_Enter)
+              or (shift and key == KEY.Key_F10)) and self.model.selection:
             head = self.map.by_id[self.model.events()[0]["id"]][0]
             self.open_menu(
                 self.mapToGlobal((QPointF(head.x, head.y) * self.scale).toPoint())

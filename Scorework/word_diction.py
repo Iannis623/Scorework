@@ -285,7 +285,7 @@ def spelling(cut, lex, dictionary):
                 )
                 if not re.fullmatch(r"[a-z']+", folded):
                     raise ValueError(
-                        "Choose this word's language in Review timing or type its sound in Sing as using English letters."
+                        "Choose this word's language in Voice and mix settings or type its sound in Sing as using English letters."
                     )
                 values.append(folded)
         return " ".join(values)

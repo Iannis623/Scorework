@@ -167,7 +167,7 @@ class Adjust(QDialog):
         self.apply.setAutoDefault(False)
         self.apply.clicked.connect(self.accept)
         self.apply.setToolTip(
-            "Keep these controls with this word. Use these cuts to render later."
+            "Keep these controls with this word. Choose Apply timing before rendering."
         )
         bottom.addWidget(self.apply)
         stack.addLayout(bottom)

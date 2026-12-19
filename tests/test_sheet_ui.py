@@ -2,9 +2,10 @@
 
 import os, tempfile, sys, runpy, traceback, json
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.update(QT_QPA_PLATFORM="offscreen", SDL_AUDIODRIVER="dummy")
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QComboBox
 from PyQt6.QtTest import QTest
 from PyQt6.QtCore import QTimer, Qt, QPoint
 
@@ -150,6 +151,32 @@ def run():
     QTest.qWait(250)
     shot("sheet-small")
     log("small", w.size(), w.minimumSizeHint(), c.size())
+    assert e.export.geometry().right() <= e.width()
+    c.setFocus()
+    control = Qt.KeyboardModifier.ControlModifier
+    QTest.keyClick(c, Qt.Key.Key_Right, control)
+    assert len(d.selection) == 1 and "Bar" in c.accessibleDescription()
+    QTest.keyClick(c, Qt.Key.Key_Right, control | Qt.KeyboardModifier.ShiftModifier)
+    assert len(d.selection) == 2
+    QTest.keyClick(c, Qt.Key.Key_Return)
+    assert c.context and any(a.text() == "Connect with a slur" for a in c.context.actions())
+    c.context.close()
+    QTest.keyClick(c, Qt.Key.Key_Escape)
+    count = len(d.notes)
+
+    def add_by_keyboard():
+        dialog = app.activeModalWidget()
+        fields = {v.accessibleName():v for v in dialog.findChildren(QComboBox)}
+        fields["Pitch"].setCurrentText("F5")
+        dialog.accept()
+
+    QTimer.singleShot(60, add_by_keyboard)
+    QTest.keyClick(c, Qt.Key.Key_Insert)
+    assert len(d.notes) == count + 1 and sm.note_name(d.events()[0]) == "F5"
+    QTest.keyClick(c, Qt.Key.Key_Z, control)
+    assert len(d.notes) == count
+    QTest.keyClick(c, Qt.Key.Key_Escape)
+    e.area.verticalScrollBar().setValue(0)
     w.resize(1214, 850)
     QTest.qWait(250)
     # Right-click at beat 2 and beat 3 on an empty treble staff.
@@ -232,7 +259,9 @@ def run():
     rows = d.snapshot()
     w.filesBtn.click()
     assert w.viewer.currentIndex() == 1
-    w.filesBtn.click()
+    assert w.filesBtn.isChecked() and not w.sheetNav.isChecked()
+    w.sheetNav.click()
+    assert w.sheetNav.isChecked() and not w.filesBtn.isChecked()
     assert w.viewer.currentWidget() == e and c.model.history
     w.sheetBtn.click()
     QTest.qWait(500)
@@ -256,6 +285,26 @@ def run():
     assert w.player.run
     w.player.pause()
     log("seek active", w.player.pos)
+    # A model can disappear between editing the sheet and listening to it.
+    # Cancel in all three entry points before any rendering or downloads.
+    missing = ui["model_store"].inventory(ui["APP"])
+    missing["playback"]["state"] = "missing"
+    requested = []
+    def cancel_setup():
+        window = app.activeModalWidget()
+        if window:
+            requested.append(getattr(window, "request", None))
+            window.reject()
+    before_setup = d.snapshot()
+    with patch.object(ui["model_store"], "inventory", return_value=missing), \
+            patch.object(ui["setup_dialog"].ModelDialog, "run") as download:
+        for action in (e.listen.click, e.export.click, lambda:w.openMixer(focus_sheet=True)):
+            QTimer.singleShot(60, cancel_setup)
+            action()
+        assert not download.called
+    assert requested == [(name, ("playback",)) for name in
+                         ("Preview sheet", "Export sheet", "Play the score in the mixer")], requested
+    assert not e.work and d.snapshot() == before_setup and not w.player.run
     e.listen.click()
     wait(lambda: w.player.run and e.last_preview)
     QTest.qWait(450)
@@ -271,6 +320,11 @@ def run():
             wait(lambda: m.loaded)
             assert m.mode == "sheet" and not m.playing and m.blend.value() == 100
             assert len(m.parts) == 1
+            assert not m.levels.isVisible()
+            m.levelsToggle.click()
+            assert m.levels.isVisible() and hasattr(m, "compact_position")
+            m.levelsToggle.click()
+            assert not m.levels.isVisible()
             assert any(
                 "Edited bar 1" in m.jump.itemText(i) for i in range(m.jump.count())
             )
@@ -332,6 +386,9 @@ def run():
         note = c.model.events()[0]
         assert note["at"] == c.model.data["bars"][23]["at"] + offset
         assert (note["step"], note["alter"]) == (38, alter)
+    w.sheetError("Unable to read notation.")
+    assert w.viewer.currentWidget() == w.scroll
+    assert w.status.text().startswith("Showing the original PDF.")
     log("success")
 
 

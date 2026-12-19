@@ -7,11 +7,13 @@ import platform_support as host
 from pathlib import Path
 
 import model_store as store
+import studio_ui as ui
 import requirements_check as check
 from PyQt6.QtCore import QProcess, Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -63,13 +65,28 @@ def button(text, fn, style="ghost"):
     return item
 
 
+def require(parent, action, packs):
+    """Route nested pages through the desktop's live inventory and installer."""
+    current = parent
+    while current is not None:
+        if hasattr(current, "requestModels"):
+            return current.requestModels(parent, action, packs)
+        current = current.parentWidget()
+    # Standalone widgets can also be hosted without the desktop installer.
+    return True
+
+
 class ModelDialog(QDialog):
-    def __init__(self, parent, root, key=None):
+    def __init__(self, parent, root, key=None, *, request=None, alternative=None, optional=()):
         super().__init__(parent)
         self.root = root
+        self.request = request
+        self.optional = frozenset(optional)
+        self.use_alternative = False
         self.setWindowTitle("Scorework · Models and setup")
         self.setMinimumSize(720, 470)
-        self.resize(930, 640)
+        screen = self.screen().availableGeometry()
+        self.resize(min(930, screen.width()-48), min(640, screen.height()-60))
         self.proc = None
         self.cancelled = False
         self.rows = {}
@@ -77,7 +94,7 @@ class ModelDialog(QDialog):
             QDialog { background: #12141b }
             QTreeWidget { background: #1b1e29; border: 1px solid #34394a; border-radius: 12px;
                           padding: 7px; outline: 0; font-size: 13px }
-            QTreeWidget::item { padding: 6px 5px }
+            QTreeWidget:focus { border-color:#8cebcf }\n            QTreeWidget::item { padding: 6px 5px }
             QTreeWidget::item:hover { background: #292e3d }
             QTreeWidget::item:selected { background: #383151; color: #eee8ff }
             QFrame#details { background: #1b1e29; border: 1px solid #34394a; border-radius: 12px }
@@ -92,7 +109,9 @@ class ModelDialog(QDialog):
         box.setContentsMargins(21, 18, 21, 15)
         box.setSpacing(12)
         top = QHBoxLayout()
-        top.addWidget(label("Models and setup", "head"))
+        title = label("Install missing models" if request else "Models and setup", "head")
+        title.setWordWrap(False)
+        top.addWidget(title)
         top.addStretch()
         self.summary = label("", "green")
         top.addWidget(self.summary)
@@ -113,7 +132,18 @@ class ModelDialog(QDialog):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         header.resizeSection(1, 106)
         self.list.setMaximumWidth(360)
-        content.addWidget(self.list, 4)
+        self.list.setAccessibleName("Model packs and setup")
+        self.catalog = QWidget()
+        library = QVBoxLayout(self.catalog)
+        library.setContentsMargins(0, 0, 0, 0)
+        self.search = ui.search_field("Search models and tasks…")
+        self.search.textChanged.connect(self.filter)
+        library.addWidget(self.search)
+        library.addWidget(self.list, 1)
+        self.no_results = label("No matching packs. Try a shorter search.")
+        self.no_results.hide()
+        library.addWidget(self.no_results)
+        content.addWidget(self.catalog, 4)
         self.add_row("computer", "This computer")
         for group, names in (("Quick setup", tuple(store.WORKFLOWS)), *GROUPS):
             heading = QTreeWidgetItem(self.list, [group.upper()])
@@ -156,7 +186,13 @@ class ModelDialog(QDialog):
         scroll.setWidget(inner)
         self.scroll = scroll
         body.addWidget(scroll, 1)
+        self.extras = QCheckBox("Include optional models")
+        self.extras.setChecked(True)
+        self.extras.setVisible(bool(self.optional))
+        self.extras.toggled.connect(self.changed)
+        body.addWidget(self.extras)
         self.log = QPlainTextEdit()
+        self.log.setAccessibleName("Installation and verification details")
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(120)
         self.log.setMaximumHeight(84)
@@ -172,22 +208,145 @@ class ModelDialog(QDialog):
         self.retire = button("Move aside…", self.move_aside)
         self.restore = button("Restore…", self.bring_back)
         self.folder = button("Folder", self.open_folder)
-        self.cancel = button("Cancel", self.stop)
+        self.cancel = button("Stop installation" if request else "Cancel", self.stop)
         self.cancel.hide()
-        for w in (self.action, self.folder, self.retire, self.restore, self.cancel):
-            actions.addWidget(w)
-        actions.addStretch()
-        body.addLayout(actions)
         bottom = QHBoxLayout()
-        bottom.addWidget(label("Processing stays local. Only installation needs downloads."), 1)
         self.refresh = button("Refresh", self.rescan)
         self.done_btn = button("Done", self.accept)
-        bottom.addWidget(self.refresh)
-        bottom.addWidget(self.done_btn)
+        self.alternative = button(alternative or "", self.continue_without)
+        self.alternative.setVisible(bool(alternative))
+        if request:
+            body.addWidget(label("No recordings are uploaded."))
+            bottom.addWidget(self.done_btn)
+            bottom.addStretch()
+            bottom.addWidget(self.alternative)
+            bottom.addWidget(self.action)
+            bottom.addWidget(self.cancel)
+            # The full model manager owns folder, retirement and restore.
+            for w in (self.folder, self.retire, self.restore, self.refresh):
+                w.setParent(self)
+                w.hide()
+        else:
+            for w in (self.action, self.folder, self.retire, self.restore, self.cancel):
+                actions.addWidget(w)
+            actions.addStretch()
+            body.addLayout(actions)
+            bottom.addWidget(label("Processing stays local. Only installation needs downloads."), 1)
+            bottom.addWidget(self.refresh)
+            bottom.addWidget(self.done_btn)
+            self.alternative.setParent(self)
+            self.alternative.hide()
         box.addLayout(bottom)
         self.list.currentItemChanged.connect(self.changed)
         self.rescan()
         self.list.setCurrentItem(self.rows.get(key, self.rows["computer"]))
+        if request:
+            self.catalog.hide()
+            self.summary.hide()
+            self.refresh.hide()
+            self.setMinimumSize(450, 340)
+            self.resize(min(600, screen.width()-48), min(590, screen.height()-65))
+            self.setWindowTitle("Models needed · " + request[0])
+            self.done_btn.setText("Cancel")
+            self.done_btn.clicked.disconnect()
+            self.done_btn.clicked.connect(self.reject)
+            self.done_btn.setDefault(True)
+            self.done_btn.setFocus()
+        else:
+            self.search.setFocus()
+
+    def continue_without(self):
+        self.use_alternative = True
+        self.reject()
+
+    def filter(self, text):
+        first = group = None
+        words = text.casefold().split()
+        for i in range(self.list.topLevelItemCount()):
+            row = self.list.topLevelItem(i)
+            key = row.data(0, Qt.ItemDataRole.UserRole)
+            if not key:
+                group = row
+                row.setHidden(True)
+                continue
+            description = " ".join((key, row.text(0), row.toolTip(0), group.text(0) if group else ""))
+            hidden = not all(word in description.casefold() for word in words)
+            row.setHidden(hidden)
+            if not hidden:
+                if group:
+                    group.setHidden(False)
+                if first is None:
+                    first = row
+        self.no_results.setVisible(first is None)
+        if first and (not self.list.currentItem() or self.list.currentItem().isHidden()):
+            self.list.setCurrentItem(first)
+        self.scroll.parentWidget().setVisible(first is not None)
+
+    def requested(self):
+        return tuple(k for k in self.request[1] if self.extras.isChecked() or k not in self.optional)
+
+    def request_info(self):
+        action, packs = self.request
+        missing = [k for k in check.missing(packs, self.data) if self.data["models"][k]["state"] != "blocked"]
+        todo = [k for k in missing if k not in self.optional or self.extras.isChecked()]
+        extras = [k for k in missing if k in self.optional]
+        # If every missing pack is optional, the footer already offers a
+        # direct way to skip the whole group.
+        self.extras.setVisible(bool(extras) and len(extras) != len(missing))
+        if extras:
+            size = store.size_text(sum(store.installed_size(k) for k in extras))
+            self.extras.setText(f"Include optional models  ·  {size}")
+            self.extras.setToolTip("Clear this to continue with the required models only.")
+        self.heading.setText(action)
+        self.folder.hide()
+        if action == "Edit vocals":
+            self.about.setText("To change the singing, install these local models. You can edit "
+                               "and save the lyrics without downloading anything.")
+        else:
+            self.about.setText("Review the terms below. Scorework will download the selected files "
+                               "and resume this task. Your edits stay open.")
+        self.info.setText("")
+        self.terms.setText("")
+        if not todo:
+            self.meta.setText("All required models are ready.")
+            self.about.setText("You can continue now.")
+            self.action.setText("Continue")
+            return
+        total_bytes = sum(store.installed_size(k) for k in todo)
+        total = store.size_text(total_bytes)
+        self.meta.setText(f"{len(todo)} missing pack" + ("s" if len(todo) > 1 else "") +
+                          "  ·  " + total + " plus supporting libraries")
+        rows = []
+        for k in sorted(todo, key=lambda key: key in self.optional):
+            pack = store.CATALOG[k]
+            prefix = "Optional  ·  " if k in self.optional else ""
+            rows.append(f'{prefix}<b>{html.escape(pack["title"])}</b>  ·  {store.size_text(store.installed_size(k))}'
+                        f'  ·  <a style="color:#c6acff" href="{html.escape(pack["terms"])}">'
+                        f'{html.escape(pack["license"])}</a><br>{html.escape(pack["about"])}')
+        self.terms.setText("<br><br>".join(rows))
+        self.action.setText("Install and continue")
+        problem = next((k for k in todo if self.data["models"][k]["state"] == "incomplete"), None)
+        if problem:
+            self.info.setText(store.CATALOG[problem]["title"] +
+                              " has damaged or incomplete files. Check the files in Models before retrying.")
+            self.action.setText("Check files…")
+        elif "song" in todo and self.compatibility("song"):
+            self.info.setText(self.compatibility("song"))
+            self.action.setEnabled(False)
+        elif not host.interpreter(self.root).is_file():
+            self.info.setText("The audio worker is missing. Run the Scorework installer first.")
+            self.action.setEnabled(False)
+        else:
+            try:
+                free = shutil.disk_usage(self.root if self.root.is_dir() else Path.home()).free
+            except OSError:
+                # The installer also checks space at the actual destination.
+                return
+            if free < total_bytes:
+                self.info.setText(
+                    f"Only {store.size_text(free)} free. Make room for {total} and temporary files."
+                )
+                self.action.setEnabled(False)
 
     def add_row(self, key, title):
         row = QTreeWidgetItem(self.list, [title, ""])
@@ -312,6 +471,11 @@ class ModelDialog(QDialog):
         self.retire.setVisible(False)
         self.restore.setVisible(False)
         self.folder.setVisible(True)
+        if self.request:
+            self.request_info()
+            self.info.setVisible(bool(self.info.text()))
+            self.terms.setVisible(bool(self.terms.text()))
+            return
         if key in store.WORKFLOWS:
             self.workflow(key)
             return
@@ -419,6 +583,19 @@ class ModelDialog(QDialog):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def activate(self):
+        if self.request:
+            todo = [k for k in check.missing(self.requested(), self.data) if self.data["models"][k]["state"] != "blocked"]
+            problem = next((k for k in todo if self.data["models"][k]["state"] == "incomplete"), None)
+            if problem:
+                repair = ModelDialog(self, self.root, problem)
+                repair.exec()
+                repair.deleteLater()
+                self.rescan()
+            elif todo:
+                self.run(["--models", ",".join(todo)])
+            else:
+                self.accept()
+            return
         key = self.key()
         if key == "computer":
             self.run(["--doctor", "--json"])
@@ -510,6 +687,9 @@ class ModelDialog(QDialog):
     def busy(self, active):
         for w in (
             self.list,
+            self.search,
+            self.alternative,
+            self.extras,
             self.refresh,
             self.done_btn,
             self.action,
@@ -519,8 +699,18 @@ class ModelDialog(QDialog):
         ):
             w.setEnabled(not active)
         self.progress.setVisible(active)
+        if self.request:
+            self.done_btn.setVisible(not active)
+            self.action.setVisible(not active)
+            self.alternative.setVisible(not active and bool(self.alternative.text()))
         self.cancel.setVisible(active)
         self.cancel.setEnabled(active)
+        if self.request:
+            if active:
+                self.cancel.setText("Stop installation")
+                self.cancel.setFocus()
+            else:
+                self.done_btn.setFocus()
 
     def run(self, args):
         if self.proc:
@@ -584,6 +774,16 @@ class ModelDialog(QDialog):
                 except (ValueError, KeyError, TypeError, AttributeError):
                     self.log.appendPlainText("Could not read the file check.")
             self.rescan()
+        if self.request:
+            if not code and not self.cancelled and not check.missing(self.requested(), self.data):
+                self.accept()
+                return
+            if self.action.text() == "Install and continue":
+                self.action.setText("Retry installation")
+                self.about.setText(
+                    ("Installation stopped." if self.cancelled else "Installation didn’t finish.")
+                    + " Your work is still open. Retry to install the remaining files."
+                )
         if self.cancelled:
             self.log.appendPlainText("Cancelled. Completed packs stay available.")
         elif code:
@@ -599,6 +799,8 @@ class ModelDialog(QDialog):
             return
         self.cancelled = True
         self.cancel.setEnabled(False)
+        if self.request:
+            self.cancel.setText("Stopping…")
         p = self.proc
         pid = p.processId()
         if not pid:

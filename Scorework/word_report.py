@@ -7,6 +7,7 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QHeaderView,
     QDialog,
+    QWidget,
     QVBoxLayout,
     QHBoxLayout,
     QTableWidgetItem,
@@ -15,6 +16,8 @@ from PyQt6.QtWidgets import (
 
 from word_dialog import button, note, table
 from word_wave import time_text
+import setup_dialog
+import studio_ui as ui
 import word_audit
 import word_edits
 import word_fit
@@ -45,8 +48,9 @@ def describe(result):
 class EditReport(QDialog):
     def __init__(self, parent, session, name, app, interpreter, script, selected=None):
         super().__init__(parent)
-        self.setWindowTitle("Scorework  ·  Edit review")
-        self.resize(933, 516)
+        self.setWindowTitle("Review edits")
+        screen = self.screen().availableGeometry()
+        self.resize(min(935, screen.width() - 45), min(580, screen.height() - 60))
         self.session = session
         self.name = name
         self.interpreter = interpreter
@@ -75,18 +79,18 @@ class EditReport(QDialog):
         self.title = note(name + "   ·   " + data["base"])
         self.title.setObjectName("head")
         head.addWidget(self.title, 1)
-        self.recheck = button("Check saved audio", self.check, "primary")
+        self.recheck = button("Check saved audio", self.check, "ghost")
         self.recheck.setToolTip(
             "Verify every frame. Run a second local recognition and speaker check when available. May take several minutes on CPU."
         )
         head.addWidget(self.recheck)
         layout.addLayout(head)
         self.status = note(
-            "Select a line to inspect how it sounded in the render. Check the saved audio for a second opinion."
+            "Select a change to listen to it. Check saved audio runs a second check on the finished mix."
         )
         layout.addWidget(self.status)
         self.grid = table(
-            ["At", "Change", "Mix", "Recheck", "EQ fit", "Voice", "Context", "Level Δ"]
+            ["Time", "Change", "Mix", "Recheck", "EQ fit", "Voice", "Context", "Level Δ"]
         )
         self.grid.setAccessibleName("Checks on edited words and pitches")
         self.grid.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -112,14 +116,37 @@ class EditReport(QDialog):
         for i in range(len(self.changes)):
             self.fill(i)
         layout.addWidget(self.grid, 1)
+        self.overview = note("")
+        layout.addWidget(self.overview)
+        panel = QWidget()
+        explanation = QVBoxLayout(panel)
+        explanation.setContentsMargins(2, 0, 8, 2)
         self.details = note("")
-        layout.addWidget(self.details)
+        self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        explanation.addWidget(self.details)
+        explanation.addWidget(ui.rule())
+        explanation.addWidget(note(
+            "Mix and Recheck use local speech recognition. EQ fit measures the vocal tone during "
+            "rendering with WavLM. Voice compares the saved word with the original using WeSpeaker "
+            "and needs at least 0.37 seconds. Context includes nearby singing. The scores are cosine "
+            "similarities and depend on length and harmonies. Level Δ shows the average change in "
+            "volume over 100 ms intervals."
+        ))
+        self.analysis = ui.scroll(panel)
+        self.analysis.setMaximumHeight(175)
+        self.analysis.setAccessibleName("Voice and mix details")
+        self.disclosure = ui.Disclosure("Voice and mix details", self.analysis)
+        self.disclosure.toggled.connect(self.show_metrics)
+        self.show_metrics(False)
+        layout.addWidget(self.disclosure)
+        layout.addWidget(self.analysis)
+        layout.addWidget(ui.rule())
         self.retake = button("Retake word", self.retry)
         self.retake.setToolTip(
-            "Reopen this word in Review timing. Try a new delivery while keeping other changes from this version."
+            "Reopen this word in Timing and preview. Try a new delivery while keeping other changes from this version."
         )
         self.grid.currentCellChanged.connect(self.select)
-        self.grid.cellDoubleClicked.connect(self.jump)
+        self.grid.cellActivated.connect(self.jump)
         self.grid.setCurrentCell(
             selected
             if type(selected) is int and 0 <= selected < len(self.changes)
@@ -127,25 +154,22 @@ class EditReport(QDialog):
             1,
         )
         self.grid.selectRow(self.grid.currentRow())
-        layout.addWidget(
-            note(
-                "Mix and Recheck are local Whisper checks. Check means the requested text was unconfirmed. "
-                "EQ fit uses WavLM during rendering. Voice and Context use WeSpeaker on saved vocals. "
-                "Context includes unchanged singing. Cosines depend on the words, length and harmonies. They are not percentages."
-            )
-        )
         row = QHBoxLayout()
         self.summary = note(
-            "A dash indicates an unavailable check. Voice needs at least 0.37 seconds."
+            "“Check” means the words weren’t confirmed. A dash means no result."
         )
         row.addWidget(self.summary, 1)
         row.addWidget(button("Close", self.reject))
         row.addWidget(self.retake)
-        row.addWidget(button("Go to cut", self.jump, "primary"))
+        row.addWidget(button("Jump to word", self.jump, "primary"))
         layout.addLayout(row)
         cached = word_audit.saved(session, name, app)
         if cached:
             self.complete(cached)
+
+    def show_metrics(self, visible):
+        for column in range(4, self.grid.columnCount()):
+            self.grid.setColumnHidden(column, not visible)
 
     def fill(self, i):
         p = self.changes[i]
@@ -186,6 +210,10 @@ class EditReport(QDialog):
         p = self.changes[i]
         self.retake.setVisible(self.can_retake and not p.get("pitch_only"))
         a, b = word_edits.audible_span(p)
+        self.overview.setText(
+            f"{time_text(a)} – {time_text(b)}    ·    {self.grid.item(i, 1).text()}"
+        )
+        self.analysis.verticalScrollBar().setValue(0)
         status = [time_text(a) + " – " + time_text(b), f"{b - a:.3f} s"]
         if p.get("applied_ms"):
             status.append(word_edits.rhythm_label(p["applied_ms"]))
@@ -386,6 +414,11 @@ class EditReport(QDialog):
         if self.process is not None:
             self.stop()
             self.status.setText("Review stopped. The saved audio is unchanged.")
+            return
+        packs = ["review"]
+        if any(word_edits.check_english(p) for p in self.changes):
+            packs.append("lyrics")
+        if not setup_dialog.require(self, "Check saved audio", packs):
             return
         self.status.setText("Starting the local check…")
         self.recheck.setText("Stop check")

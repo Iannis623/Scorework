@@ -14,6 +14,7 @@ APP = Path.home() / ".local/share/scorework"
 # Be explicit about dependencies. Every new test belongs to the core suite
 # unless it deliberately uses real installed files.
 ASSET_TESTS = {
+    "test_model_install_ui": "Studio words and a CMUdict cache fixture",
     "test_mixer": "TimGM6mb",
     "test_performance": "FluidR3 and the note singer",
     "test_sheet_ui": "TimGM6mb",
@@ -95,14 +96,19 @@ def run():
             and libs.is_dir()
         ):
             (local / "env/lib").symlink_to(libs, target_is_directory=True)
+        # A regular desktop worker keeps Pyphen in its own song-libs folder.
+        # The lightweight CI interpreter includes it in site-packages already.
+        song_libs = worker.parent.parent.parent / "song-libs"
+        if song_libs.is_dir() and worker.parent.name == "bin":
+            (local / "song-libs").symlink_to(song_libs, target_is_directory=True)
         if args.suite != "core":
             if not (APP / "models").is_dir():
                 cli.error(
                     "The assets suite requires installed models. Use --suite core on a clean machine."
                 )
-            for folder in ("models", "song-libs"):
-                if (APP / folder).is_dir():
-                    (local / folder).symlink_to(APP / folder, target_is_directory=True)
+            (local / "models").symlink_to(APP / "models", target_is_directory=True)
+            if not (local / "song-libs").exists() and (APP / "song-libs").is_dir():
+                (local / "song-libs").symlink_to(APP / "song-libs", target_is_directory=True)
         env = dict(
             os.environ,
             HOME=tmp,

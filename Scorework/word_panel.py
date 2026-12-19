@@ -6,6 +6,8 @@ import io
 import json
 import math
 from pathlib import Path
+import setup_dialog
+import studio_ui as ui
 import sys
 import wave
 
@@ -127,7 +129,19 @@ class Timeline(QWidget):
         self.setMinimumSize(420, 122)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName("Clip waveform and edited intervals")
-        self.setToolTip("Click to jump. Drag to scrub.")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setToolTip("Click to jump, drag to scrub or use the arrow keys to seek.")
+        self.setAccessibleDescription(self.toolTip())
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home, Qt.Key.Key_End):
+            step = 0.05 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 0.25
+            target = {Qt.Key.Key_Home: 0, Qt.Key.Key_End: self.duration, Qt.Key.Key_Left: self.current-step,
+                      Qt.Key.Key_Right: self.current+step}[key]
+            self.seek.emit(max(0., min(self.duration, target)))
+        else:
+            super().keyPressEvent(event)
 
     def seek_at(self, x):
         self.seek.emit(
@@ -146,7 +160,8 @@ class Timeline(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         box = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        p.setPen(QColor("#343948"))
+        p.setPen(QPen(QColor("#8cebcf" if self.hasFocus() else "#343948"),
+                      2 if self.hasFocus() else 1))
         p.setBrush(QColor("#1a1e29"))
         p.drawRoundedRect(box, 10, 10)
         width = self.width() - 24
@@ -208,6 +223,7 @@ class ClipPlayer(QDialog):
         mix_balance=None,
     ):
         super().__init__(parent)
+        self.session_folder = Path(getattr(parent, "session", Path.home()))
         self.setObjectName("clipPlayer")
         self.setWindowTitle("Scorework  ·  Compare clip")
         self.resize(728, 352)
@@ -324,6 +340,7 @@ class ClipPlayer(QDialog):
         heading.addWidget(self.time)
         layout.addLayout(heading)
         self.timeline = Timeline(self.duration, regions)
+        self.timeline.setMaximumHeight(205)
         self.timeline.focus = self.focus
         self.timeline.seek.connect(self.jump)
         layout.addWidget(self.timeline, 1)
@@ -343,7 +360,10 @@ class ClipPlayer(QDialog):
         versions.addWidget(self.vocals)
         layout.addLayout(versions)
         if self.profiles:
-            row = QHBoxLayout()
+            self.mix_options = QWidget()
+            self.mix_toggle = ui.Disclosure("Mix and voice settings", self.mix_options)
+            row = QHBoxLayout(self.mix_options)
+            row.setContentsMargins(0, 0, 0, 0)
             label = QLabel("Mix for this word")
             row.addWidget(label)
             self.balance_group = QButtonGroup(self)
@@ -358,7 +378,7 @@ class ClipPlayer(QDialog):
                         "smooth": "Soften vocal overtones that stand out against the instruments.",
                         "music": "Tuck the voice further into the music. Listen for quieter syllables.",
                     }[mode]
-                    + " Changes the Mix setting in Review timing. Use these cuts to keep it."
+                    + " Changes the Mix setting in Timing and preview. Apply timing to keep it."
                 )
                 self.balance_buttons[mode] = control
                 self.balance_group.addButton(control)
@@ -371,12 +391,11 @@ class ClipPlayer(QDialog):
             )
             row.addWidget(self.adjust)
             QShortcut(QKeySequence("T"), self, activated=self.adjust.click)
-            layout.addLayout(row)
             QShortcut(QKeySequence("M"), self, activated=self.next_balance)
         actions = QHBoxLayout()
-        self.play = button("Play", self.toggle, True)
+        self.play = ui.decorate(button("Play", self.toggle, True), "play", dark=True)
         self.play.setMinimumWidth(94)
-        self.restart = button("Restart", self.rewind)
+        self.restart = ui.decorate(button("Restart", self.rewind), "again")
         self.loop = QComboBox()
         self.loop.setAccessibleName("Repeat region")
         self.loop.addItems(
@@ -404,13 +423,11 @@ class ClipPlayer(QDialog):
         self.save.setToolTip(
             "Save the current mix or vocals, or a comparison. A word loop saves only that section, once."
         )
-        actions.addWidget(self.save)
         actions.addStretch()
         actions.addWidget(self.match)
-        actions.addStretch()
         actions.addWidget(self.loop)
-        actions.addWidget(button("Close", self.reject))
         layout.addLayout(actions)
+        layout.addWidget(ui.rule())
         if self.takes:
             row = QHBoxLayout()
             self.draft = QLabel(
@@ -420,8 +437,8 @@ class ClipPlayer(QDialog):
             )
             self.draft.setTextFormat(Qt.TextFormat.PlainText)
             self.draft.setObjectName("sub")
-            row.addWidget(self.draft)
-            row.addStretch()
+            self.draft.setWordWrap(True)
+            row.addWidget(self.draft, 1)
             if self.variants:
                 self.try_record = button("Try recording…", self.recording_menu)
                 self.try_record.setToolTip(
@@ -438,6 +455,9 @@ class ClipPlayer(QDialog):
             row.addWidget(self.use)
             layout.addLayout(row)
             self.resize(774, 477)
+        if self.profiles:
+            layout.addWidget(self.mix_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+            layout.addWidget(self.mix_options)
         if data.get("audit_request") and "isolated" in data:
             row = QHBoxLayout()
             self.audit = button("Check clip", self.check)
@@ -465,7 +485,11 @@ class ClipPlayer(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setObjectName("sub")
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
+        footer = QHBoxLayout()
+        footer.addWidget(self.status, 1)
+        footer.addWidget(self.save)
+        footer.addWidget(button("Done", self.reject))
+        layout.addLayout(footer)
         for key, cb in (
             ("Space", self.toggle),
             ("R", self.rewind),
@@ -568,7 +592,7 @@ class ClipPlayer(QDialog):
             label,
             gains,
         )
-        accepted = dialog.exec()
+        accepted = ui.present(dialog, "Voice settings")
         dialog.deleteLater()
         if accepted and dialog.values != dialog.start_values:
             option = self.variant(self.selected) if self.takes else (None, None)
@@ -694,7 +718,7 @@ class ClipPlayer(QDialog):
         except (ValueError, KeyError, wave.Error, EOFError):
             self.status.setText("Could not read the selected passage.")
             return
-        root = Path(getattr(self.parent(), "session", Path.home()))
+        root = self.session_folder
         name = "Vocals" if layer else "Mix"
         number = self.first + self.focus + 1
         suffix = ""
@@ -858,13 +882,10 @@ class ClipPlayer(QDialog):
                 if self.open_controls and self.profiles:
                     self.open_controls = False
                     QTimer.singleShot(0, self.tune)
-                self.status.setText(
-                    "Space plays or pauses. "
-                    + (
-                        "A plays the recording, U the previous mix. B and C compare takes. "
-                        if self.alternative
-                        else "A, U and B switch at the same time. "
-                    )
+                self.status.setText("Switch versions to compare the same moment. Space plays or pauses.")
+                self.status.setToolTip(
+                    "A for original, U for before the edit, B for the new version. "
+                    + ("C for an alternate take. " if self.alternative else "")
                     + ("M switches mixes. T fine-tunes. " if self.profiles else "")
                     + "V toggles vocals. L matches levels."
                 )
@@ -876,7 +897,9 @@ class ClipPlayer(QDialog):
                     f"{time_text(self.offset + position)}   ·   {self.duration:.2f} s"
                 )
                 self.playing = msg["playing"]
-                self.play.setText("Pause" if self.playing else "Play")
+                if self.play.text() != ("Pause" if self.playing else "Play"):
+                    self.play.setText("Pause" if self.playing else "Play")
+                    ui.decorate(self.play, "pause" if self.playing else "play", dark=True)
 
     def finished_worker(self, *args):
         if self.closed:
@@ -1055,7 +1078,7 @@ class ClipPlayer(QDialog):
         )
         done = button("Close", report.accept)
         box.addWidget(done, 0, Qt.AlignmentFlag.AlignRight)
-        report.exec()
+        ui.present(report, "Lyric checks")
         report.deleteLater()
 
     def cancel_check(self):
@@ -1073,6 +1096,12 @@ class ClipPlayer(QDialog):
         data = self.checked_data()
         if data.get("audit"):
             self.show_readings(data)
+            return
+        packs = ["review"]
+        request = data["audit_request"]
+        if any(word_edits.check_english(p) for p in request.get("changes", [request])):
+            packs.append("lyrics")
+        if not setup_dialog.require(self, "Check the voice and lyrics", packs):
             return
         params = dict(data["audit_request"])
         for key in ("before", "before_voice", "mix", "voice", "isolated"):

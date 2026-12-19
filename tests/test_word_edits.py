@@ -29,6 +29,12 @@ def test_text():
         and "endsomething" in y
     )
     assert we.substitute(text, "ends", "stops", True)[1] == 1
+    positions = we.lead_matches(text, "ends")
+    assert len(positions) == 3 and all(text[a:b] == "ends" for a, b in positions)
+    changed, count = we.substitute(text, "ends", "stops", occurrence=1)
+    assert changed == text.replace("another ends", "another stops") and count == 1
+    assert len(we.lead_matches(text, "a line ends")) == 2 and not we.lead_matches(text, "")
+    assert we.substitute(text, "ends", "stops", occurrence=8) == (text, 0)
     assert we.substitute(text, "another ends", "another one arrives")[1] == 1
     assert we.substitute(text, "line endsomething", "thing")[0].endswith("A thing.\n")
     for replacement in ["", "word\n[00:10]"]:

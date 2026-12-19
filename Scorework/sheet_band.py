@@ -96,7 +96,7 @@ def clocks(root, duration, bpm, measure):
 def source_data(source):
     raw = json.loads(Path(source).read_text())
     if not isinstance(raw, dict) or not isinstance(raw.get("notes"), dict):
-        raise ValueError("This arrangement has no editable instrument events.")
+        raise ValueError("This arrangement has no instrument notes to edit.")
     rate = int(raw.get("sample_rate", 44100))
     length = int(raw.get("frames", 0))
     if rate != 44100 or not 0 < length <= rate * 14400:

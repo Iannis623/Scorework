@@ -258,13 +258,13 @@ def summary(cuts, frames, lex=None):
     high = max(r["level"] for r in results)
     if high == 0:
         if all(c.get("pitch_only") for c in cuts):
-            return "Sheet performance only. Review timing to compare a short clip.", 0
+            return "Sheet performance only. Use Timing and preview to compare a short clip.", 0
         prefix = (
             "Timing fits"
             if count == 1
             else f"{count} changes with similar syllables and stress"
         )
-        return prefix + ". Use Review timing to check pronunciation in a clip.", 0
+        return prefix + ". Use Timing and preview to check pronunciation in a clip.", 0
     indices = [i for i, r in enumerate(results) if r["level"] == high]
     i = max(
         indices,
@@ -276,7 +276,7 @@ def summary(cuts, frames, lex=None):
     word = word if len(word) <= 23 else word[:22] + "…"
     text = f"{prefix}{r['label']} for “{word}”   ·   {r['ms']} ms"
     if r.get("extra_ms"):
-        text += f" of ~{r['target_ms']} ms. Open Review timing to fit the word."
+        text += f" of ~{r['target_ms']} ms. Open Timing and preview to fit the word."
     else:
         text += ". " + r["reason"]
     return text, high
