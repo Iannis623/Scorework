@@ -2,7 +2,7 @@
 
 **Local music transcription, sheet editing and vocal experiments for Windows and Linux.** Import a recording or piano MIDI, edit the notation, then compare the performance with the original on the same timeline.
 
-[**Download Scorework 0.2.0**](https://github.com/Iannis623/Scorework/releases/latest) · [Windows setup](docs/WINDOWS.md) · [Linux setup](docs/INSTALL.md) · [User guide](Scorework/Guide.md) · [Development and tests](CONTRIBUTING.md) · [Model credits](THIRD_PARTY.md)
+[**Download Scorework 0.3.0**](https://github.com/Iannis623/Scorework/releases/latest) · [Windows setup](docs/WINDOWS.md) · [Linux setup](docs/INSTALL.md) · [User guide](Scorework/Guide.md) · [Development and tests](CONTRIBUTING.md) · [Model credits](THIRD_PARTY.md)
 
 ![Scorework showing the editable two-hand piano score for Daybreak, an original demo](docs/images/sheet.png)
 
@@ -10,9 +10,9 @@
 
 | Platform | Download | First launch |
 | --- | --- | --- |
-| Windows 10 or 11 x64 | [Windows setup (.exe)](https://github.com/Iannis623/Scorework/releases/download/v0.2.0/Scorework-0.2.0-Windows-x64.exe) | Double-click the installer with your usual account. Scorework opens after setup. |
-| Ubuntu or Kubuntu x86-64 | [Linux package (.deb)](https://github.com/Iannis623/Scorework/releases/download/v0.2.0/scorework_0.2.0_amd64.deb) | Install in Discover or your software center, then open Scorework from the application menu. |
-| Linux x86-64 per-user setup | [Linux installer (.run)](https://github.com/Iannis623/Scorework/releases/download/v0.2.0/Scorework-0.2.0-Linux-x86_64.run) | In the download folder run `python3 Scorework-0.2.0-Linux-x86_64.run`. |
+| Windows 10 or 11 x64 | [Windows setup (.exe)](https://github.com/Iannis623/Scorework/releases/download/v0.3.0/Scorework-0.3.0-Windows-x64.exe) | Double-click the installer with your usual account. Scorework opens after setup. |
+| Ubuntu or Kubuntu x86-64 | [Linux package (.deb)](https://github.com/Iannis623/Scorework/releases/download/v0.3.0/scorework_0.3.0_amd64.deb) | Install in Discover or your software center, then open Scorework from the application menu. |
+| Linux x86-64 per-user setup | [Linux installer (.run)](https://github.com/Iannis623/Scorework/releases/download/v0.3.0/Scorework-0.3.0-Linux-x86_64.run) | In the download folder run `python3 Scorework-0.3.0-Linux-x86_64.run`. |
 
 Setup downloads the audio runtime and playback sounds. Allow about 5 GiB of free space. On Ubuntu and Kubuntu, the package manager handles system libraries. The Windows installer is unsigned and runs without administrator access. The Windows port is still experimental.
 
@@ -38,6 +38,8 @@ Use **Open music** for your own recording and **Projects** to return to a saved 
 | Change words in a generated take | Edit sung words | Short previews, reusable pronunciations and separate saved edits |
 
 You can go straight to a tool. If it needs a model, Scorework shows the missing packs, sizes and terms. Choose **Install and continue** to resume after setup. Clear **Include optional models** to skip extras. Cancelling leaves your work open.
+
+For English lyrics, **Cross-check lyrics** can use the optional Qwen3 **Lyric reader** for words and Whisper for timing. Choose **Help → Settings → Run models on** to select Auto, GPU or CPU. **Clean vocals for lyrics** is a separate, optional 457 MB model for Vulkan GPUs. Leave it off to use the usual vocal track. [How to try these options on a saved song](Scorework/Guide.md#transcribe-a-full-song)
 
 Use **Models → This computer** to check the installation. **Quick setup** reuses installed files. **All models** downloads the whole set together. Allow 30 GiB or more for a full setup.
 
