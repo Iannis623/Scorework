@@ -218,8 +218,14 @@ def combine(reference, sections, probs, env=None):
     result = []
     covered = []
     used = 0
-    for part in sections:
+    for i, part in enumerate(sections):
         start, end = part["start"], part["end"]
+        # The reader overlaps breaths for context. Give each instant to only
+        # one section when matching and retaining the timed Whisper words.
+        if i and sections[i - 1]["end"] > start:
+            start = (sections[i - 1]["end"] + start) / 2
+        if i + 1 < len(sections) and sections[i + 1]["start"] < end:
+            end = (end + sections[i + 1]["start"]) / 2
         tokens = [t for t in part["text"].replace("—", " ").split() if key(t)]
         local = [w for w in reference if start <= 0.5 * (w["start"] + w["end"]) < end]
         clip = probs[round(start * RATE) : round(end * RATE)]
@@ -288,7 +294,7 @@ def transcribe(voice, source, app, double_check, tell, warnings, backend="auto")
     import gpu_audio
 
     with tempfile.TemporaryDirectory(prefix="scorework-voice-") as folder:
-        gpu = gpu_audio.separator(app, source, backend)
+        gpu = gpu_audio.separator(app, source, backend, warnings)
         if gpu:
             tell(0, f"Isolating a cleaner voice on {gpu['name']}")
             try:
@@ -307,11 +313,20 @@ def read(voice, source, app, double_check, tell, warnings, backend):
     primary = turbo if double_check and turbo.is_file() else app / "models/medium.en.pt"
     reader = double_check and word_listen.available(app)
     share = 0.4 if reader else 0.35 if double_check and turbo.is_file() else 0.95
-    data, spans = lyrics.recognize(
-        voice,
-        primary,
-        lambda i, n: tell(share * i / n, f"Whisper  ·  English vocals {i + 1} of {n}"),
-    )
+
+    def progress(i, n):
+        tell(share * i / n, f"Whisper  ·  English vocals {i + 1} of {n}")
+
+    failed_turbo = False
+    try:
+        data, spans = lyrics.recognize(voice, primary, progress)
+    except Exception as exc:
+        if primary != turbo:
+            raise
+        failed_turbo = True
+        warnings.append("Whisper Turbo failed. Using the standard lyric model. " + str(exc))
+    if failed_turbo:
+        data, spans = lyrics.recognize(voice, app / "models/medium.en.pt", progress)
     if not spans:
         return []
     words = lyrics.clean(data, spans)
@@ -331,13 +346,17 @@ def read(voice, source, app, double_check, tell, warnings, backend):
             x = whisper.load_audio(str(voice))
             combined, used = combine(words, parts, probs, envelope(x))
             if used:
-                return combined
+                # The second reader can also contribute a caption.
+                filtered = drop_captions(combined, probs)
+                if any(w.get("reader") for w in filtered):
+                    return filtered
         except Exception as exc:
             warnings.append("Skipped the Qwen3 lyric reader. " + str(exc))
-    if words and double_check:
+    if words and double_check and not failed_turbo:
         try:
             import second_pass
 
+            resume = min(1.0, share + (0.1 if reader else 0.05))
             words = second_pass.check(
                 words,
                 voice,
@@ -345,7 +364,7 @@ def read(voice, source, app, double_check, tell, warnings, backend):
                 app,
                 source,
                 lambda i, n: tell(
-                    share + 0.05 + (0.95 - share) * i / n,
+                    resume + (1 - resume) * i / n,
                     f"Checking English lyrics  ·  {i + 1} of {n}",
                 ),
             )

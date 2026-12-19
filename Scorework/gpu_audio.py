@@ -60,22 +60,35 @@ def device(app, backend="auto", timeout=20):
         return None
     try:
         text = run([cli, "--list-devices", "--json"], timeout=timeout)
+    except RuntimeError:
+        return None
+    return select_device(text, backend)
+
+
+def select_device(text, backend):
+    """Use the same selection rules for the desktop probe and the worker."""
+    if backend not in ("auto", "vulkan"):
+        return None
+    try:
         found = json.JSONDecoder().raw_decode(text[text.index("{") :])[0]["devices"]
         for kind in ("gpu",) if backend == "auto" else ("gpu", "igpu"):
             for item in found:
                 if item["backend"] == "vulkan" and item["type"] == kind:
                     name = re.sub(r"\s*\(.*", "", item["description"]).strip()
                     return dict(index=int(item["index"]), name=name or "GPU")
-    except (RuntimeError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, OverflowError):
         pass
     return None
 
 
-def separator(app, source, backend="auto"):
+def separator(app, source, backend="auto", warnings=None):
     """Return the GPU when the cleaner lyric voice can be made for this song."""
-    if not str(source) or not Path(source).is_file() or not (Path(app) / SEPARATOR).is_file():
+    if not source or not Path(source).is_file() or not (Path(app) / SEPARATOR).is_file():
         return None
-    return device(app, backend)
+    chosen = device(app, backend)
+    if backend == "vulkan" and chosen is None and warnings is not None:
+        warnings.append("Clean vocals needs a Vulkan GPU. Using the standard vocal track.")
+    return chosen
 
 
 def lyric_voice(voice, source, app, gpu, folder):

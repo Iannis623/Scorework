@@ -243,11 +243,17 @@ def runtime(root, *, detailed=False):
 
 
 def report(root, *, detailed=False, hashes=False):
+    models = store.inventory(root, hashes=hashes)
+    # Interactive scans run on the GUI thread. Only the explicit diagnostic
+    # worker may wait for a driver here. The desktop probes asynchronously.
+    card = None
+    if detailed and models["song"]["state"] == "ready":
+        card = gpu_audio.device(root, "vulkan", timeout=5)
     return {
         "system": system(detailed=detailed, root=root),
         "worker": runtime(root, detailed=detailed),
-        "models": store.inventory(root, hashes=hashes),
-        "gpu": (gpu_audio.device(root, timeout=5) or {}).get("name", ""),
+        "models": models,
+        "gpu": (card or {}).get("name", ""),
     }
 
 
@@ -340,6 +346,9 @@ def recommended(opts, data):
             and not opts.get("latest_words") and not opts.get("saved_words")
             and (not opts.get("automatic_words") or opts.get("full_stereo"))):
         packs.extend(("turbo", "reader"))
+        if opts.get("backend") == "vulkan":
+            # GPU Qwen3 uses the Song runtime even for a stems-only project.
+            packs.append("song")
     if (mode in ("Generate", "Song") and opts.get("stem", "mix") == "mix"
             and opts.get("lyrics") and opts.get("backend", "auto") != "cpu" and data.get("gpu")
             and not any(opts.get(k) for k in ("latest_words", "saved_words", "automatic_words"))):

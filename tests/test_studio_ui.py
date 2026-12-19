@@ -97,10 +97,29 @@ def exercise(base):
     def preferences(d):
         for option in d.findChildren(QCheckBox)[:2]:
             option.setChecked(True)
+        processor = next(c for c in d.findChildren(QComboBox) if c.accessibleName() == "Run models on")
+        processor.setCurrentIndex(processor.findData("cpu"))
         button(d, "Apply settings").click()
 
     next_page(preferences)
     w.preferences()
+    assert w.options()["backend"] == w.config.value("compute/backend") == "cpu"
+    w.resetOptions()
+    assert w.backend.currentData() == "cpu"
+    # No GPU probe on a CPU-only launch. An integrated card is eligible for
+    # explicit GPU lyrics, even though Auto does not pick it.
+    with patch.dict(w.setupInfo["models"]["song"], state="ready"):
+        with patch.object(gui["gpu_audio"], "runtime", side_effect=AssertionError):
+            w.updateCard()
+        w.cardReport = json.dumps(dict(devices=[
+            dict(backend="vulkan", type="igpu", index=0, description="Shared")
+        ]))
+        w.backend.setCurrentIndex(w.backend.findData("auto"))
+        assert not w.setupInfo["gpu"]
+        w.backend.setCurrentIndex(w.backend.findData("vulkan"))
+        assert w.setupInfo["gpu"] == "Shared"
+        w.backend.setCurrentIndex(w.backend.findData("cpu"))
+        assert not w.setupInfo["gpu"]
     assert w.largeText and w.highContrast and w.width() == 900
     w.ready(song)
     w.backProject.click()

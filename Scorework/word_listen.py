@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 MODEL = "Qwen3-ASR-1.7B-hf"
-VERSION = "isolated-en-v2"
+VERSION = "isolated-en-v3"
 
 
 def available(app):
@@ -31,8 +31,10 @@ def available(app):
     )
 
 
-def cache_file(voice, app):
-    keys = [VERSION]
+def cache_file(voice, app, backend="auto"):
+    # The CPU and Vulkan decoders can disagree on identical audio. Keep Auto
+    # separate too, as its result may have come from either implementation.
+    keys = [VERSION, backend]
     for name in (
         Path(voice),
         Path(app) / "models/performance" / MODEL / "installed.json",
@@ -43,9 +45,9 @@ def cache_file(voice, app):
     return Path(voice).parent / ".lyric-checks" / ("Qwen3-" + tag + ".json")
 
 
-def load(voice, app):
+def load(voice, app, backend="auto"):
     try:
-        p = cache_file(voice, app)
+        p = cache_file(voice, app, backend)
         if p.parent.is_symlink() or p.is_symlink() or p.stat().st_size > 4_000_000:
             return None
         doc = json.loads(p.read_text(encoding="utf-8"))
@@ -210,8 +212,8 @@ def transcribe(voice, app, notify, backend="auto"):
         raise ValueError("This song needs an isolated vocal track.")
     if not available(app):
         raise ValueError("The optional local lyric reader is unavailable.")
-    dest = cache_file(path, app)
-    known = load(path, app)
+    dest = cache_file(path, app, backend)
+    known = load(path, app, backend)
     if known is not None:
         return known
     notify("Finding sung phrases…")
@@ -240,6 +242,8 @@ def transcribe(voice, app, notify, backend="auto"):
         return rows
 
     results = None
+    if backend == "vulkan" and not gpu_audio.runtime(app).is_file():
+        raise ValueError("Install Song lead sheets to use the GPU reader, or choose Auto or CPU.")
     gpu = gpu_audio.device(app, backend)
     if backend == "vulkan" and gpu is None:
         raise ValueError("No compatible GPU was found. Set Run models on to Auto or CPU.")
@@ -256,7 +260,7 @@ def transcribe(voice, app, notify, backend="auto"):
     if results is None:
         notify("Loading the local Qwen3 lyric reader…")
         results = listen(Reader(app))
-    if cache_file(path, app) != dest:
+    if cache_file(path, app, backend) != dest:
         raise ValueError("The vocal track changed. Open the song and try again.")
     if not as_text(results):
         raise ValueError("The reader could not make out the words.")
@@ -268,7 +272,7 @@ def check(voice, app, notify, backend="auto"):
     """Read in a separate worker to keep the two model libraries independent."""
     import subprocess
 
-    rows = load(voice, app)
+    rows = load(voice, app, backend)
     if rows is not None:
         return rows
     command = [sys.executable, "-B", "-u", str(Path(__file__).absolute()), str(voice),
@@ -300,6 +304,8 @@ def main():
         import signal
 
         parent = os.getppid()
+        # A stopped Song job also needs to unwind the temporary WAV directory.
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
         ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0)
         if os.getppid() != parent:
             return 1
@@ -312,6 +318,8 @@ def main():
         backend = sys.argv[2] if len(sys.argv) > 2 else "auto"
         rows = transcribe(Path(sys.argv[1]), engine.APP, lambda x: send(status=x), backend)
         send(sections=rows)
+    except KeyboardInterrupt:
+        return 130
     except (OSError, ValueError, ImportError, RuntimeError, IndexError) as err:
         send(error=str(err)[:260])
         return 1

@@ -79,6 +79,22 @@ def responses():
     assert len(out) == 5
 
 
+def overlap():
+    # A short breath between sections can occur in both decoding windows.
+    # When one section uses Qwen, keep a fallback word in that gap only once.
+    cues = CUES + [("soft", 10.13), ("rain", 10.7)]
+    sections = [
+        dict(start=0.0, end=8.0, text=TEXT),
+        dict(start=8.0, end=10.3, text=""),
+        dict(start=10.12, end=15.0, text=""),
+    ]
+    words = heard(cues)
+    words[-2]["end"] = 10.25
+    out, used = fusion.combine(words, sections, acoustic(cues, 15))
+    assert used == len(CUES)
+    assert [w["word"] for w in out] == TEXT.split() + ["soft", "rain"]
+
+
 def rapid():
     """Whisper's copy of a quick line must not fill slivers between its words."""
     line = "quick little words run over every single line".split()
@@ -169,10 +185,12 @@ def flow():
 
             def second(words, *rest):
                 used.append("second")
+                rest[-1](0, 1)
                 return words
 
             def read(*args):
                 used.append("reader")
+                args[2]("Reading a passage")
                 if broken:
                     raise ValueError("No memory")
                 return section
@@ -199,13 +217,42 @@ def flow():
                 assert bool(warnings) == broken
 
 
+def fallback_and_caps():
+    fake = SimpleNamespace(load_audio=lambda path: np.full(8 * 16000, 0.1, "f"))
+    reference = heard(CUES)
+    timed = [dict(w, reader="qwen3") for w in reference]
+    caption = heard([("Thanks", 6.0), ("for", 6.5), ("watching", 7.0)])
+    with tempfile.TemporaryDirectory() as name:
+        app = Path(name)
+        (app / "models").mkdir()
+        (app / "models/large-v3-turbo.pt").touch()
+        warnings = []
+        with (
+            patch.dict(sys.modules, whisper=fake),
+            patch.object(lyrics, "recognize", side_effect=[
+                RuntimeError("Turbo unavailable"), (reference, [(0, 8)])
+            ]) as recognize,
+            patch.object(align_words, "emissions", return_value=acoustic(CUES, 8)),
+            patch.object(word_listen, "available", return_value=True),
+            patch.object(word_listen, "check", return_value=[]),
+            patch.object(fusion, "combine", return_value=(timed + caption, len(timed))),
+        ):
+            words = fusion.transcribe(app / "vocals.flac", "", app, True, lambda *_: None, warnings)
+        assert [c.args[1].name for c in recognize.call_args_list] == [
+            "large-v3-turbo.pt", "medium.en.pt"
+        ]
+        assert words == timed and len(warnings) == 1 and "Turbo unavailable" in warnings[0]
+
+
 if __name__ == "__main__":
     placement()
     choice()
     responses()
+    overlap()
     rapid()
     captions()
     held()
     loops()
     flow()
+    fallback_and_caps()
     print("Word placement, reader choice, responses, captions, loops and fallbacks passed")

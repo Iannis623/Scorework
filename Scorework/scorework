@@ -19,7 +19,7 @@ if host.WINDOWS:
 import stem_audio
 import studio_ui as ui
 from vocal_workspace import LyricLines, LyricSearch
-import setup_dialog, requirements_check as setup_check, model_store
+import setup_dialog, requirements_check as setup_check, model_store, gpu_audio
 import releases, update_dialog
 import word_edits, word_dialog, word_report, sheet_editor, word_library, word_samples
 sys.path.pop(0)
@@ -1738,7 +1738,8 @@ class Studio(QMainWindow):
         self.workspaceLayout()
         self.player.hide()
         self.openBtn.setFocus()
-        self.setupInfo = setup_check.report(APP)
+        self.cardProbe = self.cardReport = None
+        self.refreshSetup()
         self.select("Piano" if self.setupInfo["models"]["piano"]["state"] == "ready" else "Instrument")
         self.message(setup_check.summary(self.setupInfo))
         self.fitTimer = QTimer(self)
@@ -1803,7 +1804,46 @@ class Studio(QMainWindow):
         """The processor belongs to this computer, not to a project."""
         self.config.setValue("compute/backend", self.backend.currentData())
         if hasattr(self, "mode"):
+            self.updateCard()
             self.adapt()
+
+    def refreshSetup(self):
+        self.setupInfo = setup_check.report(APP)
+        self.updateCard()
+
+    def updateCard(self):
+        """One asynchronous probe per installation. Do not initialize Vulkan on CPU."""
+        mode = self.backend.currentData()
+        self.setupInfo["gpu"] = ""
+        if self.setupInfo["models"]["song"]["state"] != "ready":
+            self.cardReport = None
+            return
+        if mode == "cpu" or self.cardProbe:
+            return
+        if self.cardReport is not None:
+            card = gpu_audio.select_device(self.cardReport, mode)
+            self.setupInfo["gpu"] = (card or {}).get("name", "")
+            return
+        self.cardProbe = proc = QProcess(self)
+        timer = QTimer(proc)
+        timer.setSingleShot(True)
+        timer.timeout.connect(proc.kill)
+
+        def finish(*_):
+            if self.cardProbe is not proc:
+                return
+            timer.stop()
+            self.cardProbe = None
+            self.cardReport = bytes(proc.readAllStandardOutput()).decode(errors="replace")
+            proc.deleteLater()
+            self.updateCard()
+            if hasattr(self, "mode"):
+                self.adapt()
+
+        proc.finished.connect(finish)
+        proc.errorOccurred.connect(finish)
+        timer.start(5000)
+        proc.start(str(gpu_audio.runtime(APP)), ["--list-devices", "--json"])
 
     def updateGridOption(self):
         self.auto_grid.setEnabled(
@@ -3819,7 +3859,8 @@ class Studio(QMainWindow):
             return
         dialog = setup_dialog.ModelDialog(self, APP, key if isinstance(key, str) else None)
         dialog.exec()
-        self.setupInfo = setup_check.report(APP)
+        self.cardReport = None
+        self.refreshSetup()
         self.message(setup_check.summary(self.setupInfo))
         self.adapt()
         dialog.deleteLater()
@@ -3844,7 +3885,7 @@ class Studio(QMainWindow):
         skip = dialog.use_alternative
         selected = dialog.requested()
         dialog.deleteLater()
-        self.setupInfo = setup_check.report(APP)
+        self.refreshSetup()
         self.adapt()
         if skip:
             return None
@@ -3853,7 +3894,7 @@ class Studio(QMainWindow):
         return None if setup_check.missing(packs, self.setupInfo) else True
 
     def checkSetup(self, options, parent=None):
-        self.setupInfo = setup_check.report(APP)
+        self.refreshSetup()
         if setup_check.failures(self.setupInfo):
             self.openModels("computer")
             if setup_check.failures(self.setupInfo):
@@ -3885,7 +3926,7 @@ class Studio(QMainWindow):
             options.update(keep_parts=False, song_timing=False, song_lead=False)
         if "lyrics" in optional:
             options["lyrics"] = False
-        if "turbo" in optional:
+        if "turbo" in optional and self.setupInfo["models"]["reader"]["state"] != "ready":
             options["double_check"] = False
         return True
 
@@ -4074,9 +4115,19 @@ class Studio(QMainWindow):
         processor.setAccessibleName("Run models on")
         layout.addLayout(row(label("Run models on"), None, processor))
         card = self.setupInfo.get("gpu")
+        status = "No compatible graphics card found for Song models."
+        if self.backend.currentData() == "cpu":
+            status = "GPU detection is off in CPU mode."
+        elif self.setupInfo["models"]["song"]["state"] != "ready":
+            status = "Install Song lead sheets to use GPU models."
+        elif self.cardProbe:
+            status = "Checking graphics cards…"
+        elif card:
+            status = f"Graphics card: {card}."
+        elif gpu_audio.select_device(self.cardReport or "", "vulkan"):
+            status = "Choose GPU to use the integrated graphics card for lyrics."
         layout.addWidget(label(
-            (f"Graphics card: {card}. " if card else "No graphics card found for Song models. ")
-            + "Auto falls back to the CPU. GPU reports a problem instead. "
+            status + " Auto falls back to the CPU. GPU reports a problem instead. "
             "Whisper, Demucs and the singers always use the CPU.", "sub", True))
         layout.addLayout(row(None,button("Cancel",d.reject,"quiet"),button("Apply settings",d.accept,"primary")))
         if d.exec():
@@ -4264,6 +4315,10 @@ class Studio(QMainWindow):
             if self.job and not self.job.waitForFinished(4000) and self.job:
                 self.job.kill()
                 self.job.waitForFinished(500)
+        if self.cardProbe:
+            probe = self.cardProbe
+            probe.kill()
+            probe.waitForFinished(500)
         self.sheet.shutdown()
         self.player.pause()
         if self.player.probe:
