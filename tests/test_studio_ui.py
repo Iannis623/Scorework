@@ -186,6 +186,16 @@ def exercise(base):
     QTest.qWait(90)
     assert w.rail.isVisible() and w.filesBtn.isChecked() and w.editCues.isVisible()
     assert not w.sheetNav.isEnabled() and not w.sidebar.isVisible()
+
+    def volume_search(d):
+        assert isinstance(d, ui.Finder)
+        d.search.setText("volume")
+        assert d.current()[0] == "Master volume"
+        d.choose()
+
+    next_page(volume_search)
+    w.searchTools()
+    assert w.focusWidget() is w.player.volume.slider
     assert w.listing.selected_path() == generated / audio.GENERATED_MIX
     assert w.openFile.text() == "Load in player"
     w.fileKind.setCurrentText("Lyrics")
@@ -289,6 +299,10 @@ def exercise(base):
 
     def edit(d):
         assert isinstance(d, ui.Workspace)
+        controls = [c for c in d.findChildren(gui["playback"].VolumeControl) if c.isVisible()]
+        assert len(controls) == 1
+        controls[0].slider.setValue(36)
+        assert w.player.volume.slider.value() == 36
         lines = d.lines
         assert lines.table.isVisible() and lines.table.rowCount() == 2
         d.activateWindow()
@@ -409,6 +423,12 @@ def exercise(base):
         assert isinstance(d, ui.Workspace) and d.currentPage().op == "mic"
         assert d.stack.currentWidget() is d.currentPage()
         assert not d.currentPage().mic.proc
+        controls = [c for c in d.findChildren(gui["playback"].VolumeControl) if c.isVisible()]
+        assert len(controls) == 1 and controls[0].slider.value() == 36
+        QTest.mouseClick(controls[0].mute, Qt.MouseButton.LeftButton)
+        assert w.player.volume.slider.value() == 0 and not d.currentPage().mic.proc
+        QTest.mouseClick(controls[0].mute, Qt.MouseButton.LeftButton)
+        assert w.player.volume.slider.value() == 36
         observed.append("capture")
         QTest.keyClick(d, Qt.Key.Key_Escape)
 

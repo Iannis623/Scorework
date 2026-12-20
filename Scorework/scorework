@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 from pathlib import Path
-import array, json, os, sys, subprocess, time, re
+import array, json, os, sys, subprocess, re
 HERE = Path(__file__).resolve().parent
 # The isolated launcher does not add the application's own directory.
 sys.path.insert(0,str(HERE))
@@ -18,6 +18,7 @@ if host.WINDOWS:
 
 import stem_audio
 import studio_ui as ui
+import playback
 from vocal_workspace import LyricLines, LyricSearch
 import setup_dialog, requirements_check as setup_check, model_store, gpu_audio
 import releases, update_dialog
@@ -281,7 +282,7 @@ def reveal(path):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
 
-class Wave(QWidget):
+class Wave(ui.Waveform):
     moved = pyqtSignal(float)
     markClicked = pyqtSignal(int)
 
@@ -292,7 +293,6 @@ class Wave(QWidget):
         self.marks = []
         self.highlight = None
         self.setMinimumHeight(44)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Playback position")
         self.setToolTip("Click to seek or use the arrow keys. Home returns to the start.")
         self.setAccessibleDescription(self.toolTip())
@@ -346,7 +346,7 @@ class Wave(QWidget):
         for x in range(0, w, round(w / 12) or 1):
             p.drawLine(x, 0, x, h)
         p.drawLine(0, h // 2, w, h // 2)
-        if self.hasFocus():
+        if self.keyboard_focus:
             p.setPen(QColor("#8cebcf"))
             p.drawRect(0, 0, w - 1, h - 1)
         n = len(self.samples)
@@ -402,6 +402,7 @@ class Player(QFrame):
         self.speed.currentIndexChanged.connect(self.changeSpeed)
         self.wave = Wave()
         self.wave.moved.connect(self.seek)
+        self.volume = playback.VolumeControl()
         self.time = label("0:00 / 0:00", "time")
         self.title = label("", "head")
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -416,7 +417,9 @@ class Player(QFrame):
         self.play.setToolTip("Play or pause   ·   Space")
         self.rewind = ui.decorate(button("", lambda: self.seek(0), "quiet", "Return to start"), "again")
         b = box(self, pad=12, gap=7)
-        b.addLayout(row((self.title, 1), self.time))
+        heading = row((self.title, 1), self.time, self.volume)
+        heading.setSpacing(18)
+        b.addLayout(heading)
         self.transport = row(self.play, self.rewind, (self.wave, 5), (self.track, 3), self.speed)
         b.addLayout(self.transport)
         self.timer = QTimer(self)
@@ -440,7 +443,7 @@ class Player(QFrame):
 
     def load(self):
         resume = bool(self.run)
-        previous = self.pos
+        previous = self.run.position if self.run else self.pos
         if self.startAt is not None:
             previous,self.startAt = self.startAt,None
         elif self.mapPosition:
@@ -507,10 +510,10 @@ class Player(QFrame):
     def pause(self):
         self.resumeAfterLoad = False
         if self.run:
-            self.run.kill()
-            self.run.waitForFinished(800)
-            self.run.deleteLater()
+            self.run.stop()
+            self.pos = min(self.length, self.run.position)
             self.run = None
+            self.draw()
         self.timer.stop()
         ui.decorate(self.play, "play", dark=True)
         self.play.setAccessibleName("Play")
@@ -523,38 +526,23 @@ class Player(QFrame):
             return
         if self.pos >= self.length - 0.1:
             self.pos = 0
-        self.started = time.monotonic()
-        self.offset = self.pos
-        self.rate = self.speed.currentData()
-        self.run = QProcess(self)
-        self.run.start(
-            host.media("ffplay"),
-            [
-                "-nodisp",
-                "-nostats",
-                "-v",
-                "error",
-                "-autoexit",
-                "-ss",
-                str(self.pos),
-                "-af",
-                f"atempo={self.rate}",
-                self.track.currentData(),
-            ],
+        self.run = playback.Playback(
+            self, self.track.currentData(), start=self.pos, speed=self.speed.currentData()
         )
+        self.run.start()
         self.timer.start()
         ui.decorate(self.play, "pause", dark=True)
         self.play.setAccessibleName("Pause")
 
     def tick(self):
-        if self.run.state() == QProcess.ProcessState.NotRunning:
-            error = host.playback_error(self.run.readAllStandardError())
+        if self.run.isFinished():
+            error = self.run.error
             self.pause()
             self.pos = 0
             if error:
                 QMessageBox.warning(self, "Playback", error[-400:])
         else:
-            self.pos = min(self.length, self.offset + (time.monotonic() - self.started) * self.rate)
+            self.pos = min(self.length, self.run.position)
         self.draw()
 
     def seek(self, frac):
@@ -676,8 +664,11 @@ class MixDialog(QDialog):
             title.fontMetrics().elidedText(source.stem, Qt.TextElideMode.ElideMiddle, 465)
         )
         title.setToolTip(source.name)
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.status = label("Preparing audio…", "sub")
-        layout.addLayout(row((title, 1), self.status))
+        self.volume = playback.VolumeControl()
+        playback.master().changed.connect(self.changeVolume)
+        layout.addLayout(row((title, 1), self.status, self.volume))
         self.editReport = button("Review edits", self.reviewEdit, "ghost",
                                  "Inspect saved vocal changes and jump to a word")
         self.editReport.hide()
@@ -905,6 +896,9 @@ class MixDialog(QDialog):
         if self.loaded and not self.closing:
             self.proc.write((json.dumps(msg) + "\n").encode())
 
+    def changeVolume(self, level):
+        self.send(volume=level)
+
     def read(self):
         while self.proc.canReadLine():
             text = bytes(self.proc.readLine()).decode(errors="replace").strip()
@@ -1057,7 +1051,8 @@ class MixDialog(QDialog):
         self.reset.setEnabled(True)
         self.loopLabel()
         self.mix(self.startLevel)
-        self.send(seek=min(self.pos, self.duration), loop=self.loop_start, loop_seconds=self.loop_seconds, play=self.resume)
+        self.send(seek=min(self.pos, self.duration), loop=self.loop_start, loop_seconds=self.loop_seconds,
+                  play=self.resume, volume=playback.master().level)
         self.draw()
 
     def draw(self):
@@ -1251,10 +1246,7 @@ class Studio(QMainWindow):
         self.resize(1220, 860)
         self.setMinimumSize(800, 530)
         self.setAcceptDrops(True)
-        self.config = (
-            QSettings(str(APP / "settings.ini"), QSettings.Format.IniFormat)
-            if host.WINDOWS else QSettings("Scorework", "Studio")
-        )
+        self.config = playback.settings()
         self.largeText = self.config.value("display/larger", False, type=bool)
         self.highContrast = self.config.value("display/contrast", False, type=bool)
         if self.largeText or self.highContrast:
@@ -2106,6 +2098,8 @@ class Studio(QMainWindow):
             ("Review latest vocal edit", "listen to clip preview changes", "play",
              lambda: self.reviewLatestEdit(open_clip=True), vocals),
             ("Compare audio", "mixer mix stems tracks original generated a b", "mix", self.openMixer, compare),
+            ("Master volume", "playback audio level speaker loud quiet mute unmute", "volume",
+             self.player.volume.slider.setFocus, "" if self.player.isVisible() else "Open music first."),
             ("Generate music", "rebuild performance stereo reconstruct band singing", "wave",
              self.generatePerformance, vocals),
             ("Sheet music", "score notation notes edit pdf", "sheet", self.showScore, sheet),
@@ -2838,6 +2832,7 @@ class Studio(QMainWindow):
             open_map = open_clip = False
         dialog = ui.Workspace(self, "Edit vocals")
         dialog.setObjectName("vocalWorkspace")
+        dialog.header.layout().addWidget(playback.VolumeControl())
         layout = box(dialog.main, pad=16, gap=10)
         title = label("Edit vocals", "head")
         tools = QPushButton("More tools")
@@ -2856,7 +2851,8 @@ class Studio(QMainWindow):
         else:
             subtitle.setText("To change the singing or choose a pronunciation, first use Generate music "
                              "to create a performance with lyrics. You can edit the text here first.")
-        layout.addWidget(subtitle)
+        instructions = row((subtitle, 1))
+        layout.addLayout(instructions)
         editor=QPlainTextEdit()
         editor.setAccessibleName("Timed lyric lines")
         editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -2887,6 +2883,8 @@ class Studio(QMainWindow):
         dialog.allow_close = allow_close
         top.addWidget(lines.toggle)
         top.addWidget(tools)
+        top.addSpacing(6)
+        top.addWidget(playback.VolumeControl())
         def replaceWords(single):
             before=editor.toPlainText()
             try:
@@ -3048,7 +3046,7 @@ class Studio(QMainWindow):
                     row_gaps.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
                     row_gaps.setMinimumContentsLength(15)
                     row_gaps.setMaximumWidth(245)
-                    top.insertWidget(1,row_gaps)
+                    instructions.addWidget(row_gaps)
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
         if can_mix:
@@ -3517,7 +3515,7 @@ class Studio(QMainWindow):
         dialog.setWindowTitle("Listen to lyrics")
         dialog.resize(640, min(520, self.screen().availableGeometry().height() - 55))
         layout = box(dialog, pad=18)
-        layout.addWidget(label("Listen to lyrics", "head"))
+        layout.addLayout(row(label("Listen to lyrics", "head"), None, playback.VolumeControl()))
         layout.addWidget(label(
             "Select a line and press Enter to play from there. Recognition and timing are estimates.",
             "sub", True))
@@ -4229,6 +4227,9 @@ class Studio(QMainWindow):
             ("Sheet keyboard controls", "F6 toggles focus mode. On the sheet, press Insert to add a note. "
              "Ctrl+Left or Ctrl+Right selects notes. Add Shift to extend. Enter opens note actions. "
              "Arrows move notes. Ctrl+Z undoes an edit and Ctrl+Shift+Z redoes it. Use Preview to listen and Ctrl+S to export a copy. Drafts save automatically."),
+            ("Master volume", "Drag the slider beside the playback time or use its arrow keys. Click the speaker to mute. "
+             "Click again to restore the previous volume. Scorework remembers the level for all playback and previews. "
+             "Recordings, saved mixes and exports keep their own levels."),
             ("Listen and compare audio", "Choose Compare audio. Press Space to play, A for original, B for the selected mix, M to blend and L to loop. "
              "Open Track levels to mute or solo. For lyric edits, U plays the earlier version. Use [ and ] to move between changes."),
             ("Files and exports", "In Project files, filter by type or search for a filename or description. "

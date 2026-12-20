@@ -558,6 +558,14 @@ def run(base):
         dlg.toggle()
         QTest.qWait(920)
         assert dlg.playing and dlg.pos > 2.8 and "sound" in dlg.caption.text()
+        previous = w.player.volume.slider.value()
+        dlg.volume.slider.setValue(29)
+        assert w.player.volume.slider.value() == 29
+        QTest.mouseClick(dlg.volume.mute, Qt.MouseButton.LeftButton)
+        assert w.player.volume.slider.value() == 0 and dlg.playing
+        QTest.mouseClick(dlg.volume.mute, Qt.MouseButton.LeftButton)
+        assert w.player.volume.slider.value() == 29 and dlg.playing
+        w.player.volume.slider.setValue(previous)
         dlg.toggle()
         QTest.keyClick(dlg, Qt.Key.Key_U)
         assert "note" in dlg.caption.text() and dlg.before_edit

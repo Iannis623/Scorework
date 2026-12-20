@@ -40,7 +40,7 @@ def media(name):
 
 
 def playback_error(stderr):
-    """Some ffplay builds clear the progress line even on successful exit."""
+    """Strip terminal control sequences from FFmpeg diagnostics."""
     message = bytes(stderr).decode("utf-8", errors="replace")
     return re.sub(r"\x1b\[[0-9;]*[Km]", "", message).strip()
 

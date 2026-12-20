@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 import word_edits
+from playback import master
 
 ROWS = {
     "level": (
@@ -46,6 +47,7 @@ class Adjust(QDialog):
         self.setMinimumWidth(530)
         self.resize(576, 366)
         self.loaded = self.playing = self.closed = False
+        master().changed.connect(self.change_volume)
         self.values = word_edits.fine(clip.get("check", {}))
         self.start_values = dict(self.values)
         self.trim = trims
@@ -219,6 +221,9 @@ class Adjust(QDialog):
         if self.loaded and not self.closed:
             self.worker.write((json.dumps(msg) + "\n").encode())
 
+    def change_volume(self, level):
+        self.send(volume=level)
+
     def change(self, *_):
         self.send_later.stop()
         self.send(
@@ -246,6 +251,7 @@ class Adjust(QDialog):
                 self.failed()
             elif msg.get("ready"):
                 self.loaded = True
+                self.change_volume(master().level)
                 self.play.setEnabled(True)
                 self.apply.setEnabled(True)
                 self.change()

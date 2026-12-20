@@ -1,6 +1,5 @@
 """Offline part renderer and synchronized stereo player for Scorework."""
 
-import ctypes as c
 import json
 import math
 import os
@@ -11,6 +10,7 @@ import sys
 
 import engine  # Apply the same offline policy as the transcription worker.
 import platform_support as host
+from audio_output import BLOCK, Device
 import stem_audio
 import word_edits
 import mido
@@ -18,8 +18,6 @@ import numpy as np
 import soundfile as sf
 
 RATE = 32000
-BLOCK = 512
-FRAME = 8  # two float32 samples
 
 
 def send(**fields):
@@ -404,60 +402,6 @@ def prepare_band(original,session,folder):
     return files,info
 
 
-class Device:
-    """One local SDL queue shared by every part, including the original."""
-
-    class Spec(c.Structure):
-        _fields_ = [
-            ("freq", c.c_int),
-            ("format", c.c_uint16),
-            ("channels", c.c_uint8),
-            ("silence", c.c_uint8),
-            ("samples", c.c_uint16),
-            ("padding", c.c_uint16),
-            ("size", c.c_uint32),
-            ("callback", c.c_void_p),
-            ("userdata", c.c_void_p),
-        ]
-
-    def __init__(self, rate=RATE):
-        s = self.s = c.CDLL(str(engine.APP / "env/SDL2.dll") if host.WINDOWS else "libSDL2-2.0.so.0")
-        s.SDL_GetError.restype = c.c_char_p
-        s.SDL_OpenAudioDevice.argtypes = [
-            c.c_char_p,
-            c.c_int,
-            c.POINTER(self.Spec),
-            c.c_void_p,
-            c.c_int,
-        ]
-        s.SDL_OpenAudioDevice.restype = c.c_uint32
-        s.SDL_QueueAudio.argtypes = [c.c_uint32, c.c_void_p, c.c_uint32]
-        if s.SDL_InitSubSystem(0x10):
-            self.fail()
-        wanted = self.Spec(rate, 0x8120, 2, 0, BLOCK)
-        self.id = s.SDL_OpenAudioDevice(None, 0, c.byref(wanted), None, 0)
-        if not self.id:
-            self.fail()
-        s.SDL_PauseAudioDevice(self.id, 0)
-
-    def fail(self):
-        raise RuntimeError("Audio device: " + self.s.SDL_GetError().decode(errors="replace"))
-
-    def write(self, block):
-        if self.s.SDL_QueueAudio(self.id, block.ctypes.data, block.nbytes):
-            self.fail()
-
-    def queued(self):
-        return self.s.SDL_GetQueuedAudioSize(self.id) // FRAME
-
-    def clear(self):
-        self.s.SDL_ClearQueuedAudio(self.id)
-
-    def close(self):
-        self.s.SDL_CloseAudioDevice(self.id)
-        self.s.SDL_QuitSubSystem(0x10)
-
-
 class Mix:
     def __init__(self, files, info):
         self.before = [index for index,_ in info.get("before_parts",[])]
@@ -473,6 +417,7 @@ class Mix:
         self.loop = None
         self.playing = False
         self.device = None
+        self.volume = 100
         self.target = np.zeros(len(self.files), dtype="float32")
         self.target[0] = self.levels[0]
         self.last = self.target.copy()
@@ -503,6 +448,8 @@ class Mix:
             f.seek(min(len(f), self.frame))
 
     def command(self, msg):
+        if "volume" in msg:
+            self.volume = max(0, min(100, int(msg["volume"])))
         if "blend" in msg or ("controls" in msg and hasattr(self, "tuner")):
             if "controls" in msg and hasattr(self, "tuner"):
                 levels, amount = self.tuner.trims(msg["controls"], msg.get("solo"), msg.get("bypass"))
@@ -592,7 +539,7 @@ class Mix:
                 if not self.device.queued():
                     self.playing = False
                 break
-            self.device.write(self.block(min(left, BLOCK)))
+            self.device.write(self.block(min(left, BLOCK)), self.volume)
 
     def close(self):
         if self.device:

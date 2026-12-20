@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 import word_edits as we
 import word_samples as ws
 import platform_support as host
+from playback import Playback
 from word_wave import CutWave, peaks
 
 APP = host.app_dir()
@@ -170,9 +171,7 @@ class Player:
     def stop(self):
         p, self.proc = self.proc, None
         if p:
-            p.kill()
-            p.waitForFinished(450)
-            p.deleteLater()
+            p.stop()
             self.playing(False)
 
     def toggle(self, pcm):
@@ -181,7 +180,7 @@ class Player:
             return
         if not pcm:
             return
-        p = self.proc = QProcess(self.parent)
+        p = self.proc = Playback(self.parent, audio=ws.wav(pcm))
 
         def done(*_):
             if p is not self.proc:
@@ -189,30 +188,12 @@ class Player:
             self.proc = None
             p.deleteLater()
             self.playing(False)
-            if p.exitCode() != 0 or p.error() == QProcess.ProcessError.FailedToStart:
+            if p.error:
                 self.failed("Can’t play this recording. Check the audio output.")
 
         p.finished.connect(done)
-        p.errorOccurred.connect(
-            lambda err: done() if err == QProcess.ProcessError.FailedToStart else None
-        )
         self.playing(True)
-        p.start(
-            host.media("ffplay"),
-            [
-                "-loglevel",
-                "error",
-                "-nostats",
-                "-nodisp",
-                "-autoexit",
-                "-f",
-                "wav",
-                "-i",
-                "pipe:0",
-            ],
-        )
-        p.write(ws.wav(pcm))
-        p.closeWriteChannel()
+        p.start()
 
 
 def recorder():

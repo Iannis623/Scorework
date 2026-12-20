@@ -74,6 +74,7 @@ QMenu::separator{height:1px;background:#51576d;margin:4px 6px;}
 QMenu::item:disabled{color:#919bb2;}
 QScrollBar::handle{background:#656d84;}
 QScrollBar::handle:hover{background:#868eab;}
+QSlider#masterVolume{background:transparent;}
 QSlider::groove:horizontal{background:#484f66;height:5px;border-radius:2px;}
 QSlider::sub-page:horizontal{background:#bda4ff;border-radius:2px;}
 QSlider::handle:horizontal{width:15px;margin:-6px 0;background:#dbcfff;border-radius:8px;border:1px solid #302946;}
@@ -118,6 +119,9 @@ _PATHS = {
     "save": "M12 3v12 M7 10l5 5 5-5 M4 15v5h16v-5",
     "play": "M6 4l13 8L6 20z",
     "pause": "M7 5v14h3V5z M14 5v14h3V5z",
+    "volume": "M3 9h4l5-4v14l-5-4H3z M15.5 9a4 4 0 0 1 0 6 M18 6a8 8 0 0 1 0 12",
+    "quiet": "M3 9h4l5-4v14l-5-4H3z M15.5 9a4 4 0 0 1 0 6",
+    "muted": "M3 9h4l5-4v14l-5-4H3z M16 9l6 6m0-6-6 6",
     "edit": "M3 21l5-1L21 7l-4-4L4 16z M14 6l4 4",
     "close": "M6 6l12 12M18 6L6 18",
 }
@@ -138,6 +142,31 @@ def decorate(btn, key, *, size=18, dark=False):
     btn.setIcon(icon(key, "#27203a" if dark else "#cec4f4"))
     btn.setIconSize(QSize(size, size))
     return btn
+
+
+class Waveform(QWidget):
+    """Keep arrow-key seeking after a click. Show the outline for keyboard use."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.keyboard_focus = False
+
+    def event(self, event):
+        kind = event.type()
+        if kind == QEvent.Type.FocusIn:
+            self.keyboard_focus = event.reason() in (
+                Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason,
+                Qt.FocusReason.ShortcutFocusReason,
+            )
+        elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.FocusOut):
+            self.keyboard_focus = False
+        elif kind == QEvent.Type.KeyPress and self.hasFocus():
+            self.keyboard_focus = True
+        else:
+            return super().event(event)
+        self.update()
+        return super().event(event)
 
 
 def rule():
@@ -514,7 +543,8 @@ class Workspace(QDialog):
         self.path.setToolTip(prefix)
         self.path.setText(
             self.path.fontMetrics().elidedText(
-                prefix, Qt.TextElideMode.ElideLeft, max(140, self.width() - 365)
+                prefix, Qt.TextElideMode.ElideLeft,
+                max(60, self.width() - self.heading.sizeHint().width() - self.back.sizeHint().width() - 280)
             )
             + "   /"
         )

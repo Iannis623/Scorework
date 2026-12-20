@@ -4,11 +4,11 @@ from array import array
 import math
 from pathlib import Path
 import platform_support as host
+import studio_ui as ui
 import sys
 
 from PyQt6.QtCore import QProcess, QTimer, Qt, QRectF, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPen
-from PyQt6.QtWidgets import QWidget
 
 
 def peaks(data, count=1700):
@@ -34,7 +34,7 @@ def time_text(t):
     return f"{ms // 60000}:{ms // 1000 % 60:02}.{ms % 1000:03}"
 
 
-class CutWave(QWidget):
+class CutWave(ui.Waveform):
     moved = pyqtSignal(float, float)
     audition = pyqtSignal()
 
@@ -42,7 +42,6 @@ class CutWave(QWidget):
         super().__init__(parent)
         self.setMinimumHeight(98)
         self.setMaximumHeight(128)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setAccessibleName("Vocal cut waveform")
         self.setToolTip(
@@ -252,7 +251,7 @@ class CutWave(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         w, h = self.width(), self.height()
-        p.setPen(QPen(QColor("#9b82df" if self.hasFocus() else "#34394b"), 1))
+        p.setPen(QPen(QColor("#9b82df" if self.keyboard_focus else "#34394b"), 1))
         p.setBrush(QColor("#13161f"))
         p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 7, 7)
         if self.interval:

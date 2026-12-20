@@ -1,21 +1,12 @@
-Scorework 0.3.0 improves automatic English lyrics and lets you choose which processor to use.
+Scorework @VERSION@ adds a master volume control beside the playback time.
 
-- Turn on Cross-check lyrics to use Qwen3 for words and Whisper for timing. You can use the Lyric reader without Whisper Turbo.
-- Open Help → Settings to choose Auto, GPU or CPU. Auto can fall back to the CPU.
-- Clean vocals for lyrics is a separate, optional 457 MB download for Vulkan GPUs. Leave it off to use the usual vocal track. Your saved tracks stay unchanged.
-- Stop transcription now closes the decoder and clears temporary audio. Switching processors gives you a separate transcript for each setting.
+- Click or drag the slider to adjust playback, comparisons and vocal previews. Scorework remembers the level after you close the app.
+- Click the speaker to mute. Click it again to restore the previous volume. Your recordings, track levels and exports stay unchanged.
+- Click the waveform to seek without the bright outline. You can still see the focus indicator when using the keyboard.
 
 To update, open Help → Check for updates…, download the installer and choose Install and restart. Your projects, settings and installed models stay in place.
 
 <!-- downloads -->
-
-## Try it on a saved song
-
-1. Open a song project. Under **Song with vocals → Advanced settings**, leave **Cross-check lyrics** on.
-2. Choose **Generate music → English lyrics → Recognize again** to try a fresh transcript. Choose **Latest checked words** or **Saved vocal edits** to reuse existing words when available.
-3. For a comparison, use **Help → Settings → Clean vocals for lyrics** and recognize the song again. This optional model requires **Song lead sheets** and a Vulkan GPU. You can turn it off and still run the lyric reader on the GPU.
-
-Thanks to [Eitchx](https://github.com/Eitchx) for contributing [the lyric and processor changes](https://github.com/Iannis623/Scorework/pull/1).
 
 [Read the user guide](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md) · [Report a problem](https://github.com/Iannis623/Scorework/issues)
 

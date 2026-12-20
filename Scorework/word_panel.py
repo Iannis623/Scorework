@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
 )
 from word_wave import peaks, time_text
+from playback import master
 import word_edits
 import word_levels
 import word_adjust
@@ -116,7 +117,7 @@ def listening_hint(hit, *, suggest=False):
     return "Heard in " + ", ".join(heard) if heard else ""
 
 
-class Timeline(QWidget):
+class Timeline(ui.Waveform):
     seek = pyqtSignal(float)
 
     def __init__(self, duration, regions):
@@ -129,7 +130,6 @@ class Timeline(QWidget):
         self.setMinimumSize(420, 122)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName("Clip waveform and edited intervals")
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setToolTip("Click to jump, drag to scrub or use the arrow keys to seek.")
         self.setAccessibleDescription(self.toolTip())
 
@@ -160,8 +160,8 @@ class Timeline(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         box = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        p.setPen(QPen(QColor("#8cebcf" if self.hasFocus() else "#343948"),
-                      2 if self.hasFocus() else 1))
+        p.setPen(QPen(QColor("#8cebcf" if self.keyboard_focus else "#343948"),
+                      2 if self.keyboard_focus else 1))
         p.setBrush(QColor("#1a1e29"))
         p.drawRoundedRect(box, 10, 10)
         width = self.width() - 24
@@ -289,6 +289,7 @@ class ClipPlayer(QDialog):
             if 0 <= start <= len(items) - len(regions):
                 self.first, choices = start, items
         self.ready = self.playing = self.closed = False
+        master().changed.connect(self.change_volume)
         self.open_controls = False
         self.selected = "B"
         layout = QVBoxLayout(self)
@@ -757,6 +758,9 @@ class ClipPlayer(QDialog):
         if self.ready and not self.closed:
             self.process.write((json.dumps(msg) + "\n").encode())
 
+    def change_volume(self, level):
+        self.send(volume=level)
+
     def choose(self, key):
         if not self.ready:
             return
@@ -877,6 +881,7 @@ class ClipPlayer(QDialog):
                 self.failed = True
             elif msg.get("ready"):
                 self.enable(True)
+                self.change_volume(master().level)
                 self.choose(self.selected)
                 self.repeat()
                 if self.open_controls and self.profiles:

@@ -138,6 +138,17 @@ def clips():
         mix.playing = False
         select(1)
         assert np.all(mix.block(150) == 0.375)
+        mix.command(dict(volume=0, seek=0.25, play=True))
+        mix.pump()
+        assert mix.device.level == 0
+        frame, target = mix.frame, mix.target.copy()
+        mix.command(dict(volume=35))
+        assert mix.frame == frame and np.array_equal(mix.target, target)
+        # The monitor gain must never be baked into an individual track.
+        assert np.all(mix.block(150) == 0.375)
+        mix.command(dict(seek=0.25))
+        mix.pump()
+        assert mix.device.level == 35
     finally:
         mix.close()
 

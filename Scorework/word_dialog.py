@@ -8,6 +8,7 @@ from pathlib import Path
 import setup_dialog
 import studio_ui as ui
 import platform_support as host
+from playback import Playback
 from PyQt6.QtCore import QProcess, QProcessEnvironment, QTemporaryDir, Qt, QEvent, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
@@ -1640,42 +1641,24 @@ class CutReview(QDialog):
         self.listen_clip(i, path, start, duration)
 
     def listen_clip(self, i, path, start, duration, audio=None):
-        # A separate, bounded player keeps the user's main playhead, track
-        # selection and volume intact. No continuous playback after a cut.
+        # A bounded preview shares listening volume but has its own playhead.
         self.active = i
         self.grid.setCurrentCell(i, 0)
         self.grid.selectRow(i)
         self.grid.cellWidget(i, 5).setText("Replay")
-        self.clip = p = QProcess(self)
+        self.clip = p = Playback(
+            self, path, audio=audio, start=start, duration=duration,
+            speed=self.player.speed.currentData(),
+        )
 
         def ended(*_):
             if self.clip is p:
-                error = host.playback_error(p.readAllStandardError())
-                if error:
-                    self.msg.setText(error[-190:])
+                if p.error:
+                    self.msg.setText(p.error[-190:])
                 self.stop()
 
         p.finished.connect(ended)
-        p.errorOccurred.connect(ended)
-        p.start(
-            host.media("ffplay"),
-            [
-                "-nodisp",
-                "-nostats",
-                "-autoexit",
-                "-v",
-                "error",
-                *(["-ss", str(start)] if audio is None else []),
-                "-t",
-                str(duration),
-                "-af",
-                f"atempo={self.player.speed.currentData()}",
-                path,
-            ],
-        )
-        if audio is not None:
-            p.write(audio)
-            p.closeWriteChannel()
+        p.start()
 
     def stop(self):
         if self.rehearsal is not None:
@@ -1690,10 +1673,7 @@ class CutReview(QDialog):
         p, self.clip = self.clip, None
         self.grid.cellWidget(self.active, 5).setText("Play")
         self.active = None
-        if p.state() != QProcess.ProcessState.NotRunning:
-            p.kill()
-            p.waitForFinished(600)
-        p.deleteLater()
+        p.stop()
 
     def read_cuts(self, *, validate_phrasing=True, quiet=False):
         def explain(error):
@@ -1790,7 +1770,7 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
     can_read = isolated and app and interpreter
     reader = QProcess(d)
     scratch = None
-    clip = QProcess(d)
+    clip = None
     local_text = None
     running = False
     reader_error = None
@@ -1844,7 +1824,7 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         use.setText(f"Use {edits} selected" if edits else "Use selected")
         jump.setEnabled(len(items) == 1 and items[0]["line"] is not None)
         hear.setEnabled(
-            clip.state() != QProcess.ProcessState.NotRunning
+            clip is not None
             or (len(items) == 1 and bool(items[0]["cue"]))
         )
         if items and not edits:
@@ -1960,23 +1940,19 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
                 or "Could not read the isolated vocal. Check the installed lyric model."
             )
 
-    def halt(proc):
-        if proc.state() != QProcess.ProcessState.NotRunning:
-            if proc is reader:
-                # The GPU decoder is a child of the Python reader.
-                host.stop_group(proc)
-                if not proc.waitForFinished(1200):
-                    host.stop_group(proc, force=True)
-                    proc.waitForFinished(600)
-            else:
-                proc.kill()
-                proc.waitForFinished(1800)
+    def halt_reader():
+        if reader.state() != QProcess.ProcessState.NotRunning:
+            # The GPU decoder is a child of the Python reader.
+            host.stop_group(reader)
+            if not reader.waitForFinished(1200):
+                host.stop_group(reader, force=True)
+                reader.waitForFinished(600)
 
     def listen():
         nonlocal running, reader_error, scratch
         if running:
             idle()
-            halt(reader)
+            halt_reader()
             msg.setText("Stopped transcription. The editor is unchanged.")
             return
         if not can_read or ref.toPlainText().strip():
@@ -2009,8 +1985,9 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         )
 
     def play_cue():
-        if clip.state() != QProcess.ProcessState.NotRunning:
-            halt(clip)
+        nonlocal clip
+        if clip is not None:
+            stop_cue(clip)
             return
         choices = selected()
         if len(choices) != 1 or not isolated:
@@ -2022,32 +1999,25 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
             player.pause()
         start, length = bounds
         hear.setText("Stop cue")
-        clip.start(
-            host.media("ffplay"),
-            [
-                "-nodisp",
-                "-nostats",
-                "-autoexit",
-                "-v",
-                "error",
-                "-ss",
-                str(start),
-                "-t",
-                str(length),
-                "-protocol_whitelist",
-                "file",
-                str(voice),
-            ],
-        )
+        clip = Playback(d, voice, start=start, duration=length)
+        clip.finished.connect(lambda current=clip: stop_cue(current))
+        clip.start()
 
-    def stopped(*args):
+    def stop_cue(current):
+        nonlocal clip
+        if current is not clip or clip is None:
+            return
+        clip = None
+        current.stop()
         hear.setText("Hear cue")
         selection()
+        if current.error:
+            msg.setText(current.error[-190:])
 
     def cleanup():
         idle()
-        halt(reader)
-        halt(clip)
+        halt_reader()
+        stop_cue(clip)
 
     def apply():
         choices = [item for item in selected() if item["correction"]]
@@ -2087,8 +2057,6 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
     reader.readyReadStandardOutput.connect(read)
     reader.finished.connect(ended)
     reader.errorOccurred.connect(ended)
-    clip.finished.connect(stopped)
-    clip.errorOccurred.connect(stopped)
     reset()
     try:
         accepted = ui.present(d, "Compare lyrics") == QDialog.DialogCode.Accepted

@@ -3,6 +3,7 @@
 These files live in [Scorework](../Scorework). See the [user guide](../Scorework/Guide.md) for the controls and the [setup guide](INSTALL.md) for optional packs.
 
 - `scorework` owns the desktop, project state and job launcher. `studio_ui.py` provides navigation, focus styles, search, the project file browser and the multi-page editor. `vocal_workspace.py` edits timed lyrics by line without rewriting LRC timestamps or metadata.
+- `playback.py` shares the master volume across the desktop and decodes local tracks and short previews with FFmpeg. Both the player and `mixer.py` apply the listening level in `audio_output.py` just before audio reaches SDL. Export and analysis use the original levels.
 - `requirements_check.py` identifies required and optional packs. Tools can call `setup_dialog.require` with their parent and pack names to reach the desktop’s live check. `setup_dialog.py` handles consent, installation progress and retry. The caller resumes only after checking the new inventory.
 
 

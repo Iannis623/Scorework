@@ -42,7 +42,6 @@ COMMANDS = {
     "setsid": ("util-linux", "Background jobs", True),
     "ffmpeg": ("ffmpeg", "Audio processing", True),
     "ffprobe": ("ffmpeg", "Audio information", True),
-    "ffplay": ("ffmpeg", "Playback", True),
     "pdfinfo": ("poppler-utils", "Score page count", True),
     "pdftoppm": ("poppler-utils", "Score previews", True),
     "ps2pdf": ("ghostscript", "Song PDF export", False),
@@ -52,7 +51,7 @@ COMMANDS = {
 }
 LIBS = {
     "libseccomp.so.2": ("libseccomp2", "Offline audio worker", True),
-    "libSDL2-2.0.so.0": ("libsdl2-2.0-0", "Mixer", True),
+    "libSDL2-2.0.so.0": ("libsdl2-2.0-0", "Playback and mixer", True),
     "libcairo.so.2": ("libcairo2", "Score export", True),
     "libpangocairo-1.0.so.0": ("libpangocairo-1.0-0", "Lead sheet PDF export", False),
     "libgomp.so.1": ("libgomp1", "CPU inference", True),
@@ -112,8 +111,7 @@ def system(*, detailed=False, root=None, bootstrap=False):
             ("Qt PDF", "Lib/site-packages/PyQt6/QtPdf.pyd", "Score preview", True),
             ("ffmpeg", "ffmpeg.exe", "Audio processing", True),
             ("ffprobe", "ffprobe.exe", "Audio information", True),
-            ("ffplay", "ffplay.exe", "Playback", True),
-            ("SDL2", "SDL2.dll", "Mixer", True),
+            ("SDL2", "SDL2.dll", "Playback and mixer", True),
             ("Qt SVG", "Lib/site-packages/PyQt6/QtSvg.pyd", "Score export", True),
             ("DejaVu Sans", "Lib/site-packages/matplotlib/mpl-data/fonts/ttf/DejaVuSans.ttf",
              "Score text", True),
