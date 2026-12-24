@@ -66,6 +66,7 @@ class _Times(QWidget):
 
 class ReviewPane(QPlainTextEdit):
     activated = pyqtSignal()
+    viewScrolled = pyqtSignal(int)
     linePicked = pyqtSignal(int, int)
     rangePicked = pyqtSignal(int, int)
     timeRequested = pyqtSignal(int)
@@ -90,8 +91,15 @@ class ReviewPane(QPlainTextEdit):
         if editable:
             self.gutter.setCursor(Qt.CursorShape.PointingHandCursor)
             self.gutter.setToolTip("Click a start time to edit the line or phrase.")
-        self.updateRequest.connect(lambda *_: self.gutter.update())
+        self.updateRequest.connect(self.update_margin)
         self.place_times()
+
+    def update_margin(self, _rect, dy):
+        self.gutter.update()
+        # Qt 6.4 can scroll to a cursor or search hit without emitting the
+        # scrollbar's valueChanged. Mirror the actual viewport movement too.
+        if dy:
+            self.viewScrolled.emit(self.verticalScrollBar().value())
 
     def time_font(self):
         font = self.font()
@@ -255,6 +263,7 @@ class LyricReview(QWidget):
             pane.linePicked.connect(self.pick_line)
             pane.rangePicked.connect(self.rangePicked)
             pane.verticalScrollBar().valueChanged.connect(partner.verticalScrollBar().setValue)
+            pane.viewScrolled.connect(partner.verticalScrollBar().setValue)
         frame = QVBoxLayout(self)
         frame.setContentsMargins(0, 0, 0, 0)
         self.split = ReviewSplitter(*columns)

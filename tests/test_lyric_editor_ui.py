@@ -327,10 +327,14 @@ def exercise(folder):
         assert left.verticalScrollBar().value() == 26
         for pane, term in ((left, "see"), (right, "hear")):
             pane.setFocus()
+            # Start far from the hits on each side. Older Qt can move the
+            # viewport without sending the scrollbar's valueChanged signal.
+            pane.verticalScrollBar().setValue(26)
             QTest.keyClick(pane, KEY.Key_F, CTRL)
             assert field.find.hasFocus() and field.target is pane
             QTest.keyClicks(field.find, term)
             assert field.count.text() == "1 of 2" and pane.textCursor().blockNumber() == 1
+            assert left.firstVisibleBlock().blockNumber() == right.firstVisibleBlock().blockNumber() <= 1
             QTest.keyClick(field.find, KEY.Key_F3)
             assert pane.textCursor().blockNumber() == 2
             assert left.verticalScrollBar().value() == right.verticalScrollBar().value()
@@ -341,6 +345,10 @@ def exercise(folder):
             field.find.setFocus()
             QTest.keyClick(field.find, KEY.Key_Escape)
             assert pane.hasFocus() and left.toPlainText() == expected
+            pane.moveCursor(QTextCursor.MoveOperation.End)
+            assert left.firstVisibleBlock().blockNumber() == right.firstVisibleBlock().blockNumber() > 2
+            pane.moveCursor(QTextCursor.MoveOperation.Start)
+            assert left.firstVisibleBlock().blockNumber() == right.firstVisibleBlock().blockNumber() == 0
 
         def reword():
             right.setFocus()
