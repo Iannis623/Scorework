@@ -30,25 +30,11 @@ def timestamp(t):
 
 
 def from_words(words):
-    rows = []
-    for w in words:
-        if rows:
-            prev = rows[-1][-1]
-            gap = w["start"] - prev["start"]
-            cut = (
-                w.get("backing", False) != prev.get("backing", False)
-                or gap > 1.55
-                or w["start"] - prev["end"] > 0.75
-                or len(rows[-1]) >= 10
-                or prev["word"].endswith((".", "?", "!"))
-                or w["start"] - rows[-1][0]["start"] > 5.8
-            )
-        if not rows or (cut and w["start"] > rows[-1][0]["start"] + 0.12):
-            rows.append([])
-        rows[-1].append(w)
+    from lyrics import group_words
+
     return [
         (g[0]["start"], " ".join(w["word"] for w in g), g[0].get("backing", False))
-        for g in rows
+        for g in group_words(words)
     ]
 
 

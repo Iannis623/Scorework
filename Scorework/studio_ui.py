@@ -111,6 +111,8 @@ _PATHS = {
     "down": "M6 9l6 6 6-6",
     "back": "M20 12H4 M10 5l-7 7 7 7",
     "check": "M4 12l5 5L20 6",
+    "choice": "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0",
+    "chosen": "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M8 12l3 3 5-6",
     "history": "M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2",
     "expand": "M9 4H4v5 M15 4h5v5 M4 15v5h5 M20 15v5h-5",
     "collapse": "M4 9h5V4 M15 4v5h5 M4 15h5v5 M20 15h-5v5",
@@ -483,6 +485,25 @@ class Finder(QDialog):
         return super().eventFilter(obj, event)
 
 
+class StepDialog(QDialog):
+    """Keep the workspace Back button and a focused child dialog's Esc in sync."""
+
+    back_label = ""
+    back_action = None
+
+    def set_back_step(self, label="", action=None):
+        self.back_label = label
+        self.back_action = action
+        if isinstance(self.window(), Workspace):
+            self.window().refreshPath()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and self.back_action:
+            self.back_action()
+            return
+        super().keyPressEvent(event)
+
+
 class Workspace(QDialog):
     """One modal window with a back path for a sequence of related editors.
 
@@ -508,7 +529,6 @@ class Workspace(QDialog):
         header.setContentsMargins(14, 8, 18, 8)
         self.back = decorate(QPushButton("Back"), "back")
         self.back.setAutoDefault(False)
-        self.back.setToolTip("Go back without applying this page   ·   Esc")
         self.back.clicked.connect(self.reject)
         header.addWidget(self.back)
         self.path = QLabel()
@@ -550,7 +570,9 @@ class Workspace(QDialog):
         )
         self.setWindowTitle("  ·  ".join(self.names))
         if self.pages:
-            self.back.setAccessibleName("Back to " + self.names[-2] + " without applying changes")
+            label = getattr(self.currentPage(), "back_label", "") or "Back to " + self.names[-2] + " without applying changes"
+            self.back.setAccessibleName(label)
+            self.back.setToolTip(label + "   ·   Esc")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -562,14 +584,19 @@ class Workspace(QDialog):
 
     def reject(self):
         if self.pages:
-            self.pages[-1].reject()
+            # A page with an internal step can handle Back and Esc locally.
+            action = getattr(self.currentPage(), "back_action", None)
+            if action:
+                action()
+            else:
+                self.currentPage().reject()
         elif self.allow_close is None or self.allow_close():
             super().reject()
 
     def closeEvent(self, event):
         if self.pages:
             event.ignore()
-            self.reject()
+            self.currentPage().reject()
         else:
             super().closeEvent(event)
 

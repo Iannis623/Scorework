@@ -288,6 +288,10 @@ def needs(opts, data, *, has_stems=False):
         packs.append("stems")
     if mode == "PrepareVocals" or (mode == "Generate" and opts.get("for_vocals")):
         packs.append("studio")
+    if mode in ("Song", "Generate") and opts.get("lyrics") and opts.get("lyric_reference"):
+        # A supplied reference needs timed recognition. Never silently drop
+        # the user's words when they choose to skip an optional model.
+        packs.append("lyrics")
     if mode == "Song":
         if opts.get("full_stereo") and stem == "mix":
             packs.extend(("stems", "band"))

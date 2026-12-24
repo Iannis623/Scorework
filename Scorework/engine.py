@@ -722,7 +722,8 @@ def transcribe(opts,tell):
                 except Exception as e:
                     warnings.append("Preview: " + str(e))
         data = dict(
-            options={k: v for k, v in opts.items() if k != "reuse"}, summary=info, warnings=warnings
+            options={k: v for k, v in opts.items() if k not in ("reuse", "lyric_reference")},
+            summary=info, warnings=warnings
         )
         (out / "Session.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
         base = (

@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -22,23 +23,35 @@ import word_edits
 TIMED = re.compile(r"^(\s*\[(\d+:\d{1,2}(?:\.\d+)?)\]\s*)(.*)$")
 
 
+class _LineTable(QTableWidget):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.currentItem() and self.currentItem().isSelected():
+            self.scrollToItem(self.currentItem())
+
+
 class LyricLines(QWidget):
     """Keep the original headers, time precision, blank rows and backing markers."""
 
     def __init__(self, editor, initial):
         super().__init__()
         self.editor = editor
-        self.original = initial.split("\n")
+        # A merge shifts every later row. Compare each complete timed line
+        # with the original so unchanged lyrics are still shown as unchanged.
+        self.original = set(initial.splitlines())
         self.updating = False
         self.lines = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(9)
-        self.table = QTableWidget(0, 3)
+        self.table = _LineTable(0, 3)
         table = self.table
         table.setAccessibleName("Timed lyric lines")
-        table.setAccessibleDescription("Choose a line and press Enter to edit its words.")
+        table.setAccessibleDescription(
+            "Press Enter to edit the words, double-click a time to change it, or select lines to merge."
+        )
         table.setHorizontalHeaderLabels(["Time", "Part", "Lyrics"])
+        table.horizontalHeaderItem(0).setToolTip("Double-click the time to change when a line starts.")
         table.verticalHeader().hide()
         table.verticalHeader().setDefaultSectionSize(35)
         table.horizontalHeader().setStretchLastSection(True)
@@ -52,11 +65,10 @@ class LyricLines(QWidget):
         table.setAlternatingRowColors(True)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        table.setMinimumHeight(134)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.ContiguousSelection)
+        table.setMinimumHeight(112)
         table.currentCellChanged.connect(self.choose)
-        table.cellActivated.connect(self.focusLine)
-        layout.addWidget(table, 1)
+        table.cellActivated.connect(lambda _, column: self.time_button.click() if column == 0 else self.focusLine())
         self.entry = QLineEdit()
         self.entry.setAccessibleName("Edit selected lyric line")
         self.entry.setPlaceholderText("Type the new words for this line")
@@ -69,13 +81,31 @@ class LyricLines(QWidget):
         self.caption.setObjectName("purple")
         self.caption.setBuddy(self.entry)
         edit = QHBoxLayout()
+        self.range_caption = QLabel()
+        self.range_caption.setObjectName("purple")
+        self.range_caption.hide()
+        edit.addWidget(self.range_caption, 1)
         edit.addWidget(self.caption)
         edit.addWidget(self.entry, 1)
+        self.time_button = QPushButton("Edit time…")
+        self.time_button.setToolTip("Change when this line starts.")
+        self.merge_button = QPushButton("Merge lines…")
+        self.merge_button.setToolTip("Select consecutive lines or choose the first and last lines in the preview.")
+        for action in (self.time_button, self.merge_button):
+            action.setObjectName("ghost")
+            action.setAutoDefault(False)
+            action.setCursor(Qt.CursorShape.PointingHandCursor)
+            edit.addWidget(action)
+        table.itemSelectionChanged.connect(self.update_actions)
         layout.addLayout(edit)
+        layout.addWidget(table, 1)
         self.stack = ui.PageStack()
         self.stack.addWidget(self)
         self.stack.addWidget(editor)
-        self.stack.setMinimumHeight(192)
+        # The table has its own scrollbar. Let it shrink before forcing the
+        # entire vocal editor and its actions off a small screen.
+        self.stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.stack.setMinimumHeight(164)
         editor.setTabChangesFocus(True)
         editor.setPlaceholderText("[00:01.00]First line\n[00:04.25](Backing vocal)")
         editor.textChanged.connect(self.sync)
@@ -113,8 +143,26 @@ class LyricLines(QWidget):
         (self.editor if raw else self.table).setFocus()
 
     def focusLine(self, *_):
+        if len(self.selected_lines()) > 1:
+            self.merge_button.click()
+            return
         self.entry.setFocus()
         self.entry.selectAll()
+
+    def selected_lines(self):
+        return sorted(self.lines[cell.row()][0] for cell in self.table.selectionModel().selectedRows())
+
+    def update_actions(self):
+        rows = self.table.selectionModel().selectedRows()
+        count = len(rows)
+        if count > 1:
+            times = [self.lines[row.row()][2] for row in sorted(rows, key=lambda item: item.row())]
+            self.range_caption.setText(f"{count} lines selected   ·   {times[0]} – {times[-1]}")
+        self.range_caption.setVisible(count > 1)
+        self.caption.setVisible(count <= 1)
+        self.entry.setVisible(count <= 1)
+        self.time_button.setEnabled(bool(self.lines) and count <= 1)
+        self.merge_button.setEnabled(len(self.lines) > 1)
 
     def advance(self):
         row = self.table.currentRow()
@@ -201,16 +249,17 @@ class LyricLines(QWidget):
                         table.setItem(row, col, item)
                     item.setText(value)
                     item.setToolTip(value)
-                self.mark(row, idx, text[idx])
+                self.mark(row, text[idx])
             table.setUpdatesEnabled(True)
         self.entry.setEnabled(bool(self.lines))
         self.toggle.setEnabled(bool(self.lines))
         self.follow_cursor()
+        self.update_actions()
         if not self.lines:
             self.entry.clear()
 
-    def mark(self, row, idx, line):
-        changed = idx >= len(self.original) or line != self.original[idx]
+    def mark(self, row, line):
+        changed = line not in self.original
         self.table.item(row, 2).setForeground(QColor("#93eace" if changed else "#eff0fa"))
         self.table.item(row, 2).setData(
             Qt.ItemDataRole.AccessibleDescriptionRole, "Changed lyric" if changed else ""
@@ -227,6 +276,7 @@ class LyricLines(QWidget):
         row = next((r for r, line in enumerate(self.lines) if line[0] >= idx), len(self.lines) - 1)
         with QSignalBlocker(self.table):
             self.table.setCurrentCell(row, 2)
+        self.update_actions()
         if self.stack.currentIndex() == 0 and self.lines[row][0] != idx:
             # LRC metadata and blank lines aren't playable. Keep Play line
             # and Pronunciation aligned with the highlighted row in this mode.
@@ -239,6 +289,7 @@ class LyricLines(QWidget):
         self.caption.setText("Edit line  ·  " + stamp)
         if self.entry.text() != words:
             self.entry.setText(words)
+            self.entry.setCursorPosition(0)
         self.entry.setAccessibleDescription("Line at " + stamp)
 
     def choose(self, row, *_):
@@ -275,7 +326,7 @@ class LyricLines(QWidget):
             self.lines[row] = (idx, prefix, stamp, words)
             self.table.item(row, 2).setText(words)
             self.table.item(row, 2).setToolTip(words)
-            self.mark(row, idx, prefix + words)
+            self.mark(row, prefix + words)
         finally:
             self.updating = False
 

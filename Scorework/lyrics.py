@@ -147,11 +147,12 @@ def clean(words, spans):
     return result
 
 
-def sidecars(out, words):
-    def stamp(t):
-        m, s = divmod(round(t * 100), 6000)
-        return f"[{m:02}:{s // 100:02}.{s % 100:02}]"
+def group_words(words):
+    """Keep sidecars, reference matching and the singer on the same cues."""
+    if words and all("lyric_line" in w for w in words):
+        from itertools import groupby
 
+        return [list(group) for _, group in groupby(words, key=lambda w: w["lyric_line"])]
     lines = []
     for w in words:
         if lines:
@@ -168,6 +169,81 @@ def sidecars(out, words):
         if not lines or (cut and w["start"] > lines[-1][0]["start"] + 0.12):
             lines.append([])
         lines[-1].append(w)
+    return lines
+
+
+def _retitle(line, body):
+    """Keep onset times for replacements. Fit added words inside this cue only."""
+    import difflib
+    import word_edits
+
+    def correct(previous, word):
+        result = dict(previous, word=word)
+        if word_edits.clean(previous.get("word", "")) != word_edits.clean(word):
+            # Recognition confidence describes the previous word only.
+            result.pop("confidence", None)
+            result["from_reference"] = True
+        return result
+
+    tokens = body.split()
+    if len(tokens) == len(line):
+        return [correct(w, word) for w, word in zip(line, tokens)]
+    # Keep matched onsets wherever possible. An insertion splits the interval
+    # before the next anchor. Generation refines these estimates against audio.
+    before = [word_edits.clean(w["word"]) for w in line]
+    after = [word_edits.clean(w) for w in tokens]
+    fixed = {0: 0, len(tokens): len(line)}
+    for i, j, count in difflib.SequenceMatcher(None, before, after, autojunk=False).get_matching_blocks():
+        for offset in range(count):
+            if i + offset and j + offset:
+                fixed[j + offset] = i + offset
+    keys = sorted(fixed)
+    times = [w["start"] for w in line] + [line[-1]["end"]]
+    boundaries = np.interp(range(len(tokens) + 1), keys, [times[fixed[k]] for k in keys])
+    result = []
+    for i, token in enumerate(tokens):
+        w = correct(line[fixed[i]] if i in fixed else {}, token)
+        start, end = map(float, boundaries[i : i + 2])
+        if i + 1 < len(tokens) and w.get("end", end) > start:
+            end = min(w.get("end", end), end)
+        w.update(start=round(start, 3), end=round(end, 3))
+        result.append(w)
+    return result
+
+
+def match_words(words, reference, warnings):
+    """Apply the same reviewed rules as the editor before engraving or singing."""
+    import lyric_reference
+    import vocal_cues
+
+    if not words:
+        warnings.append("No timed words were recognized for matching the supplied lyrics.")
+        return words, None
+    try:
+        original = vocal_cues.from_words(words)
+        plan = lyric_reference.compare(reference, vocal_cues.to_lrc(original))
+        summary = plan["summary"]
+        if not plan["aligned"] and summary["differences"]:
+            warnings.append("Too few matching words. Check the version and repeats in Match lyrics.")
+        if not summary["applied"]:
+            return words, summary
+        corrected = vocal_cues.lines(plan["text"])
+        result = []
+        for i, (line, (_, body, _)) in enumerate(zip(group_words(words), corrected, strict=True)):
+            updated = line if body == original[i][1] else _retitle(line, body)
+            result.extend(dict(w, lyric_line=i) for w in updated)
+        return result, summary
+    except ValueError as exc:
+        warnings.append("Kept the recognized words. " + str(exc))
+        return words, None
+
+
+def sidecars(out, words):
+    def stamp(t):
+        m, s = divmod(round(t * 100), 6000)
+        return f"[{m:02}:{s // 100:02}.{s % 100:02}]"
+
+    lines = group_words(words)
     lrc = []
     plain = []
     for i, line in enumerate(lines):

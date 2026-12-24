@@ -758,7 +758,7 @@ def captions(root, base, lyrics):
 
 def comparison_tokens(text):
     """Keep character offsets intact while ignoring headings and LRC tags."""
-    masked = re.sub(r"\[[^\]\n]+\]", lambda m: " " * len(m[0]), text)
+    masked = re.sub(r"\[[^\[\]\n]+\]", lambda m: " " * len(m[0]), text)
     return list(TOKEN.finditer(masked))
 
 
@@ -790,7 +790,7 @@ def audition_span(text, line):
     return left, min(10.0, max(1.0, end + 0.29 - left))
 
 
-def comparison(reference, text):
+def comparison(reference, text, *, boundaries=()):
     """Plain or timed English words. Minimum edit distance with a backtrace."""
 
     def tokens(s):
@@ -802,9 +802,41 @@ def comparison(reference, text):
     ref = tokens(reference)
     pred = tokens(text)
     if not ref:
-        raise ValueError("Paste reference lyrics first.")
+        raise ValueError("Paste the lyrics or open a lyrics file first.")
     if max(len(ref), len(pred)) > 5000 or len(ref) * len(pred) > 4_000_000:
         raise ValueError("Compare shorter passages at a time.")
+    result, positions, matches = [], [], []
+    counts = [0, 0, 0]
+    start = offset = 0
+    for stop, end in (*boundaries, (len(ref), len(pred))):
+        if not (start <= stop <= len(ref) and offset <= end <= len(pred)):
+            raise ValueError("The matched lyric sections are out of order.")
+        for i, j, op in reversed(_alignment(ref[start:stop], pred[offset:end])):
+            i += start
+            j += offset
+            a = ref[i - 1] if op != 2 else ""
+            b = pred[j - 1] if op != 1 else ""
+            if a != b:
+                result.append((i if a else None, j if b else None, a, b))
+                positions.append(j)
+                counts[op] += 1
+            else:
+                matches.append((i - 1, j - 1))
+        start, offset = stop, end
+    return dict(
+        words=len(ref),
+        substitutions=counts[0],
+        deletions=counts[1],
+        insertions=counts[2],
+        wer=sum(counts) / len(ref),
+        differences=result,
+        positions=positions,
+        matches=matches,
+    )
+
+
+def _alignment(ref, pred):
+    """Backtrace one passage. A confirmed repeat boundary never shifts a verse."""
     prev = list(range(len(pred) + 1))
     steps = []
     for i, w in enumerate(ref, 1):
@@ -829,36 +861,21 @@ def comparison(reference, text):
                 trace[j] = 0 if same == best else 1 if delete == best else 2
         steps.append(trace)
         prev = cost
-    result = []
-    positions = []
+    path = []
     i, j = len(ref), len(pred)
-    counts = [0, 0, 0]
     while i or j:
         op = 2 if not i else 1 if not j else steps[i - 1][j]
-        a = ref[i - 1] if op != 2 else ""
-        b = pred[j - 1] if op != 1 else ""
-        if a != b:
-            result.append((i if a else None, j if b else None, a, b))
-            positions.append(j)
-            counts[op] += 1
+        path.append((i, j, op))
         i -= op != 2
         j -= op != 1
-    return dict(
-        words=len(ref),
-        substitutions=counts[0],
-        deletions=counts[1],
-        insertions=counts[2],
-        wer=sum(counts) / len(ref),
-        differences=result[::-1],
-        positions=positions[::-1],
-    )
+    return path
 
 
 def reference_rows(reference, text, stats):
     """Offer changes on timed lead lines with a clear destination.
 
-    The sequence alignment can associate unrelated verses, so the editor
-    always requires an explicit selection. Keep the two original spellings,
+    The sequence alignment can associate unrelated verses, so a caller
+    must check confidence or ask for a selection. Keep the original spellings,
     including apostrophes, separate from the normalized scoring tokens.
     """
     ref = comparison_tokens(reference)
@@ -884,7 +901,7 @@ def reference_rows(reference, text, stats):
             line = TIMED.match(
                 text[text.rfind("\n", 0, pos) + 1 : end if end >= 0 else None]
             )
-        correction = None
+        correction = manual = None
         cue = ""
         kind = "replace" if other and old else "add" if other else "remove"
         if line:
@@ -899,13 +916,11 @@ def reference_rows(reference, text, stats):
                 elif kind == "add":
                     correction = (pos, pos, other[0] + " ")
                 elif len(comparison_tokens(body)) > 1:
-                    # Delete a word and its trailing separator if there is
-                    # another word after it. Keep the final punctuation.
-                    stop = old.end()
-                    sep = re.match(r"[,;:]?[ \t]+", text[stop:])
-                    if sep and TOKEN.match(text, stop + sep.end()):
-                        stop += sep.end()
-                    correction = (old.start(), stop, "")
+                    correction = (old.start(), old.end(), "")
+                elif not any(mark in body for mark in "()[]"):
+                    # The last word in a cue needs an explicit decision.
+                    # Never offer the automatic matcher a whole-cue removal.
+                    manual = (old.start(), old.end(), "")
         rows.append(
             dict(
                 order=order,
@@ -915,13 +930,33 @@ def reference_rows(reference, text, stats):
                 reference=other[0] if other else "",
                 current=old[0] if old else "",
                 correction=correction,
+                manual=manual,
                 excerpt=line[2].strip() if line else "",
             )
         )
     return rows
 
 
-def apply_reference(text, selected):
+def _erase_word(text, a, b):
+    """Remove an adjacent separator without reformatting the rest of the line."""
+    hyphens = "-‐‑"
+    if b < len(text) and text[b] in hyphens and TOKEN.match(text, b + 1):
+        b += 1
+    elif a > 1 and text[a - 1] in hyphens and text[a - 2].isalnum():
+        a -= 1
+    else:
+        sep = re.match(r"[,;:]?[ \t]+", text[b:])
+        if sep and (TOKEN.match(text, b + sep.end()) or text.startswith("(", b + sep.end())):
+            b += sep.end()
+        elif b == len(text) or text[b] in "\r\n.,!?;:":
+            while a and text[a - 1] in " \t":
+                a -= 1
+            if a and text[a - 1] in ",;:" and b < len(text) and text[b] in ".!?":
+                a -= 1
+    return text[:a] + text[b:]
+
+
+def apply_reference(text, selected, *, allow_clear=False):
     """Change only the checked words, keeping timings, punctuation and replies."""
     changes = {
         (a, b, r.get("order", 0), value)
@@ -935,18 +970,18 @@ def apply_reference(text, selected):
     # Apply right to left. At the same insertion point, keep the order in
     # the reference, even if the user selected rows in reverse order.
     for a, b, _, token in sorted(changes, reverse=True):
-        text = text[:a] + token + text[b:]
+        text = text[:a] + token + text[b:] if token else _erase_word(text, a, b)
     if tidy:
         lines = text.splitlines(keepends=True)
         for i in tidy:
-            row = lines[i]
-            line = TIMED.match(row)
+            body = lines[i].rstrip("\r\n")
+            line = TIMED.match(body)
             if line is None or not comparison_tokens(line[2]):
+                if allow_clear and line and not any(mark in line[2] for mark in "()[]"):
+                    lines[i] = line[1].rstrip() + lines[i][len(body):]
+                    continue
                 raise ValueError(
                     f"Leave at least one word on line {i + 1}. Use Save lyrics to remove a whole line."
                 )
-            body = re.sub(r"[ \t]+(?=[.,!?])", "", line[2].rstrip(" \t\r"))
-            body = re.sub(r"[,;:](?=[.!?]$)", "", body)
-            lines[i] = line[1] + body + row[len(row.rstrip("\r\n")) :]
         text = "".join(lines)
     return text, len(changes)

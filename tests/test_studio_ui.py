@@ -11,7 +11,10 @@ import wave
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["SDL_AUDIODRIVER"] = "dummy"
-from PyQt6.QtCore import QTimer, Qt
+if os.name == "nt":
+    # Offscreen Qt needs the installed fonts to measure real button widths.
+    os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
+from PyQt6.QtCore import QMimeData, QTimer, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
@@ -22,6 +25,7 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QPlainTextEdit,
     QPushButton,
+    QTableWidget,
 )
 
 
@@ -168,6 +172,48 @@ def exercise(base):
     w.select("Song")
     assert w.sidebar.isVisible() and not w.moreSettings.isChecked()
     assert w.song_options["lyrics"].isVisible() and not w.backend.isVisible()
+    supplied = "[Verse 1]\nSing this note\n[Chorus]\nSing this word"
+    lyrics = base / "Café lyrics.txt"
+    lyrics.write_text(supplied, encoding="utf-8-sig")
+
+    def provide(d):
+        target = d.findChild(QPlainTextEdit)
+        assert not button(d, "Use these lyrics").isEnabled()
+        target.setPlainText("https://genius.com/A-song-lyrics")
+        web = button(d, "Open Genius")
+        assert web.isVisible() and not button(d, "Use these lyrics").isEnabled()
+        with patch.object(gui["word_dialog"].QDesktopServices, "openUrl", return_value=True) as launch:
+            web.click()
+            assert launch.called and target.textCursor().hasSelection()
+        with patch.object(gui["word_dialog"].QFileDialog, "getOpenFileName", return_value=(str(lyrics), "")):
+            button(d, "Open lyrics").click()
+        assert not web.isVisible() and target.toPlainText() == supplied
+        button(d, "Use these lyrics").click()
+
+    next_page(provide)
+    w.provideLyrics.click()
+    assert not failures and w.options()["lyric_reference"] == supplied, failures
+    assert "lyrics" in gui["setup_check"].needs(w.options(), w.setupInfo)
+    w.song_options["lyrics"].click()
+    assert not w.provideLyrics.isVisible() and "lyric_reference" not in w.options()
+    w.song_options["lyrics"].click()
+    assert w.options()["lyric_reference"] == supplied
+    queued = base / "second song.wav"
+    queued.write_bytes(song.read_bytes())
+    w.queue = [queued]
+    w.batch = w.options()
+    w.pendingReference = supplied
+    w.job = gui["QProcess"](w)
+    w.aborted = False
+    w.reply = {"result": str(folder)}
+    with patch.object(w, "read"), patch.object(w, "restore"), patch.object(w, "startChecked") as start:
+        w.finished(0)
+    next_job = start.call_args.args[0]
+    assert next_job["source"] == str(queued) and next_job["lyrics"]
+    assert "lyric_reference" not in next_job and "lyric_reference" not in w.batch
+    assert not (w.lastReference or w.pendingReference or w.lyricReference)
+    w.ready(song)
+    assert "lyric_reference" not in w.options()
     w.moreSettings.click()
     assert w.backend.isVisible()
     assert w.start.isEnabled() and w.modelHint.isVisible()
@@ -445,8 +491,9 @@ def exercise(base):
         search = d.findChild(QLineEdit)
         search.setText("unavailable")
         assert not button(d, "Play from line").isEnabled()
-        search.setText("sing a note")
-        d.findChild(QListWidget).setCurrentRow(1)
+        # A saved correction takes precedence over the old generated lyric.
+        search.setText("sing a word")
+        assert d.findChild(QListWidget).currentRow() == 1
         next_page(selected_line)
         button(d, "Edit vocals").click()
 
@@ -459,6 +506,137 @@ def exercise(base):
         next_page(play_lyrics)
         w.showLyrics()
     assert not failures and observed[-1] == "jump", failures
+
+    def match_page(d):
+        page = d.currentPage()
+        assert page is not d and d.names[-1] == "Match lyrics"
+        assert d.lines.editor.toPlainText() == (folder / "Vocal cues.lrc").read_text()
+        d.resize(700, 508)
+        field = page.findChild(QPlainTextEdit)
+        data = QMimeData()
+        data.setText("Sign up\n5 Contributors\nExample Lyrics\n" + supplied + "\nEmbed\nCredits")
+        field.insertFromMimeData(data)
+        assert field.toPlainText() == supplied
+        QTest.qWait(465)
+        grid = page.findChild(QTableWidget)
+        assert grid.rowCount() == 2 and grid.item(0, 3).text() == "Auto"
+        apply = button(page, "Apply 2 fixes")
+        assert apply.isEnabled() and apply.isVisible() and apply.mapTo(d, apply.rect().center()).y() < d.height()
+        field.setPlainText("A different song with nothing in common")
+        assert not apply.isEnabled() and not grid.rowCount()
+        button(page, "Compare text").click()
+        assert not apply.isEnabled() and all(grid.item(i, 3).text() == "Review" for i in range(grid.rowCount()))
+        field.setPlainText("Sing a note\nSing this word\nLa la")
+        button(page, "Compare text").click()
+        review = button(page, "Review next (2)")
+        assert review.isVisible() and grid.item(0, 3).text() == "Auto"
+        for i in (1, 2, 1):
+            review.click()
+            assert grid.currentRow() == i and grid.item(i, 3).text() == "Review"
+        field.setPlainText(supplied)
+        button(page, "Compare text").click()
+        assert not review.isVisible()
+        next_page(after_match)
+        apply.click()
+
+    def after_match(d):
+        assert d.currentPage() is d
+        saved = (folder / "Vocal cues.lrc").read_text()
+        assert d.lines.editor.toPlainText() == saved.replace("Sing a", "Sing this")
+        assert (generated / "Lyrics.lrc").read_text() == words
+        d.lines.editor.undo()
+        assert d.lines.editor.toPlainText() == saved
+        assert not d.lines.editor.document().isModified()
+        # A late blank cue clears a caption. Reject an out-of-range word
+        # while allowing the blank cue from the original LRC exporter.
+        with patch.object(w.player, "length", 5):
+            d.lines.editor.setPlainText(saved + "[00:05.87]Too late\n")
+            button(d, "Save lyrics").click()
+            assert d.isVisible() and (folder / "Vocal cues.lrc").read_text() == saved
+            d.lines.editor.setPlainText(saved + "[00:05.87]\n")
+            observed.append("match")
+            button(d, "Save lyrics").click()
+        assert (folder / "Vocal cues.lrc").read_text() == saved + "[00:05.87]\n"
+
+    with patch.object(w, "requestModels", side_effect=AssertionError("Text matching needs no model")):
+        next_page(match_page)
+        w.editVocals(match=True)
+    assert not failures and observed[-1] == "match", failures
+
+    def adjust_time(d):
+        assert isinstance(d, gui["PhraseEditor"]) and d.index == 1
+        volume = d.findChild(gui["playback"].VolumeControl)
+        assert d.hear.isVisible() and volume.isVisible()
+        old = w.player.volume.slider.value()
+        volume.slider.setValue(28)
+        assert w.player.volume.slider.value() == 28
+        volume.slider.setValue(old)
+        d.start.setText("05.50")
+        assert not d.apply.isEnabled() and "ends" in d.help.text()
+        d.start.setText("2.90")
+        d.apply.click()
+
+    def join_lines(d):
+        assert isinstance(d, gui["PhraseEditor"]) and d.count == 2
+        assert d.text() == "Sing a note Sing a word"
+        assert "Ctrl+Z" in d.help.text()
+        d.start.setText("1.125")
+        d.words.setPlainText("Sing a note, sing a word")
+        d.apply.click()
+
+    def use_new_timing(d):
+        page = d.currentPage()
+        assert page is not d and d.names[-1] == "Generate music"
+        fields = {v.accessibleName(): v.currentData() for v in page.findChildren(QComboBox)}
+        assert fields["English lyrics"] == "saved" and fields["What to generate"] == "notes"
+        observed.append("new timing")
+        d.back.click()
+
+    def edit_time_and_merge(d):
+        lines = d.lines
+        before = lines.editor.toPlainText()
+        assert lines.table.rowCount() == 2
+        d.resize(680, 460)
+        QTest.qWait(70)
+        for action in (lines.time_button, lines.merge_button, button(d, "Pronunciation"), button(d, "Timing and preview")):
+            corner = action.mapTo(d, action.rect().bottomRight())
+            assert 0 < corner.x() < d.width() and 0 < corner.y() < d.height() - 55, (action.text(), corner)
+        lines.table.setCurrentCell(1, 2)
+        next_page(adjust_time)
+        lines.time_button.click()
+        assert lines.editor.toPlainText() == before.replace("03.00", "02.90")
+        assert not button(d, "Pronunciation").isEnabled() and button(d, "Save and generate").isEnabled()
+        lines.editor.undo()
+        assert lines.editor.toPlainText() == before
+        assert button(d, "Pronunciation").isEnabled() and button(d, "Render changes").isEnabled()
+        lines.table.setCurrentCell(0, 2)
+        QTest.keyClick(lines.table, Qt.Key.Key_Down, Qt.KeyboardModifier.ShiftModifier)
+        assert lines.selected_lines() == [0, 1] and not lines.time_button.isEnabled()
+        assert lines.range_caption.isVisible() and not lines.entry.isVisible()
+        assert "2 lines selected" in lines.range_caption.text()
+        next_page(join_lines)
+        lines.merge_button.click()
+        assert lines.table.rowCount() == 1 and lines.table.currentRow() == 0
+        assert lines.editor.toPlainText() == "[00:01.125]Sing a note, sing a word\n"
+        assert (folder / "Vocal cues.lrc").read_text() == before
+        next_page(use_new_timing)
+        button(d, "Save and generate").click()
+        assert d.currentPage() is d
+        assert (folder / "Vocal cues.lrc").read_text() == lines.editor.toPlainText()
+        assert (generated / "Lyrics.lrc").read_text() == words
+        d.reject()
+
+    # Begin with the take's two original times so Undo can return to word editing.
+    (folder / "Vocal cues.lrc").write_text(words.replace("03.00]Sing a note", "03.00]Sing a word"))
+    with (
+        patch.object(w, "requestModels", return_value=None),
+        patch.object(w.player, "length", 5),
+        patch.object(w, "begin") as begin,
+    ):
+        next_page(edit_time_and_merge)
+        w.editVocals()
+        assert not failures and not begin.called and observed[-1] == "new timing", failures
+
     # A stale success signal must never authorize a missing pack.
     with patch.object(models, "exec", return_value=QDialog.DialogCode.Accepted):
         assert not w.requestModels(w, "Test missing model", ["studio"])

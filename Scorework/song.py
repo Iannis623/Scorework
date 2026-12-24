@@ -126,6 +126,8 @@ def enhance(out, folder, title, opts, info, warnings, app, bin, call, tell):
             warnings.append("Instrument review: " + str(e))
     words = []
     count = 0
+    recognized = 0
+    match_stats = None
     if opts.get("lyrics", True):
         sys.path.insert(0, str(app / "song-libs"))
         try:
@@ -142,6 +144,14 @@ def enhance(out, folder, title, opts, info, warnings, app, bin, call, tell):
                 opts.get("backend", "auto"),
                 clean_vocals=opts.get("clean_vocals", True),
             )
+            recognized = len(words)
+            if words and opts.get("lyric_reference"):
+                tell(88, "Matching supplied lyrics to the recording")
+                original_words = words
+                words, match_stats = lyrics.match_words(words, opts["lyric_reference"], warnings)
+                if match_stats and match_stats["applied"]:
+                    (out / "Original").mkdir(exist_ok=True)
+                    lyrics.sidecars(out / "Original", original_words)
             if words:
                 lyrics.sidecars(out, words)
                 info["words"] = len(words)
@@ -162,9 +172,11 @@ def enhance(out, folder, title, opts, info, warnings, app, bin, call, tell):
         local_estimates=votes,
         edits=edits,
         placed_words=count,
-        recognized_words=len(words),
+        recognized_words=recognized,
         beat_seconds=np.round(times[::2], 4).tolist(),
     )
+    if match_stats:
+        report["lyric_match"] = match_stats
     (out / "Song review.json").write_text(json.dumps(report, indent=2))
     abc = re.sub(r"^Q:1/4=\d+", f"Q:1/4={bpm}", abc, flags=re.M)
     abc = abc.replace('name="Vocal Melody" snm="Vocal"', 'name="Voice" snm="V."').replace(
@@ -178,7 +190,7 @@ def enhance(out, folder, title, opts, info, warnings, app, bin, call, tell):
     tell(90, "Engraving lead sheet and preparing playback")
     notes = render(folder, abc, times if opts.get("song_timing", True) else None, bin, call)
     original = out / "Original"
-    original.mkdir()
+    original.mkdir(exist_ok=True)
     for ext in (".mid", ".abc", ".pdf"):
         dest = path.with_suffix(ext)
         if dest.exists():

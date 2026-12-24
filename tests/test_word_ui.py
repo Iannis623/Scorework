@@ -411,24 +411,32 @@ def run(base):
             assert listen.isEnabled()
             listen.click()
             assert grid.rowCount() == 1 and ref.toPlainText().endswith("sound.")
+            assert grid.horizontalHeaderItem(2).text() == "Second transcript"
+            assert grid.item(0, 3).text() == "Review"
             grid.selectRow(0)
-            button(dlg, "Hear cue").click()
-            wait(lambda: button(dlg, "Stop cue").isVisible())
-            button(dlg, "Stop cue").click()
-            wait(lambda: button(dlg, "Hear cue").isVisible())
+            button(dlg, "Play line").click()
+            wait(lambda: button(dlg, "Stop line").isVisible())
+            button(dlg, "Stop line").click()
+            wait(lambda: button(dlg, "Play line").isVisible())
             assert not listen.isEnabled()
             ref.clear()
             assert grid.rowCount() == 0 and listen.isEnabled()
         ref.setPlainText("[intro]\nSing this line.\nSing this sound.")
         button(dlg, "Compare text").click()
         assert grid.rowCount() == 2 and grid.item(0, 0).text() == "00:01.00"
+        assert grid.horizontalHeaderItem(2).text() == "Provided lyrics"
         grid.selectRow(0)
-        assert button(dlg, "Use 1 selected").isEnabled()
+        use = button(dlg, "Use “line”")
+        assert use.isEnabled() and use.isVisible()
         ref.appendPlainText("Oh.")
-        assert grid.rowCount() == 0 and not button(dlg, "Use selected").isEnabled()
+        assert grid.rowCount() == 0 and not use.isEnabled()
         button(dlg, "Compare text").click()
+        # Choose just one new word, overriding any automatic choices.
+        grid.selectAll()
+        button(dlg, "Keep current").click()
         grid.selectRow(1)
-        button(dlg, "Use 1 selected").click()
+        button(dlg, "Use “sound”").click()
+        button(dlg, "Apply 1 fix").click()
 
     def edit(dlg):
         editor = dlg.findChild(QPlainTextEdit)
@@ -452,7 +460,7 @@ def run(base):
             )
         defer(compare)
         tools = button(dlg, "More tools").menu()
-        next(a for a in tools.actions() if a.text() == "Compare lyrics…").trigger()
+        next(a for a in tools.actions() if a.text() == "Match lyrics…").trigger()
         assert not errors, errors
         assert editor.toPlainText().splitlines() == [
             "[00:01.00]Sing this note",

@@ -9,11 +9,12 @@ import setup_dialog
 import studio_ui as ui
 import platform_support as host
 from playback import Playback
-from PyQt6.QtCore import QProcess, QProcessEnvironment, QTemporaryDir, Qt, QEvent, QTimer
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QTemporaryDir, Qt, QEvent, QTimer, QUrl
+from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QDialog,
+    QFileDialog,
     QFrame,
     QDoubleSpinBox,
     QSpinBox,
@@ -24,13 +25,18 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QLineEdit,
     QMenu,
-    QPlainTextEdit,
+    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
 )
 import word_edits
+import lyric_reference
+from lyric_editor import ChoiceButton, DifferenceTable, LyricSplitter, ReferenceText
+from lyric_review import LyricReview
+from phrase_editor import PhraseEditor
+from vocal_workspace import utf16_length
 import word_fit
 import word_listen
 import word_samples
@@ -1753,19 +1759,128 @@ class CutReview(QDialog):
         super().done(result)
 
 
-def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None, backend="auto"):
-    d = QDialog(parent)
-    d.setWindowTitle("Scorework  ·  Compare lyrics")
-    d.resize(855, 615)
-    layout = QVBoxLayout(d)
-    layout.addWidget(
-        note(
-            "Paste an English reference with repeats written out. Select the lead lyrics to correct. The comparison and corrections stay in this window until you apply them."
+def _reference_box(dialog, layout, error):
+    ref = ReferenceText(dialog)
+
+    def browse():
+        path, _ = QFileDialog.getOpenFileName(
+            dialog, "Open lyrics", "", "Lyrics (*.txt *.lrc *.TXT *.LRC);;All files (*)"
         )
+        if path:
+            try:
+                ref.replace_text(lyric_reference.load(path))
+            except (OSError, ValueError) as exc:
+                error.setText("Could not load these lyrics. " + str(exc))
+                return
+            ref.setFocus()
+
+    def open_page():
+        url = lyric_reference.genius_page(ref.toPlainText())
+        if url:
+            ref.setFocus()
+            ref.selectAll()
+            if not QDesktopServices.openUrl(QUrl(url)):
+                error.setText("Open the link in your browser and paste the lyrics here.")
+
+    tools = QHBoxLayout()
+    open_file = button("Open lyrics…", browse, "ghost")
+    open_file.setToolTip("Open a UTF-8 or UTF-16 text or LRC file. Keep this song’s cue times.")
+    ref.heading = QLabel("Provided lyrics")
+    ref.heading.setObjectName("purple")
+    ref.heading.setBuddy(ref)
+    ref.heading.setToolTip("Paste the lyrics or open a TXT or LRC file.")
+    tools.addWidget(ref.heading)
+    tools.addWidget(open_file)
+    tools.addStretch(1)
+    web = button("Open Genius in browser", open_page, "ghost")
+    tools.addWidget(web)
+    tools.addWidget(ref.search)
+    clear = ref.clear_button = button("Clear lyrics", lambda: ref.replace_text(""), "quiet")
+    clear.setToolTip("Clear the pasted or imported text. Ctrl+Z restores it.")
+    tools.addWidget(clear)
+
+    def update_tools():
+        value = ref.toPlainText()
+        link = bool(lyric_reference.genius_page(value))
+        web.setVisible(link)
+        ref.search.setVisible(not link)
+        clear.setVisible(bool(value))
+
+    layout.addLayout(tools)
+    ref.textChanged.connect(update_tools)
+    update_tools()
+    QTimer.singleShot(0, ref.setFocus)
+    return ref, tools, open_file
+
+
+def provide(parent, current=""):
+    """Collect a reference for just this recording before transcription."""
+    d = QDialog(parent)
+    d.setWindowTitle("Provide lyrics")
+    d.resize(710, 510)
+    layout = QVBoxLayout(d)
+    layout.addWidget(note(
+        "Paste the song’s words or open a file. Include every repeat. Scorework will "
+        "match the lead lyrics to this recording and automatically fix clear differences."
+    ))
+    status = note("")
+    ref, _, _ = _reference_box(d, layout, status)
+    layout.addWidget(ref, 1)
+    layout.addWidget(status)
+    buttons = QHBoxLayout()
+    buttons.addStretch()
+    buttons.addWidget(button("Cancel", d.reject, "quiet"))
+    use = button("Use these lyrics", d.accept, "primary")
+    buttons.addWidget(use)
+    layout.addLayout(buttons)
+
+    def validate():
+        if not ref.toPlainText().strip() and current:
+            use.setEnabled(True)
+            use.setText("Remove lyrics")
+            status.setText("Use automatic recognition alone for this recording.")
+            return
+        use.setText("Use these lyrics")
+        try:
+            text = lyric_reference.prepare(ref.toPlainText())
+        except ValueError as exc:
+            use.setEnabled(False)
+            status.setText(str(exc) if ref.toPlainText().strip() else
+                           "Timing comes from the recording. Section labels and backing lines stay out of the lead.")
+            return
+        use.setEnabled(True)
+        status.setText(f"{len(word_edits.comparison_tokens(text))} lead words  ·  "
+                       "Only this recording. Uncertain phrases keep the recognized words.")
+
+    ref.textChanged.connect(validate)
+    ref.setPlainText(current)
+    validate()
+    ref.setFocus()
+    result = ref.toPlainText().strip() if ui.present(d, "Provide lyrics") else None
+    d.deleteLater()
+    return result
+
+
+def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None, backend="auto"):
+    d = ui.StepDialog(parent)
+    d.setWindowTitle("Scorework  ·  Match lyrics")
+    d.resize(860, 620)
+    outer = QVBoxLayout(d)
+    d.setProperty("scrollableBody", True)
+    content = QFrame()
+    content.setObjectName("clear")
+    outer.addWidget(content, 1)
+    layout = QVBoxLayout(content)
+    layout.setContentsMargins(2, 2, 2, 2)
+    instructions = note(
+        "Paste the full lyrics or open a file. Include each repeat. Automatic fixes keep your timing and backing lines."
     )
-    ref = QPlainTextEdit()
-    ref.setPlaceholderText("Paste reference lyrics or timed LRC…")
-    ref.setAccessibleName("Reference lyrics")
+    layout.addWidget(instructions)
+    hint = "Matching starts when you paste. Section headings and time tags are ignored."
+    msg = note(hint)
+    msg.setAccessibleName("Lyric match summary")
+    msg.setToolTip("Text match uses word error rate against the supplied lead lyrics. It does not measure the audio.")
+    ref, controls, open_file = _reference_box(d, layout, msg)
     isolated = voice is not None and voice.is_file()
     can_read = isolated and app and interpreter
     reader = QProcess(d)
@@ -1776,129 +1891,521 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
     reader_error = None
     transcribe = button("Transcribe vocals", lambda: listen())
     if can_read:
-        controls = QHBoxLayout()
-        controls.addWidget(transcribe)
-        controls.addWidget(
-            note(
-                "Qwen3 listens to the isolated voice locally. Both transcripts can have mistakes."
-            ),
-            1,
-        )
-        layout.addLayout(controls)
+        controls.insertWidget(2, transcribe)
         transcribe.setToolTip(
-            "Create a second transcript of this song. Clear the reference box first."
+            "Use the local Qwen3 reader to check the isolated voice. Clear the provided lyrics first."
         )
     else:
         transcribe.hide()
         transcribe.setParent(d)
-    layout.addWidget(ref, 2)
-    hint = "Case, punctuation, time tags and bracketed section headings are ignored."
-    msg = note(hint)
-    layout.addWidget(msg)
-    grid = table(["Cue", "Editor", "Reference", "Editor line"])
-    grid.setAccessibleName("Lyric differences")
-    grid.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-    grid.horizontalHeader().setSectionResizeMode(
-        0, QHeaderView.ResizeMode.ResizeToContents
-    )
-    grid.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-    grid.setWordWrap(False)
-    layout.addWidget(grid, 3)
-    guide = "Use Ctrl or Shift to select several changes. Check the preview below. Backing lines and gaps between cues need manual review."
+    summary = QFrame()
+    summary.setObjectName("clear")
+    status = QHBoxLayout(summary)
+    status.setContentsMargins(0, 0, 0, 0)
+    status.addWidget(msg, 1)
+    results = QFrame()
+    results.setObjectName("clear")
+    lower = QVBoxLayout(results)
+    lower.setContentsMargins(0, 0, 0, 0)
+    pages = ui.PageStack()
+    pages.addWidget(ref)
+    pair = LyricReview(text, ref)
+    pages.addWidget(pair)
+    draft = pair.draft
+    split = LyricSplitter(pages, results)
+    layout.addWidget(split, 1)
+    layout.addWidget(summary)
+    grid = DifferenceTable()
+    lower.addWidget(grid, 1)
+
+    review_tab = button("Review", lambda: view(True), "tab")
+    input_tab = button("Provided lyrics", lambda: view(False), "tab")
+    for i, tab in enumerate((review_tab, input_tab)):
+        tab.setCheckable(True)
+        controls.insertWidget(i, tab)
+    review_tab.setToolTip("See current lyrics and edit the result side by side.")
+    input_tab.setToolTip("Show or edit the words used to compare against your current lyrics.")
+    edit_time = ChoiceButton("Edit time…", lambda: edit_phrase(False))
+    edit_time.short = "Time…"
+    edit_time.setToolTip("Change when one line starts. You can also click its time in Result or press F2 in the table.")
+    merge_lines = ChoiceButton("Merge lines…", lambda: edit_phrase(True))
+    controls.insertSpacing(2, 8)
+    controls.insertWidget(3, edit_time)
+    controls.insertWidget(4, merge_lines)
+
+    def view(reviewing, *, focus=True):
+        pages.setCurrentWidget(pair if reviewing else ref)
+        pages.setMinimumHeight(85 if reviewing else 72)
+        review_tab.setChecked(reviewing)
+        input_tab.setChecked(not reviewing)
+        edit_time.setVisible(reviewing)
+        merge_lines.setVisible(reviewing)
+        open_file.setVisible(not reviewing)
+        # The tab already identifies the lyrics. Leave space for the find count.
+        open_file.setText("Open…" if not input_tab.isHidden() else "Open lyrics…")
+        ref.clear_button.setText("Clear" if not input_tab.isHidden() else "Clear lyrics")
+        ref.clear_button.setVisible(not reviewing and bool(ref.toPlainText()))
+        target = pair.result if reviewing else ref
+        ref.search_in(target)
+        if focus:
+            target.setFocus()
+            if ref.matches:
+                ref.show_match(True)
+            selection()
+
+    def show_results(visible, *, reviewing=False, differences=False):
+        if visible:
+            d.set_back_step("Back to provide new lyrics", new_lyrics)
+        else:
+            d.set_back_step()
+        if differences and summary.parentWidget() is not results:
+            lower.insertWidget(0, summary)
+        elif not differences and summary.parentWidget() is results:
+            layout.addWidget(summary)
+        review_tab.setVisible(visible)
+        input_tab.setVisible(visible)
+        input_tab.setText(ref.heading.text())
+        ref.heading.setVisible(not visible)
+        view(visible and reviewing, focus=False)
+        split.show_results(differences)
+        instructions.setVisible(not visible)
+        detail.setVisible(visible)
+
+    guide = "Click either word to keep it. Type in Result, click a time to change it, or select lines to merge."
     detail = note(guide)
-    layout.addWidget(detail)
-    state = []
+    detail.setAccessibleName("Lyric choice preview")
+    outer.addWidget(detail)
+    decisions = {}
+    paused_review = None
+    kept_lines = set()
+    preview = (text, 0, None)
     result = []
+    timer = QTimer(d)
+    timer.setSingleShot(True)
+    from_pane = False
+    pane_range = None
 
-    def selected():
-        return [
-            state[i.row()]
-            for i in grid.selectionModel().selectedRows()
-            if 0 <= i.row() < len(state)
-        ]
+    def selected_cues():
+        if pane_range is not None:
+            first, last = pane_range
+            lines = range(first, last + 1)
+        else:
+            lines = [r["line"] for r in grid.selected()]
+            if not lines and pair.current.active is not None:
+                lines = [pair.current.active]
+        return sorted({draft.owners[i] for i in lines if i is not None and draft.times[i]})
 
-    def selection():
-        items = selected()
-        edits = sum(1 for r in items if r["correction"])
-        use.setEnabled(edits > 0)
-        use.setText(f"Use {edits} selected" if edits else "Use selected")
-        jump.setEnabled(len(items) == 1 and items[0]["line"] is not None)
-        hear.setEnabled(
-            clip is not None
-            or (len(items) == 1 and bool(items[0]["cue"]))
-        )
-        if items and not edits:
-            detail.setText(
-                "No clear lead cue for this selection. Use Go to line to review an existing cue."
-            )
-        elif items:
+    def pick_range(first, last):
+        nonlocal from_pane, pane_range
+        if not grid.review:
+            return
+        pane_range = (first, last)
+        from_pane = True
+        try:
+            grid.select_lines(first, last)
+            pair.follow(None, move=False)
+        finally:
+            from_pane = False
+        selection()
+
+    def edit_phrase(merge, index=None):
+        if not grid.review:
+            return
+        stop_cue(clip)
+        selected = selected_cues() if index is None else [draft.owners[index]]
+        if not selected:
+            detail.setText("Select a timed line in Current lyrics, Result or the table first.")
+            return
+        first, last = selected[0], selected[-1]
+        if merge and first == last and first in draft.merges:
+            if first in draft.manual:
+                confirm = QMessageBox(d)
+                confirm.setWindowTitle("Split phrase")
+                confirm.setText("Restore the separate lines and their times?")
+                confirm.setInformativeText("This will discard changes typed into the combined phrase.")
+                restore = confirm.addButton("Split phrase", QMessageBox.ButtonRole.AcceptRole)
+                keep_phrase = confirm.addButton("Keep phrase", QMessageBox.ButtonRole.RejectRole)
+                confirm.setDefaultButton(keep_phrase)
+                confirm.setEscapeButton(keep_phrase)
+                confirm.exec()
+                confirm.deleteLater()
+                if confirm.clickedButton() is not restore:
+                    return
             try:
-                preview, _ = word_edits.apply_reference(text, items)
+                draft.split(first)
             except ValueError as exc:
-                use.setEnabled(False)
                 detail.setText(str(exc))
                 return
-            lines = sorted({r["line"] for r in items if r["correction"]})
-            phrases = preview.splitlines()
-            sample = "   ·   ".join(phrases[i] for i in lines[:2])
-            if len(sample) > 135 or len(lines) > 2:
-                sample = sample[:135].rstrip() + "…"
-            detail.setText(
-                f"{edits} of {len(items)} changes can be applied. Ctrl+Z in the editor undoes the batch.\n"
-                + sample
-            )
+            message = "Restored the separate lines and their start times."
         else:
-            detail.setText(guide)
+            if merge and first == last and len(grid.selected()) < 2:
+                # With just one line selected, offer its neighbor. The preview
+                # always shows both endpoints and lets the user adjust them.
+                first, last = draft.neighboring_pair(first)
+            dialog = PhraseEditor(d, draft, first, last, merge=merge, player=player, voice=voice)
+            try:
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    return
+                first = dialog.index
+                if dialog.count > 1:
+                    message = f"Merged {dialog.count} lines at {draft.stamp(first)}. Choose Split phrase to restore them."
+                else:
+                    message = f"Line starts at {draft.stamp(first)}."
+            finally:
+                dialog.deleteLater()
+        if pages.currentWidget() is not pair:
+            view(True, focus=False)
+        pair.display()
+        pair.follow(first)
+        pick_line(first, 0)
+        typed()
+        detail.setText(message)
 
-    def reset():
-        nonlocal local_text
+    def word_offset(item):
+        span = draft.span(item)
+        return utf16_length(draft.current[item["line"]][:span[0]]) if span else 0
+
+    def pick_line(index, offset):
+        nonlocal from_pane, pane_range
+        if not grid.review:
+            return
+        pane_range = None
+        candidates = [r for r in grid.review.rows if r["line"] == index]
+
+        def distance(row):
+            start = word_offset(row)
+            end = start + utf16_length(row["current"])
+            return max(start - offset, offset - end, 0)
+
+        from_pane = True
+        try:
+            if not candidates:
+                grid.clearSelection()
+            else:
+                item = min(candidates, key=distance)
+                grid.selectRow(item["order"])
+                grid.scrollToItem(grid.item(item["order"], 0))
+        finally:
+            from_pane = False
+        selection()
+
+    def select_difference():
+        nonlocal pane_range
+        stop_cue(clip)
+        if not from_pane:
+            pane_range = None
+        items = grid.selected()
+        if len(items) == 1:
+            item = items[0]
+            ref.reveal(item.get("location"))
+            if not from_pane:
+                index = item["line"]
+                if index is None and item.get("places"):
+                    index = next(iter(item["places"].values()))["line"]
+                pair.follow(index, offset=word_offset(item))
+        elif not from_pane:
+            pair.follow(None)
+        selection()
+
+    def selection():
+        items = grid.selected()
+        selected = selected_cues()
+        split_phrase = len(selected) == 1 and selected[0] in draft.merges
+        edit_time.setEnabled(len(selected) == 1)
+        merge_lines.setEnabled(bool(selected) and (split_phrase or len(draft.cues()) > 1))
+        merge_lines.short = "Split" if split_phrase else "Merge…"
+        merge_lines.setText("Split phrase" if split_phrase else "Merge lines…")
+        merge_lines.setToolTip(
+            "Restore the lines and times from before this merge." if split_phrase
+            else "Select consecutive lines in either pane or the table. Check the phrase and time before merging."
+        )
+        single = items[0] if len(items) == 1 else None
+        places = lyric_reference.Review.destinations(items)
+        custom = any(r["line"] in draft.manual for r in items)
+        keep.setVisible(bool(items) and not custom)
+        use.setVisible(bool(items) and not custom)
+        use.setEnabled(bool(items) and places != {} and all(lyric_reference.Review.can_use(r) for r in items))
+        current_title = "Keep current"
+        other_title = "Use provided" if local_text is None else "Use second"
+        if single:
+            original, other = single["current"], single["reference"]
+            current_title = f"Keep “{original}”" if original else "Skip addition"
+            if not other:
+                other_title = "Leave blank" if single["manual"] else "Remove word"
+            else:
+                other_title = ("Use" if original else "Add") + f" “{other}”"
+        if places:
+            other_title = f"Place “{single['reference']}”…" if single else "Place words…"
+        keep.describe(current_title, "Keep" if not single or single["current"] else "Skip", 1)
+        use.describe(other_title, "Place…" if places else "Use" if not single or single["reference"] else "Remove", 2)
+        jump.setVisible(bool(single and single["line"] is not None and not draft.changed))
+        hear.setEnabled(clip is not None or len(selected) == 1)
+        hear.setVisible(isolated and hear.isEnabled())
+        if len(selected) > 1:
+            covered = sum(selected[0] <= i <= selected[-1] for i in draft.cues())
+            if covered > len(selected):
+                detail.setText(f"Merging will include all {covered} lines from {draft.stamp(selected[0])} to {draft.stamp(selected[-1])}.")
+            elif items and not custom:
+                detail.setText(f"{len(selected)} lines selected. Choose which words to keep, then select Merge lines to combine them.")
+            else:
+                detail.setText(f"{len(selected)} lines selected. Choose Merge lines to preview one phrase with one start time.")
+        elif custom:
+            detail.setText("Edited by hand. Choose Reset line in Result to use the word choices again.")
+        elif split_phrase:
+            detail.setText("These lines now share one start time. Edit the phrase in Result or split it back into separate lines.")
+        elif grid.review and not grid.review.rows:
+            detail.setText("Click a time in Result to edit it. Select consecutive lines to merge them into one phrase.")
+        elif not items:
+            detail.setText(guide if local_text is None else
+                           "Both readings can have mistakes. Click a word to choose which reading to keep.")
+        elif places == {}:
+            detail.setText("Select missing words for one line at a time to choose their timing.")
+        elif not use.isEnabled():
+            detail.setText("No clear place for this word. Keep the current lyrics or edit the timing by hand.")
+        elif places and (not single or single["line"] is None):
+            detail.setText("Choose a timed line for the missing words, or skip the addition to keep the current lyrics.")
+        elif not single:
+            detail.setText(f"{len(items)} differences selected. Choose which words to keep for all of them.")
+        else:
+            reason = single["reason"]
+            if single["manual"]:
+                reason = "Choosing the blank cell removes the word and keeps the timestamp."
+            elif single.get("repeated"):
+                reason = "This phrase appears twice in the current lyrics and repeats in the provided lyrics."
+            elif single["choice"] != "review":
+                reason = "Click either word to change your choice. Apply when the result looks right."
+            if pages.currentWidget() is ref and single["line"] is not None:
+                phrase = draft.words()[draft.owners[single["line"]]].strip()
+                if phrase:
+                    reason += "\nResult   ·   " + phrase[:135] + ("…" if len(phrase) > 135 else "")
+            detail.setText(reason)
+
+    def typed():
+        if not grid.review:
+            return
+        active = pair.result.active
+        items = grid.selected()
+        if active is not None and (len(items) != 1 or items[0]["line"] != active):
+            pick_line(active, pair.result.textCursor().positionInBlock())
+        changed = grid.manual ^ set(draft.manual)
+        grid.manual = set(draft.manual)
+        if changed:
+            for item in grid.review.rows:
+                if item["line"] in changed:
+                    grid.update_choice(item)
+        refresh_summary()
+
+    def refresh_summary():
+        review = grid.review
+        grid.show_result(draft)
+        stats = review.stats
+        count = draft.result()[1] if draft.changed else preview[1]
+        left = sum(r["choice"] == "review" and r["line"] not in draft.manual for r in review.rows)
+        next_btn.setVisible(bool(left))
+        next_btn.setText(f"Review next ({left})")
+        reset_btn.setVisible(bool(decisions))
+        pending = bool(decisions or draft.changed)
+        close.setText("Cancel" if pending else "Close")
+        automatic.setVisible(bool(count or pending))
+        automatic.setEnabled(bool(count or pending) and (not draft.changed or draft.valid()))
+        automatic.setText((f"Apply {count} fix" + ("es" if count != 1 else "")) if count else "Done")
+        automatic.setToolTip("Apply the checked changes together. Ctrl+Z in Edit vocals undoes the batch."
+                             if count else "Keep the current words and finish reviewing without changing any lyrics.")
+        if draft.changed and not automatic.isEnabled():
+            msg.setText("Keep at least one lead word in the result.")
+        elif draft.changed:
+            if count:
+                automatic.setText("Apply changes")
+            changes = [f"{count} line{'s' if count != 1 else ''} changed"]
+            if draft.merges:
+                n = len(draft.merges)
+                changes.append(f"{n} merged phrase{'s' if n != 1 else ''}")
+            shifted = sum(draft.owners[i] == i for i in draft.retimed)
+            if shifted:
+                changes.append(f"{shifted} retimed")
+            if draft.manual:
+                changes.append(f"{len({draft.owners[i] for i in draft.manual})} edited by hand")
+            msg.setText("   ·   ".join(changes))
+        elif not review.rows:
+            msg.setText(f"All {stats['words']} lead words match. No fixes needed.")
+        elif local_text is not None:
+            msg.setText(f"Second transcript   ·   {len(review.rows)} differences   ·   {count} chosen")
+        elif not review.aligned:
+            msg.setText("Too few matching words for automatic fixes. Check the song, version and repeats.")
+        else:
+            score = f"Text match {stats['before']:.1%}"
+            if count:
+                after = max(0, 1 - (stats["differences"] - count) / stats["words"])
+                score += f" → {after:.1%} with fixes"
+            total = f"{stats['words']} lead words"
+            if stats.get("repeats"):
+                total += f" · {stats['repeats']} repeat" + ("s" if stats["repeats"] > 1 else "")
+            msg.setText(f"{score}   ·   {total}")
+        selection()
+
+    def choose(choice, advance=False, *, reset_all=False):
+        nonlocal preview, decisions
+        review = grid.review
+        items = review.rows if reset_all else grid.selected()
+        if not items:
+            return
+        if not reset_all and any(r["line"] in draft.manual for r in items):
+            detail.setText("Use Reset line in Result to change the choices on a hand-edited line.")
+            return
+        if choice == "provided":
+            places = review.destinations(items)
+            if places == {}:
+                detail.setText("Select missing words for one line at a time to choose their timing.")
+                return
+            if places:
+                menu = QMenu(d)
+                menu.addSection("Where should the missing words go?")
+                for side, place in places.items():
+                    label = "End of" if side == "previous" else "Start of"
+                    line = place["excerpt"]
+                    if len(line) > 46:
+                        line = "…" + line[-45:] if side == "previous" else line[:45] + "…"
+                    option = menu.addAction(f"{label} {place['cue']}    ·    " + line.replace("&", "&&"))
+                    option.setData(side)
+                action = menu.exec(use.mapToGlobal(use.rect().topLeft()))
+                menu.deleteLater()
+                if action is None:
+                    return
+                choice = action.data()
+                if places[choice]["line"] in draft.manual:
+                    detail.setText("That line was edited by hand. Reset it or type the missing words in Result.")
+                    return
+        move = advance and len(items) == 1 and pane_range is None
+        try:
+            preview = review.choose(items, choice)
+        except ValueError as exc:
+            detail.setText(str(exc))
+            return
+        decisions = review.decisions()
+        pair.set_preview(preview[0], review.rows)
+        for row in items:
+            grid.update_choice(row)
+        if len(items) == 1 and pane_range is None:
+            pair.follow(items[0]["line"], offset=word_offset(items[0]))
+        refresh_summary()
+        if move:
+            grid.review_next()
+
+    def new_lyrics():
+        """Return to the paste/file step without applying the pending review."""
+        nonlocal draft, paused_review
+        timer.stop()
+        stop_cue(clip)
+        if grid.review is not None:
+            row = grid.currentRow() if grid.selected() else -1
+            paused_review = (ref.toPlainText(), local_text, decisions, draft, row)
+        ref.find.clear()
+        # A replacement comparison starts with the project's lyrics. Word
+        # choices, hand edits and timing from the old review stay together.
+        pair.follow(None)
+        draft = pair.draft = lyric_reference.TimedDraft(text)
+        pair.set_preview(text, [])
+        pair.result.document().clearUndoRedoStacks()
+        grid.manual.clear()
+        kept_lines.clear()
+        ref.loaded = False
+        ref.clear()
+        ref.setFocus()
+
+    def resume_review():
+        nonlocal paused_review, local_text, decisions, draft
+        if paused_review is None or running:
+            return
+        supplied, local_text, decisions, draft, row = paused_review
+        paused_review = None
+        pair.draft = draft
+        ref.setPlainText(supplied)
+        check()
+        if 0 <= row < grid.rowCount():
+            grid.selectRow(row)
+        pair.result.setFocus()
+
+    def reset(*, pending=False):
+        nonlocal local_text, decisions, preview, pane_range
+        timer.stop()
+        pane_range = None
+        stop_cue(clip)
         if local_text is not None and ref.toPlainText() != local_text:
             local_text = None
-        state.clear()
-        grid.setRowCount(0)
-        msg.setText(hint)
+            decisions = {}
+        if not ref.toPlainText().strip():
+            decisions = {}
+        ref.heading.setText("Second transcript" if local_text is not None else "Provided lyrics")
+        ref.heading.setToolTip("Another automatic reading of the isolated vocals." if local_text is not None
+                               else "Paste the lyrics or open a TXT or LRC file.")
+        ref.setAccessibleName(ref.heading.text())
+        preview = (text, 0, None)
+        grid.populate(None)
+        if not pending:
+            show_results(False)
+        next_btn.hide()
+        reset_btn.hide()
+        close.setText("Close")
+        can_resume = paused_review is not None and not ref.toPlainText().strip()
+        resume.setVisible(can_resume)
+        compare_btn.setVisible(local_text is None and not can_resume)
+        msg.setText("Comparing lyrics…" if pending else hint)
+        automatic.setText("Apply fixes")
+        automatic.setEnabled(False)
+        automatic.hide()
+        transcribe.setVisible(bool(can_read) and (running or not ref.toPlainText().strip()))
         transcribe.setEnabled(running or not ref.toPlainText().strip())
         selection()
 
-    def check():
-        reset()
+    def edited():
+        reset(pending=bool(ref.toPlainText().strip()))
+        if ref.toPlainText().strip() and local_text is None:
+            timer.start(350)
+
+    def check(*, automatic_check=False):
+        nonlocal preview, decisions, paused_review
+        # A pause while typing should not replace the editor under the user's fingers.
+        open_review = (not automatic_check or ref.loaded or not ref.document().isUndoAvailable()
+                       or pages.currentWidget() is pair)
+        ref.loaded = False
+        reset(pending=True)
         try:
-            stats = word_edits.comparison(ref.toPlainText(), text)
+            plan = lyric_reference.compare(ref.toPlainText(), text, locate=True)
         except ValueError as exc:
+            show_results(False)
             msg.setText(str(exc))
             return
-        state.extend(word_edits.reference_rows(ref.toPlainText(), text, stats))
-        grid.setRowCount(len(state))
-        for i, diff in enumerate(state):
-            for col, key in enumerate(("cue", "current", "reference", "excerpt")):
-                item = QTableWidgetItem(diff[key] or "—")
-                action = {
-                    "add": "Insert missing word",
-                    "remove": "Remove extra word",
-                    "replace": "Replace word",
-                }[diff["kind"]]
-                item.setToolTip(
-                    (action if diff["correction"] else "Review manually")
-                    + "\n"
-                    + (diff["excerpt"] or "Missing from the editor")
-                )
-                grid.setItem(i, col, item)
-        if local_text is not None:
-            msg.setText(
-                f"Qwen3 and editor differ on {len(state)} words   ·   {stats['words']} Qwen3 words   ·   Select a cue to listen before applying changes."
-            )
-        else:
-            msg.setText(
-                f"Word error rate {stats['wer']:.1%}   ·   {stats['words']} reference words   ·   {stats['substitutions']} substitutions   ·   {stats['deletions']} missing   ·   {stats['insertions']} extra"
-            )
+        paused_review = None
+        review = lyric_reference.Review(text, plan, second_reading=local_text is not None, previous=decisions)
+        if kept_lines:
+            # A typed line can introduce new differences. On reopening this
+            # exact comparison, don't offer to auto-correct it back again.
+            for row in review.rows:
+                if row["line"] in kept_lines:
+                    review.set_choice(row, "current")
+            kept_lines.clear()
+        try:
+            preview = review.preview()
+        except ValueError:
+            preview = review.choose(review.rows, None)
+        decisions = review.decisions()
+        compare_btn.hide()
+        pair.set_preview(preview[0], review.rows)
+        pair.follow(next(iter(draft.cues()), None))
+        show_results(True, reviewing=open_review, differences=bool(review.rows))
+        grid.manual = set(draft.manual)
+        grid.populate(review)
+        refresh_summary()
 
     def idle():
         nonlocal running
         running = False
         ref.setReadOnly(False)
+        open_file.setEnabled(True)
         transcribe.setText("Transcribe vocals")
         transcribe.setEnabled(not ref.toPlainText().strip())
         compare_btn.setEnabled(True)
+        resume.setEnabled(True)
 
     def transcript(rows):
         nonlocal local_text
@@ -1953,7 +2460,7 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         if running:
             idle()
             halt_reader()
-            msg.setText("Stopped transcription. The editor is unchanged.")
+            msg.setText("Stopped transcription. The current lyrics are unchanged.")
             return
         if not can_read or ref.toPlainText().strip():
             return
@@ -1977,7 +2484,9 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         running = True
         reader_error = None
         ref.setReadOnly(True)
+        open_file.setEnabled(False)
         compare_btn.setEnabled(False)
+        resume.setEnabled(False)
         transcribe.setText("Stop transcription")
         msg.setText("Starting the local lyric reader…")
         host.start_group(
@@ -1989,16 +2498,16 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         if clip is not None:
             stop_cue(clip)
             return
-        choices = selected()
-        if len(choices) != 1 or not isolated:
+        selected = selected_cues()
+        if len(selected) != 1 or not isolated:
             return
-        bounds = word_edits.audition_span(text, choices[0]["line"])
+        bounds = word_edits.audition_span(draft.result()[0], draft.output_index(selected[0]))
         if bounds is None:
             return
         if player is not None:
             player.pause()
         start, length = bounds
-        hear.setText("Stop cue")
+        hear.setText("Stop line")
         clip = Playback(d, voice, start=start, duration=length)
         clip.finished.connect(lambda current=clip: stop_cue(current))
         clip.start()
@@ -2009,59 +2518,109 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
             return
         clip = None
         current.stop()
-        hear.setText("Hear cue")
+        hear.setText("Play line")
         selection()
         if current.error:
             msg.setText(current.error[-190:])
 
     def cleanup():
+        timer.stop()
         idle()
         halt_reader()
         stop_cue(clip)
 
+    def remember(target, picks, edited=()):
+        if parent is not None and local_text is None:
+            parent.lyricChoices = ((target.rstrip("\r\n"), ref.toPlainText(), picks, set(edited))
+                                   if picks or edited else None)
+
     def apply():
-        choices = [item for item in selected() if item["correction"]]
-        if choices:
-            try:
-                after, count = word_edits.apply_reference(text, choices)
-            except ValueError as exc:
-                detail.setText(str(exc))
-                return
-            result.append((after, count, min(r["line"] for r in choices)))
-            d.accept()
+        final = draft.result() if draft.changed else preview
+        if final[1]:
+            result.append(final)
+        kept = {}
+        for (key, occurrence), choice in decisions.items():
+            if choice == "current":
+                index = draft.output_index(key[0]) if key[0] is not None else None
+                kept[((index, *key[1:]), occurrence)] = choice
+        remember(final[0], kept, {draft.output_index(i) for i in draft.manual})
+        d.accept()
 
     def locate():
-        choices = selected()
+        if draft.changed:
+            detail.setText("Apply your result first to keep your words and timing.")
+            return
+        choices = grid.selected()
         if len(choices) == 1 and choices[0]["line"] is not None:
+            remember(text, decisions)
             result.append((text, 0, choices[0]["line"]))
             d.accept()
 
     row = QHBoxLayout()
-    hear = button("Hear cue", play_cue)
-    hear.setToolTip("Listen to the selected line on the original isolated vocal.")
+    hear = button("Play line", play_cue)
+    hear.setToolTip("Listen to the isolated vocal at the start time shown in Result.")
     row.addWidget(hear)
     if not isolated:
         hear.hide()
     jump = button("Go to line", locate)
-    use = button("Use selected", apply, "ghost")
     row.addWidget(jump)
+    keep = ChoiceButton("Keep current", lambda: choose("current", advance=True))
+    use = ChoiceButton("Use provided", lambda: choose("provided", advance=True))
+    row.addWidget(keep)
     row.addWidget(use)
     row.addStretch()
-    row.addWidget(button("Close", d.reject))
-    compare_btn = button("Compare text", check, "primary")
-    row.addWidget(compare_btn)
-    layout.addLayout(row)
-    grid.itemSelectionChanged.connect(selection)
-    grid.doubleClicked.connect(lambda index: locate())
-    ref.textChanged.connect(reset)
+    close = button("Close", d.reject)
+    row.addWidget(close)
+    compare_btn = button("Compare text", check)
+    status.addWidget(compare_btn)
+    resume = button("Resume review", resume_review, "ghost")
+    resume.setToolTip("Return to your previous lyrics and pending changes.")
+    status.addWidget(resume)
+    reset_btn = button("Reset choices", lambda: choose(None, reset_all=True), "quiet")
+    reset_btn.setToolTip("Restore the suggested choices. Backspace resets selected rows in the table.")
+    status.addWidget(reset_btn)
+    def review_next():
+        if pages.currentWidget() is ref:
+            view(True)
+        grid.review_next()
+        grid.setFocus()
+
+    next_btn = button("Review next", review_next, "ghost")
+    next_btn.setToolTip("Jump to the next word waiting for a choice.")
+    status.addWidget(next_btn)
+    automatic = button("Apply fixes", apply, "primary")
+    row.addWidget(automatic)
+    outer.addLayout(row)
+    grid.itemSelectionChanged.connect(select_difference)
+    grid.pick.connect(choose)
+    grid.locate.connect(locate)
+    grid.editTime.connect(lambda i: edit_phrase(False, i))
+    pair.timeRequested.connect(lambda i: edit_phrase(False, i))
+    pair.selected.connect(pick_line)
+    pair.rangePicked.connect(pick_range)
+    pair.edited.connect(typed)
+    pair.warning.connect(detail.setText)
+    timer.timeout.connect(lambda: check(automatic_check=True))
+    ref.textChanged.connect(edited)
     reader.readyReadStandardOutput.connect(read)
     reader.finished.connect(ended)
     reader.errorOccurred.connect(ended)
     reset()
+    if getattr(parent, "lyricReference", ""):
+        ref.setPlainText(parent.lyricReference)
+        saved = getattr(parent, "lyricChoices", None)
+        if saved and saved[:2] == (text.rstrip("\r\n"), ref.toPlainText()):
+            decisions = saved[2]
+            kept_lines.update(saved[3])
+        check()
+    (pair.result if pages.currentWidget() is pair else ref).setFocus()
     try:
-        accepted = ui.present(d, "Compare lyrics") == QDialog.DialogCode.Accepted
+        accepted = ui.present(d, "Match lyrics") == QDialog.DialogCode.Accepted
     finally:
         cleanup()
+        if local_text is None and parent is not None:
+            parent.lyricReference = ref.toPlainText()
+        d.deleteLater()
     if accepted and result:
         return result[0]
     return None

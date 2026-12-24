@@ -44,6 +44,7 @@ def generate(opts, engine, announce=None, prior_warnings=()):
         import vocal_cues, align_words, singing
 
         reviewed = folder / "Vocal cues.lrc"
+        match_stats = None
         source = "Instrumental"
         cues = []
         previous = stem_audio.generated(folder)
@@ -63,7 +64,11 @@ def generate(opts, engine, announce=None, prior_warnings=()):
                 if not any(t for _, t, _ in cues):
                     raise ValueError("No lyric lines in Vocal cues.lrc.")
             elif (folder / "Words.json").is_file() and not opts.get("fresh_lyrics"):
-                words = json.loads((folder / "Words.json").read_text())
+                # The combined Song workflow has already corrected the sheet.
+                # Recover gaps on the raw pass, then match the final take once.
+                raw = folder / "Original" / "Words.json"
+                use_raw = opts.get("lyric_reference") and not opts.get("automatic_words") and raw.is_file()
+                words = json.loads((raw if use_raw else folder / "Words.json").read_text())
             else:
                 tell(6, "Whisper  ·  Recognizing English lyrics")
                 sys.path.insert(0, str(engine.APP / "song-libs"))
@@ -116,6 +121,13 @@ def generate(opts, engine, announce=None, prior_warnings=()):
             )
         if stereo and source == "Instrumental":
             source = "Audio only"
+        if opts.get("lyric_reference") and source == "Automatic":
+            import lyrics
+
+            tell(18, "Matching supplied lyrics to the timed words")
+            words, match_stats = lyrics.match_words(words, opts["lyric_reference"], warnings)
+            if match_stats and match_stats["applied"]:
+                source = "Matched"
         if stereo and recovery:
             (out / "Lyric review.json").write_text(
                 json.dumps(dict(**recovery, words=words), indent=2, ensure_ascii=False)
@@ -289,6 +301,8 @@ def generate(opts, engine, announce=None, prior_warnings=()):
             muted=sum(a["kind"] == "muted" for a in score["articulations"]),
             warnings=warnings,
         )
+        if match_stats:
+            report["lyric_match"] = match_stats
         if stereo:
             report.update(
                 lead_mode="rvc_stereo",
