@@ -4,7 +4,7 @@ from difflib import SequenceMatcher
 import re
 
 from PyQt6.QtCore import QEvent, QPoint, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFontMetrics, QPainter, QTextCursor, QTextFormat
+from PyQt6.QtGui import QColor, QFontMetrics, QKeySequence, QPainter, QTextCursor, QTextFormat
 from PyQt6.QtWidgets import (
     QGridLayout, QLabel, QPlainTextEdit, QPushButton, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -87,6 +87,7 @@ class ReviewPane(QPlainTextEdit):
         self.marks = []
         self.changes = []
         self.pending = []
+        self.history_actions = {}
         self.gutter = _Times(self)
         if editable:
             self.gutter.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -145,6 +146,13 @@ class ReviewPane(QPlainTextEdit):
         self.linePicked.emit(cursor.blockNumber(), cursor.positionInBlock())
 
     def keyPressEvent(self, event):
+        # QPlainTextEdit claims these keys before page shortcuts can run.
+        for action in self.history_actions.values():
+            if QKeySequence(event.keyCombination()) in action.shortcuts():
+                if action.isEnabled():
+                    action.trigger()
+                event.accept()
+                return
         key = event.key()
         cursor = self.textCursor()
         if not self.isReadOnly():
@@ -165,6 +173,18 @@ class ReviewPane(QPlainTextEdit):
         if (cursor.blockNumber() != updated.blockNumber() or cursor.hasSelection() != updated.hasSelection()
                 or (updated.hasSelection() and cursor.position() != updated.position())):
             self.pick_line()
+
+    def contextMenuEvent(self, event):
+        if self.isReadOnly() or not self.history_actions:
+            return super().contextMenuEvent(event)
+        menu = self.createStandardContextMenu()
+        for action in menu.actions():
+            replacement = self.history_actions.get(action.objectName())
+            if replacement is not None:
+                menu.insertAction(action, replacement)
+                menu.removeAction(action)
+        menu.exec(event.globalPos())
+        menu.deleteLater()
 
     def mark(self, line, span, background, foreground):
         block = self.document().findBlockByNumber(line)
@@ -210,7 +230,7 @@ class ReviewPane(QPlainTextEdit):
 class LyricReview(QWidget):
     """The left pane never changes. Suggestions and typed changes feed the right pane."""
 
-    edited = pyqtSignal()
+    edited = pyqtSignal(str)
     warning = pyqtSignal(str)
     selected = pyqtSignal(int, int)
     rangePicked = pyqtSignal(int, int)
@@ -268,7 +288,13 @@ class LyricReview(QWidget):
         frame.setContentsMargins(0, 0, 0, 0)
         self.split = ReviewSplitter(*columns)
         frame.addWidget(self.split)
+        self.before_edit = None
+        self.result.document().contentsChange.connect(self.capture_edit)
         self.result.textChanged.connect(self.typed)
+
+    def capture_edit(self, start, removed, added):
+        if not self.updating:
+            self.before_edit = start + removed
 
     def pick_line(self, index, offset):
         if self.sender() is self.result and index in self.result.joined:
@@ -352,7 +378,7 @@ class LyricReview(QWidget):
             return
         self.display()
         self.follow(self.result.textCursor().blockNumber(), move=False)
-        self.edited.emit()
+        self.edited.emit("typing")
 
     def reset_line(self):
         index = self.result.active
@@ -360,4 +386,4 @@ class LyricReview(QWidget):
             self.draft.reset_words(index)
             self.display()
             self.follow(index)
-            self.edited.emit()
+            self.edited.emit("line reset")

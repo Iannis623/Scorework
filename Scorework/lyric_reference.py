@@ -4,7 +4,7 @@ Shared by the desktop and transcription worker. No audio models or network.
 """
 
 from bisect import bisect_left, bisect_right
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -690,6 +690,63 @@ class TimedDraft:
 
     def valid(self):
         return bool(edits.comparison_tokens(_mask(self.result()[0])))
+
+
+@dataclass
+class _ReviewStep:
+    label: str
+    state: tuple
+    line: int | None
+    row: int | None
+    before: int | None
+    after: int | None
+
+
+class ReviewHistory:
+    """Keep only the editable parts of one comparison, never copies of the song."""
+
+    def __init__(self, review, draft):
+        self.past = deque(maxlen=80)
+        self.future = deque(maxlen=80)
+        self.current = self._state(review, draft)
+        self.typing = None
+
+    @staticmethod
+    def _state(review, draft):
+        # Merge records are immutable once inserted, including nested groups.
+        return review.decisions(), draft.manual.copy(), draft.merges.copy(), draft.retimed.copy()
+
+    def record(self, review, draft, label, *, line=None, row=None, typing=None, before=None, after=None):
+        updated = self._state(review, draft)
+        if updated == self.current:
+            return
+        # Follow the editor's undo boundaries instead of recording every key.
+        if typing is not None and typing == self.typing:
+            self.past[-1].after = after
+        else:
+            self.past.append(_ReviewStep(label, self.current, line, row, before, after))
+        self.current = updated
+        self.typing = typing
+        self.future.clear()
+
+    def move(self, review, draft, *, redo=False):
+        source, target = (self.future, self.past) if redo else (self.past, self.future)
+        step = source.pop()
+        self.current, step.state = step.state, self.current
+        target.append(step)
+        self.typing = None
+        choices, manual, merges, times = self.current
+        for item in review.rows:
+            review.set_choice(item, choices.get(item["key"], item["default"]))
+        draft.manual = manual.copy()
+        draft.merges = merges.copy()
+        draft.retimed = times.copy()
+        draft.owners = list(range(len(draft.original)))
+        for first, group in merges.items():
+            draft.owners[first:group.last + 1] = [first] * (group.last - first + 1)
+        preview = review.preview()
+        draft.suggest(preview[0])
+        return preview, step.line, step.row, step.after if redo else step.before
 
 
 class Review:

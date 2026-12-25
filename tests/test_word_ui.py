@@ -587,6 +587,11 @@ def run(base):
         assert "note" in dlg.caption.text()
         dlg.parts[-2][3].click()
         assert dlg.parts[-2][3].isChecked()
+        dlg.loop.click()
+        dlg.toggle()
+        QTest.keyClick(dlg.wave, Qt.Key.Key_End)
+        QTest.qWait(160)
+        assert not dlg.playing and not dlg.loop.isChecked() and abs(dlg.pos - dlg.duration) < .001
         dlg.reject()
 
     def select_earlier(dlg):

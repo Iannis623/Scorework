@@ -5,7 +5,7 @@ from bisect import bisect_left
 from PyQt6.QtCore import (
     QEvent, QItemSelection, QItemSelectionModel, QRegularExpression, QSignalBlocker, QSize, Qt, pyqtSignal,
 )
-from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QShortcut, QTextCharFormat, QTextCursor
+from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -28,7 +28,7 @@ from PyQt6.QtWidgets import (
 import lyric_reference
 import playback
 import studio_ui as ui
-from vocal_workspace import utf16_length
+from vocal_workspace import search_format, utf16_length
 
 
 def _shortcut(parent, key, callback):
@@ -72,13 +72,8 @@ class ReferenceText(QPlainTextEdit):
         self.highlights = []
         self.index = 0
         self.search_selection = None
-        self.normal_hit = QTextCharFormat()
-        self.normal_hit.setBackground(QColor("#634a19"))
-        self.normal_hit.setForeground(QColor("#fff2c9"))
-        self.active_hit = QTextCharFormat()
-        self.active_hit.setBackground(QColor("#9debd3"))
-        self.active_hit.setForeground(QColor("#12261f"))
-        self.active_hit.setFontUnderline(True)
+        self.normal_hit = search_format()
+        self.active_hit = search_format(True)
         self.search = QWidget()
         self.search.setObjectName("clear")
         bar = QHBoxLayout(self.search)

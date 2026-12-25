@@ -14,14 +14,16 @@ os.environ["SDL_AUDIODRIVER"] = "dummy"
 if os.name == "nt":
     # Offscreen Qt needs the installed fonts to measure real button widths.
     os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
-from PyQt6.QtCore import QMimeData, QTimer, Qt
+from PyQt6.QtCore import QMimeData, QPoint, QTimer, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QLineEdit,
+    QMessageBox,
     QListWidget,
     QPlainTextEdit,
     QPushButton,
@@ -387,6 +389,70 @@ def exercise(base):
         find.setFocus()
         QTest.keyClick(find, Qt.Key.Key_Escape)
         assert d.isVisible() and not find.isVisible()
+        search = d.findChild(gui["LyricSearch"])
+        repeated = (
+            "[ar:Example]\n[00:01.00]Sing a note\n[00:02.00]Sing it again\n"
+            "[00:03.00](Sing a note)\n[00:04.00]🎵 Sing a note, sing it again\n"
+        )
+        lines.change_document(repeated)
+        lines.table.setFocus()
+        QTest.keyClick(lines.table, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        find.setText("sing")
+        QTest.qWait(20)
+        assert search.count.text() == "1 of 4"
+        assert len(lines.editor.extraSelections()) == 4
+        assert set(search.delegate.rows) == {0, 1, 3}
+        lines.table.setCurrentCell(2, 2)
+        assert not search.single.isEnabled() and search.every.isEnabled()
+        lines.table.setFocus()
+        QTest.keyClick(lines.table, Qt.Key.Key_F3)
+        assert search.count.text() == "3 of 4" and lines.table.currentRow() == 3
+        assert lines.entry.selectedText() == "Sing"
+        QTest.keyClick(lines.table, Qt.Key.Key_F3, Qt.KeyboardModifier.ShiftModifier)
+        assert lines.table.currentRow() == 1
+        # A manual row or word selection must override the last F3 result.
+        rect = lines.table.visualItemRect(lines.table.item(3, 2))
+        QTest.mouseClick(lines.table.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+        assert search.count.text() == "3 of 4"
+        lines.table.viewport().repaint()
+        left, right, number = search.delegate.targets[3][1]
+        assert right > left and number == 3
+        point = QPoint(rect.left() + round((left + right) / 2), rect.center().y())
+        QTest.mouseClick(lines.table.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        assert lines.entry.selectedText() == "sing" and search.count.text() == "4 of 4"
+        lines.entry.setFocus()
+        lines.entry.setSelection(3, 4)
+        assert search.count.text() == "3 of 4"
+        lines.entry.setSelection(16, 4)
+        assert lines.entry.selectedText() == "sing" and search.count.text() == "4 of 4"
+        QTest.keyClick(lines.entry, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        assert find.text() == "sing" and search.count.text() == "4 of 4"
+        other.setText("sing slowly")
+        search.single.click()
+        assert lines.editor.toPlainText() == repeated.replace(", sing", ", sing slowly")
+        assert search.count.text() == "1 of 4"
+        search.single.click()
+        assert search.count.text() == "2 of 4"
+        lines.editor.undo()
+        lines.editor.undo()
+        assert lines.editor.toPlainText() == repeated
+        lines.toggle.click()
+        find.setText("note sing")
+        assert len(search.matches) == 2 and len(lines.editor.extraSelections()) == 3
+        assert all("[" not in hit.cursor.selectedText() for hit in lines.editor.extraSelections())
+        lines.editor.setFocus()
+        lines.editor.setTextCursor(lines.editor.document().find("note, sing"))
+        assert search.count.text() == "2 of 2"
+        QTest.keyClick(lines.editor, Qt.Key.Key_F3)
+        assert search.count.text() == "1 of 2"
+        other.setText("song hum")
+        search.single.click()
+        assert lines.editor.toPlainText() == repeated.replace("note\n[00:02.00]Sing", "song\n[00:02.00]hum")
+        lines.editor.undo()
+        lines.editor.setFocus()
+        QTest.keyClick(lines.editor, Qt.Key.Key_Escape)
+        assert not search.isVisible() and not lines.editor.extraSelections() and not search.delegate.rows
+        lines.change_document(initial)
         lines.table.setCurrentCell(1, 2)
         lines.toggle.click()
         assert lines.editor.isVisible() and "Sing a word" in lines.editor.toPlainText()
@@ -664,6 +730,8 @@ def exercise(base):
 
     def before_generation(d):
         assert not d.lines.editor.isVisible() and button(d, "Enter timed text").isVisible()
+        QTest.keyClick(d.lines.toggle, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        assert not d.findChild(gui["LyricSearch"]).isVisible()
         next_page(generation)
         button(d, "Generate music").click()
         assert d.currentPage() is d
@@ -749,6 +817,62 @@ def exercise(base):
     assert editor.toPlainText() == original.replace("🎶 Test", "Café")
     editor.undo()
     assert editor.toPlainText() == original
+    # Relinking a moved original must preserve the open project and user edits.
+    missing = base / "old location" / song.name
+    relocated = base / "Relink project"
+    relocated.mkdir()
+    session = relocated / "Session.json"
+    metadata = dict(options=dict(mode="Song", source=str(missing)), warnings=["keep"])
+    session.write_text(json.dumps(metadata))
+    cues = relocated / "Vocal cues.lrc"
+    cues.write_text(words)
+    w.restore(relocated)
+    assert w.player.locate.isVisible() and not w.player.track.count()
+    pick = gui["playback"]
+    with patch.object(QFileDialog, "getOpenFileName", return_value=("", "")):
+        w.player.locate.click()
+    assert w.source == missing
+    with (
+        patch.object(QFileDialog, "getOpenFileName", return_value=(str(song), "")),
+        patch.object(pick, "check_original") as check,
+    ):
+        check.side_effect = ValueError("Unreadable")
+        with patch.object(QMessageBox, "warning") as warn:
+            w.player.locate.click()
+            assert warn.called and w.source == missing
+        check.side_effect = None
+        next_page(lambda dialog: button(dialog, "Use once").click())
+        assert w.locateOriginal(comparison=True) == song and not failures
+        assert w.source == missing and json.loads(session.read_text()) == metadata
+        # A concurrent source change must never be overwritten.
+        conflict = dict(options=dict(mode="Song", source="other.wav"))
+        session.write_text(json.dumps(conflict))
+        with patch.object(QMessageBox, "warning") as warn:
+            w.player.locate.click()
+            assert warn.called and json.loads(session.read_text()) == conflict
+        metadata["extra"] = "new field"
+        session.write_text(json.dumps(metadata))
+        w.player.locate.click()
+        check.assert_called_with(song, False)
+    assert w.source == song and w.player.locate.isHidden()
+    assert w.player.track.currentData() == str(song)
+    metadata["options"]["source"] = str(song)
+    assert w.last == json.loads(session.read_text()) == metadata
+    w.restore(relocated)
+    assert w.source == song and cues.read_text() == words and w.player.track.count() == 1
+    # Keep an already-selected take active when the original is added back.
+    metadata["options"]["source"] = str(missing)
+    session.write_text(json.dumps(metadata))
+    take = relocated / "Performance.flac"
+    take.touch()
+    w.restore(relocated)
+    assert w.player.track.currentData() == str(take)
+    with (
+        patch.object(QFileDialog, "getOpenFileName", return_value=(str(song), "")),
+        patch.object(pick, "check_original"),
+    ):
+        w.player.locate.click()
+    assert w.player.track.currentData() == str(take) and w.player.track.itemData(0) == str(song)
     w.close()
 
 

@@ -15,7 +15,7 @@ if os.name == "nt":
     os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
 
 from PyQt6.QtCore import QMimeData, QPoint, Qt, QTimer
-from PyQt6.QtGui import QTextCursor
+from PyQt6.QtGui import QContextMenuEvent, QTextCursor
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMenu, QPushButton
 
@@ -27,6 +27,11 @@ KEY = Qt.Key
 
 def button(page, text):
     return next(b for b in page.findChildren(QPushButton) if b.text() == text and b.isVisible())
+
+
+def history_button(page, name):
+    return next(b for b in page.findChildren(QPushButton)
+                if b.accessibleName() == name + " review change" and b.isVisible())
 
 
 def click_cell(grid, row, column):
@@ -275,11 +280,21 @@ def exercise(folder):
 
         place(None)
         assert grid.item(0, 3).text() == "Review"
+        assert not history_button(page, "Undo").isEnabled()
         place("next")
         assert grid.item(0, 0).text() == "00:03.00" and grid.item(0, 3).text() == "Provided"
         button(page, "Reset choices").click()
         assert grid.item(0, 0).text() == "—"
+        grid.setFocus()
+        QTest.keyClick(grid, KEY.Key_Z, CTRL)
+        assert grid.item(0, 0).text() == "00:03.00" and grid.item(0, 3).text() == "Provided"
+        QTest.keyClick(grid, KEY.Key_Z, CTRL | SHIFT)
+        assert grid.item(0, 0).text() == "—" and grid.item(0, 4).text() == ""
+        history_button(page, "Undo").click()
+        history_button(page, "Undo").click()
+        assert not history_button(page, "Undo").isEnabled() and grid.item(0, 3).text() == "Review"
         place("previous")
+        assert not history_button(page, "Redo").isEnabled()
         assert grid.item(0, 0).text() == "00:01.00"
         button(page, "Apply 1 fix").click()
 
@@ -302,6 +317,11 @@ def exercise(folder):
         assert len(grid.selected()) == 7
         button(page, "Keep current").click()
         assert all(r["choice"] == "current" for r in grid.selected())
+        history_button(page, "Undo").click()
+        assert [r["choice"] for r in grid.review.rows[:4]] == ["current", "provided", "current", "review"]
+        history_button(page, "Redo").click()
+        assert all(r["choice"] == "current" for r in grid.review.rows)
+        grid.selectAll()
         button(page, "Use provided").click()
         assert all(r["choice"] == "provided" for r in grid.selected())
         button(page, "Reset choices").click()
@@ -365,8 +385,36 @@ def exercise(folder):
         assert button(page, "Reset line").isEnabled()
         QTest.keyClick(right, KEY.Key_Z, CTRL)
         assert not pair.draft.manual and grid.item(0, 3).text() == "Auto"
+        assert right.textCursor().positionInBlock() == len("We hear")
+        assert history_button(page, "Redo").isEnabled()
+        QTest.keyClick(right, KEY.Key_Y, CTRL)
+        assert pair.draft.manual == {1: "We sail the sea tonight."}
+        assert right.textCursor().positionInBlock() == len("We sail")
+        # The context menu and keyboard must point at the same history even
+        # after restoring a document has cleared Qt's private text undo stack.
+        def menu_undo():
+            menu = app.activePopupWidget()
+            try:
+                actions = [a for a in menu.actions() if a.text() == "Undo typing"]
+                assert len(actions) == 1 and actions[0].isEnabled()
+                actions[0].trigger()
+            except Exception:
+                problems.append(traceback.format_exc())
+            finally:
+                if menu:
+                    menu.close()
+
+        QTimer.singleShot(40, menu_undo)
+        point = right.cursorRect().center()
+        right.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point,
+                                                 right.viewport().mapToGlobal(point)))
+        assert not pair.draft.manual and history_button(page, "Redo").isEnabled()
         reword()
         button(page, "Reset line").click()
+        assert not pair.draft.manual and "sail" not in right.toPlainText()
+        history_button(page, "Undo").click()
+        assert "sail" in right.toPlainText() and grid.item(0, 3).text() == "Edited"
+        history_button(page, "Redo").click()
         assert not pair.draft.manual and "sail" not in right.toPlainText()
         reword()
         click_cell(grid, 0, 1)
@@ -556,6 +604,17 @@ def exercise(folder):
         assert right.toPlainText() == "Sing along with me\n\none more time."
         button(page, "Split phrase").click()
         assert right.times[1] == "00:03.225" and right.toPlainText() == left.toPlainText()
+        undo, redo = history_button(page, "Undo"), history_button(page, "Redo")
+        undo.click()
+        assert right.times[1] == "" and right.toPlainText() == "Sing along with me\n\none more time."
+        undo.click()
+        assert right.toPlainText() == "Sing along with me!\n\none more time."
+        undo.click()
+        assert right.times[1] == "00:03.225" and right.toPlainText() == left.toPlainText()
+        undo.click()
+        assert right.times == left.times and not pair.draft.changed and not undo.isEnabled()
+        redo.click()
+        assert right.times[1] == "00:03.225" and pair.draft.changed
         button(page, "Apply changes").click()
 
     assert run(no_differences) == (current.replace("00:03.00", "00:03.225"), 1, 1)
@@ -592,6 +651,18 @@ def exercise(folder):
         button(page, "Resume review").click()
         assert grid.item(0, 3).text() == "Current"
         assert pair.isVisible() and pair.draft.result() == pending and field.toPlainText() == previous
+        field.find.setFocus()
+        QTest.keyClicks(field.find, "phrase")
+        QTest.keyClick(field.find, KEY.Key_Z, CTRL)
+        assert field.find.text() == "" and pair.draft.result() == pending
+        pair.result.setFocus()
+        QTest.keyClick(pair.result, KEY.Key_Z, CTRL)
+        assert not pair.draft.changed and grid.item(0, 3).text() == "Current"
+        QTest.keyClick(pair.result, KEY.Key_Z, CTRL)
+        assert grid.item(0, 3).text() == "Auto"
+        QTest.keyClick(pair.result, KEY.Key_Y, CTRL)
+        QTest.keyClick(pair.result, KEY.Key_Y, CTRL)
+        assert pair.draft.result() == pending
         button(page, "Provided lyrics").click()
         assert field.isVisible()
         workspace.back.click()
@@ -601,6 +672,7 @@ def exercise(folder):
         field.insertFromMimeData(replacement)
         QTest.qWait(450)
         assert pair.isVisible() and grid.rowCount() == 1 and grid.item(0, 3).text() == "Auto"
+        assert not any(history_button(page, name).isEnabled() for name in ("Undo", "Redo"))
         assert not pair.draft.changed and pair.result.times == pair.current.times
         assert "hand-edited" not in pair.result.toPlainText()
         button(page, "Apply 1 fix").click()

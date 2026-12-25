@@ -1,6 +1,12 @@
 """Shared listening volume and local track playback for the Qt desktop."""
 
-from PyQt6.QtCore import QObject, QProcess, QSettings, QSignalBlocker, Qt, QThread, pyqtSignal
+import json
+from pathlib import Path
+
+from PyQt6.QtCore import (
+    QEventLoop, QIODevice, QObject, QProcess, QSaveFile, QSettings, QSignalBlocker, Qt, QThread,
+    QTimer, pyqtSignal,
+)
 from PyQt6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QPushButton, QSlider, QStyle,
     QStyleOptionSlider, QWidget,
@@ -9,6 +15,73 @@ from PyQt6.QtWidgets import (
 import platform_support as host
 import studio_ui as ui
 from audio_output import BLOCK, FRAME, Device
+
+
+def check_original(path, midi):
+    """Check that the chosen original is usable before saving its location."""
+    if not path.is_file():
+        raise ValueError("Select an existing file.")
+    if midi:
+        with path.open("rb") as stream:
+            header = stream.read(14)
+        if (path.suffix.lower() not in (".mid", ".midi") or len(header) != 14
+                or not header.startswith(b"MThd") or not int.from_bytes(header[10:12], "big")):
+            raise ValueError("Choose the original MIDI file for this project.")
+        return
+    if path.suffix.lower() in (".mid", ".midi"):
+        raise ValueError("Choose the original audio recording for this project.")
+    decoder = QProcess()
+    # Keep processing Qt's Windows events while FFmpeg opens the file. A
+    # blocking wait here can stall the decoder. Defer clicks until we return
+    # so another project cannot replace the one being linked.
+    loop = QEventLoop()
+    limit = QTimer(loop)
+    limit.setSingleShot(True)
+    limit.timeout.connect(loop.quit)
+    decoder.finished.connect(loop.quit)
+    decoder.errorOccurred.connect(loop.quit)
+    decoder.start(host.media("ffmpeg"), [
+        "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-i", str(path),
+        "-vn", "-t", "0.05", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1",
+    ])
+    if decoder.state() != QProcess.ProcessState.NotRunning:
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            limit.start(5000)
+            loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        finally:
+            QApplication.restoreOverrideCursor()
+    if decoder.error() == QProcess.ProcessError.FailedToStart:
+        raise ValueError("Check FFmpeg in Models → This computer → Run checks.")
+    if decoder.state() != QProcess.ProcessState.NotRunning:
+        decoder.kill()
+        decoder.waitForFinished(500)
+        raise ValueError("The recording took too long to open. Check that the file is available locally.")
+    if (decoder.exitCode() or decoder.exitStatus() != QProcess.ExitStatus.NormalExit
+            or not decoder.readAllStandardOutput()):
+        raise ValueError("Scorework could not read audio from this file. Choose the original recording.")
+
+
+def link_original(folder, original, replacement):
+    """Keep edits made since opening the project. Replace only the stored source."""
+    path = folder / "Session.json"
+    if path.is_symlink():
+        raise ValueError("Open the folder containing the original Session.json file.")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    options = data.get("options") if isinstance(data, dict) else None
+    if (not isinstance(options, dict) or not isinstance(options.get("source"), str)
+            or Path(options["source"]) != original):
+        raise ValueError("The project source changed. Reopen this project before linking a file.")
+    options["source"] = str(replacement)
+    if original == replacement:
+        return data
+    payload = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    saved = QSaveFile(str(path))
+    if not saved.open(QIODevice.OpenModeFlag.WriteOnly):
+        raise OSError(saved.errorString())
+    if saved.write(payload) != len(payload) or not saved.commit():
+        raise OSError(saved.errorString())
+    return data
 
 
 def settings():

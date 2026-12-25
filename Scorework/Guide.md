@@ -165,7 +165,9 @@ Open **Edit vocals** in a song or separated tracks project. If you have no vocal
 
 **Voice settings** holds the singer, tone matching, word checks and saved takes. Choose **Latest take** to load the generated words or **Last edit** to reopen a saved version. For multiple edits, choose **Saved edits…**. **Keep prior audio** reuses unchanged words whose timing, pronunciation and singer reference still match. Clear it to re-sing those words. Each render saves a new numbered mix.
 
-1. Select a line and type in **Edit line**. Press Enter in the table to edit the line, then Enter in the field to advance. **Play line** plays the current track. In **Find and replace** (Ctrl+F), press Enter or Shift+Enter in the search field to move between matches. Use **Replace** for the selected occurrence or **Replace all** for every match. Whole words can match across two lines when the replacement keeps the same word count. Use **Timed text** for timestamps and backing responses in parentheses.
+1. Select a line and type in **Edit line**. Press Enter in the table to edit the line, then Enter in the field to advance. **Play line** plays the current track. Use **Timed text** for timestamps and backing responses in parentheses.
+   - **Find and replace** (Ctrl+F) highlights matching lead words in either view. Select words before pressing Ctrl+F to search for them. Press **F3** or **Shift+F3** to move between matches. Enter and Shift+Enter also work in the search field. Press **Esc** to close the search.
+   - Click a highlighted word in the table or select it in **Edit line**. **Replace** changes that occurrence and moves to the next one. **Replace all** changes every matching lead phrase. A phrase can span lines when the replacement keeps the same word count. Timestamps and separate backing lines stay in place.
 2. Keep **Studio words** selected in **Voice settings**. **Only changed words** keeps the edit small. Inserting or removing a word can require a neighboring syllable for timing. Turn the option off to re-sing the line. Select a word in **Edit line** and choose **Pronunciation** to go straight to it. Without a selection, Scorework looks for a changed word on that line first. Leave the source on **Auto** to sing it automatically.
 3. Choose **Timing and preview**. Listen to the isolated singer or a complete mix. Turn off **Include nearby words** to hear the precise interval. The player stops at the end of the excerpt. Drag either edge of the highlighted waveform to trim it or drag the middle to move it. The numbers above are seconds. Click an edge and use Left or Right for 10 ms or Shift with the arrow for 1 ms. With the waveform focused, press Space to listen. **Reset timing** restores the row’s starting times. Use **Sing as** to try a familiar spelling or break up a name without changing the displayed lyric.
 4. Choose **Apply timing** and **Render changes**. The first render of new words takes longer on CPU. Scorework stores the mix as a new numbered FLAC, with matching LRC captions, a JSON edit record and a folder containing the edited vocal tracks. It remembers reviewed times for the same word slots on the same take.
@@ -350,7 +352,9 @@ Open **Edit vocals** to work on the timed lyrics you already have. The same cont
 4. You can also type directly in **Result**. Click **Apply fixes** or **Apply changes** to transfer the result to **Edit vocals** as a single undoable edit. If you only kept current words, **Done** finishes the review. Press **Ctrl+Z** in **Edit vocals** to undo the batch.
 5. **Save lyrics** writes **Vocal cues.lrc** and keeps existing recordings, generated takes and sheets intact. Choose **Generate music → Saved vocal edits** for a new performance. Use **More tools → Import timed lyrics** if you want to replace the timestamps themselves.
 
-**Try different lyrics.** Click **Back** in Review to open a blank box. Paste new lyrics or open another file to start a fresh comparison. **Resume review** brings back your previous choices, wording and timing before you start a new comparison. A second **Back** returns to **Edit vocals** without applying changes.
+**Undo a review change.** Use the curved arrows below the comparison or press **Ctrl+Z** to undo and **Ctrl+Shift+Z** or **Ctrl+Y** to redo. This works for word choices, typing in **Result**, time changes, merging, splitting and resets. A choice for several words counts as one step. Hover over an arrow to see what it will undo or redo.
+
+**Try different lyrics.** Click **Back** in Review to open a blank box. **Resume review** brings back your choices, wording, timing and undo history. Starting a new comparison starts a new history. A second **Back** returns to **Edit vocals** without applying changes.
 
 **Read the highlights.** Rose marks wording that will be removed or replaced. Green marks new wording. Amber flags current words waiting for your decision. The table’s **Result line** follows your choices.
 
@@ -450,7 +454,8 @@ Switch **Compare original with** to **Score · MIDI** to check the transcription
 | **A** | The original recording |
 | **B** | The selected performance, lyric edit, sheet, stem mix or MIDI score at the current fader levels |
 | **M** or the blend slider | An equal blend or any balance between A and B |
-| **Space**, waveform and **−5 s** | Play or pause, seek to a position or go back five seconds |
+| **Space**, waveform and **−5 s** | Play or pause, click or drag to a position, or go back five seconds |
+| **Ctrl+G** or click the time | Jump to a precise time such as 1:23.45 or 83.45 seconds |
 | **Loop 8 s** | Repeat a passage. Seek while looping to move the loop. |
 | **Jump to…** | Visit available section markers and timed lyrics. MIDI playback also has part entrances. |
 
@@ -460,7 +465,9 @@ Faders, mute and solo apply to B. Changing one while listening to A switches pla
 
 ## Listen, check and revise
 
-- Switch the player between original, performance, score and any available stems. Click the waveform to seek. Use the speed menu for slow practice. Tracks may drift relative to one another as notation uses a regular pulse. MIDI inputs acquire playback after transcription.
+- Switch between the recording, performance, score and available stems while listening. The player keeps your place as you switch. Use the speed menu for slow practice. The score can drift from the recording because notation uses a regular pulse. MIDI inputs acquire playback after transcription.
+- Hover over the waveform to see a time. Click to jump, or drag and release to seek once. Press **Esc** during a drag to cancel. With the waveform focused, use Left and Right to move, hold Shift for smaller steps, or use Home and End. End stops at the end of the track. Press Play to start again.
+- Click the playback time or press **Ctrl+G** in the player or **Compare audio**. Enter a timestamp or total seconds, such as **1:23.45** or **83.45**. A decimal comma works too.
 - **Performance** preserves the detected performance timing. **Score** is a quantized listening version. With refinement active, piano score playback follows the engraved notes, rests, ties, staccatos and dynamic levels at a steady tempo. Otherwise, engraving can further adjust score MIDI rhythm and voicing. Use MusicXML for detailed manual edits in a notation editor.
 - **Review** shows uncertain piano passages flagged by DuET. Select a passage and choose **Go to bar** on the editable sheet. Some mistakes will not be flagged. Printed dynamics, note lengths, pedal, fingering implied by staff assignments and key changes are estimates. MusicXML retains detected pedal markings, while PDF hides them by default for clarity.
 - For piano, **Reuse detected piano notes** skips the two large model passes. Adjust meter, note values, pickup length in quarter notes or maximum hand span in semitones, then **Rebuild score**. To change the input stem, uncheck reuse. Rebuilding with a meter or scaling override applies one meter to the whole piece. Use Auto, As detected and no pickup for changing meters. Each run creates a separate version.
@@ -478,7 +485,9 @@ Faders, mute and solo apply to B. Changing one while listening to A switches pla
 
 Use `scorework --review-edit "/path/to/song session"` to open the first changed word of the latest matching Studio words take. The app waits for you to play the clip. Use `--compare-edit` instead to open the saved take in the mixer.
 
-Results go to **Music → Scorework** by default. Change the folder at the lower left. If your Music folder syncs to a cloud drive, choose a local folder for private sessions. Keep each session directory together, including **Session.json** and the **.piano** folder for rebuilding. History stores up to 40 recent paths. Original recordings are referenced in place. If you move one, add it again for a new transcription. The **Projects** browser can open a session folder directly.
+Results go to **Music → Scorework** by default. Change the folder at the lower left. If your Music folder syncs to a cloud drive, choose a local folder for private sessions. Keep each session directory together, including **Session.json** and the **.piano** folder for rebuilding. History stores up to 40 recent paths. The **Projects** browser can open a session folder directly.
+
+**Moved the original?** Open the project and choose **Locate original…** beside the song title. Select the same recording or MIDI file in its new location. Scorework saves the path in this project and keeps your score, timing, vocals and edits. It can check the file type, but cannot tell two performances apart. If you only want to listen to a different recording, choose **Compare audio → Use once** when prompted for the missing original.
 
 Use Ctrl+O to choose files, Ctrl+Return on the settings page to start, Ctrl+H for projects and Page Up or Page Down for score pages. On a completed project, Ctrl+Return opens the settings first. Multiple files run sequentially with the selected settings. MIDI inputs use piano mode. Cancel stops the current job and clears waiting files. Earlier exports remain in place.
 

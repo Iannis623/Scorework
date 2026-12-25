@@ -1,15 +1,15 @@
-Scorework @VERSION@ adds a side-by-side lyric editor. Open a song and choose Edit vocals → Match lyrics to try it.
+Scorework @VERSION@ makes it easier to edit repeated lyrics, find a precise moment in a song and reconnect moved recordings.
 
-- Paste the lyrics or open a TXT or LRC file. Scorework fixes clear differences and flags uncertain words for you to review.
-- Compare Current lyrics on the left with Result on the right. Pick either wording or type your own. Press Ctrl+F to find a phrase and Enter to jump between matches.
-- Listen to a line, change its start time, or merge several lines into a phrase. Apply your changes, then choose Save lyrics. Your audio stays unchanged.
-- Starting a new song? Choose Song with vocals → Full mix → Provide lyrics before you transcribe.
+- In Edit vocals, press Ctrl+F and click a highlighted word to replace just that occurrence. F3 and Shift+F3 step through matches.
+- In Match lyrics, undo and redo word choices, typing, timing changes and phrase merges. Use Ctrl+Z and Ctrl+Shift+Z or the curved arrows.
+- Drag the waveform to preview a time and release to jump. Click the clock or press Ctrl+G to enter a timestamp. Switching tracks quickly keeps your place, and End stops playback.
+- If you moved an audio or MIDI file, choose Locate original to reconnect it without rebuilding your project. The mixer also offers Use once.
 
 To update, open Help → Check for updates…, download the installer and choose Install and restart. Your projects, settings and installed models stay in place.
 
 <!-- downloads -->
 
-[Try the lyric editor](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#compare-and-correct-lyrics) · [Adjust timing and merge lines](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#change-a-start-time-or-merge-lines) · [Report a problem](https://github.com/Iannis623/Scorework/issues)
+[Review lyrics](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#compare-and-correct-lyrics) · [Playback controls](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#listen-check-and-revise) · [Reconnect a file](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#files-and-shortcuts) · [Report a problem](https://github.com/Iannis623/Scorework/issues)
 
 ## Install
 

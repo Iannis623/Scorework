@@ -20,7 +20,7 @@ import stem_audio
 import studio_ui as ui
 import playback
 from vocal_workspace import LyricLines, LyricSearch
-from lyric_reference import TimedDraft
+from lyric_reference import TimedDraft, time_ms, time_text
 from phrase_editor import PhraseEditor
 import setup_dialog, requirements_check as setup_check, model_store, gpu_audio
 import releases, update_dialog
@@ -45,7 +45,8 @@ MODES = {
         "Split vocals, drums, bass, guitar, piano and other sounds. You can compare the tracks or edit vocals afterward.",
     ),
 }
-FORMATS = "*.wav *.mp3 *.m4a *.aac *.flac *.ogg *.opus *.aif *.aiff *.wma *.mp4 *.webm *.mov *.mkv *.mid *.midi"
+AUDIO_FORMATS = "*.wav *.mp3 *.m4a *.aac *.flac *.ogg *.opus *.aif *.aiff *.wma *.mp4 *.webm *.mov *.mkv"
+FORMATS = AUDIO_FORMATS + " *.mid *.midi"
 STYLE = (
     """
 QWidget{background:#12141b;color:#eff0fa;font:14px 'IBM Plex Sans';}
@@ -58,7 +59,11 @@ QLabel#brand{font:bold 23px 'IBM Plex Sans';letter-spacing:-.7px;}
 QLabel#head{font:600 19px 'IBM Plex Sans';}
 QLabel#section{color:#969eb6;font:600 11px 'IBM Plex Mono';letter-spacing:1.6px;}
 QLabel#sub{color:#acb3c9;font:13px 'IBM Plex Sans';}
-QLabel#time{color:#c6c7df;font:12px 'IBM Plex Mono';}
+QLabel#time,QPushButton#time{color:#c6c7df;font:12px 'IBM Plex Mono';}
+QPushButton#time{background:transparent;border:1px solid transparent;padding:3px 5px;}
+QPushButton#time:hover{background:#363c50;color:white;}
+QPushButton#time:focus{border-color:#8cebcf;}
+QPushButton#time:disabled{background:transparent;border-color:transparent;color:#969eb6;}
 QLabel#green{color:#81e4c3;font:500 13px 'IBM Plex Sans';}
 QLabel#purple{color:#c5afff;font:600 13px 'IBM Plex Sans';}
 QPushButton,QComboBox,QSpinBox,QDoubleSpinBox{background:#292d3c;border:1px solid #3c4254;border-radius:7px;padding:7px 12px;font:500 14px 'IBM Plex Sans';}
@@ -290,19 +295,72 @@ class Wave(ui.Waveform):
 
     def __init__(self):
         super().__init__()
-        self.samples = []
-        self.pos = 0
         self.marks = []
         self.highlight = None
         self.setMinimumHeight(44)
         self.setAccessibleName("Playback position")
-        self.setToolTip("Click to seek or use the arrow keys. Home returns to the start.")
-        self.setAccessibleDescription(self.toolTip())
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.time = button("0:00 / 0:00", self.jumpToTime, "time", "Go to time   ·   Ctrl+G")
+        QShortcut(QKeySequence("Ctrl+G"), self.time, activated=self.jumpToTime)
+        self.setAudio()
+
+    def setAudio(self, duration=0, samples=(), message="", detail=""):
+        self.duration = duration
+        self.samples = samples
+        self.pos = 0
+        self.message = message
+        self.preview = None
+        self.dragging = False
+        self.time.setEnabled(duration > 0)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if duration else Qt.CursorShape.ArrowCursor)
+        self.setToolTip(detail)
+        self.setAccessibleDescription(
+            "Click or drag to seek. Use the arrow keys, Home, End or Ctrl+G to go to a time."
+            if duration else detail or message
+        )
+        self.update()
+
+    def jumpToTime(self):
+        if not self.duration:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Go to time")
+        layout = box(dialog, pad=16)
+        layout.addWidget(label("Go to time", "head"))
+        field = QLineEdit(time_text(round(self.pos * self.duration * 1000)))
+        field.setAccessibleName("Playback time")
+        field.selectAll()
+        layout.addWidget(field)
+        hint = label("", "sub")
+        layout.addWidget(hint)
+        go = button("Go", dialog.accept, "primary")
+        go.setDefault(True)
+        layout.addLayout(row(None, button("Cancel", dialog.reject, "quiet"), go))
+        end = round(self.duration * 1000)
+
+        def validate():
+            try:
+                target = time_ms(field.text())
+            except ValueError as exc:
+                hint.setText(str(exc))
+                go.setEnabled(False)
+                return
+            go.setEnabled(target <= end)
+            hint.setText("Use a time like 0:05.25 or 5.25 seconds." if target <= end
+                         else f"This track ends at {time_text(end)}.")
+
+        field.textChanged.connect(validate)
+        validate()
+        if dialog.exec() == QDialog.DialogCode.Accepted and self.duration:
+            self.moved.emit(min(1., time_ms(field.text()) / 1000 / self.duration))
+        dialog.deleteLater()
 
     def keyPressEvent(self, event):
         key = event.key()
-        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home, Qt.Key.Key_End):
+        if key == Qt.Key.Key_Escape and self.dragging:
+            self.cancelPreview()
+        elif self.duration and key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home, Qt.Key.Key_End):
+            self.cancelPreview()
             step = 0.001 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 0.01
             value = {Qt.Key.Key_Home: 0, Qt.Key.Key_End: 1,
                      Qt.Key.Key_Left: self.pos-step, Qt.Key.Key_Right: self.pos+step}[key]
@@ -322,25 +380,60 @@ class Wave(ui.Waveform):
         return min(candidates)[1] if candidates else None
 
     def event(self, event):
-        if event.type() == QEvent.Type.ToolTip and self.marks:
+        if event.type() in (QEvent.Type.Hide, QEvent.Type.WindowDeactivate, QEvent.Type.UngrabMouse):
+            self.cancelPreview()
+        elif event.type() == QEvent.Type.ToolTip and self.marks:
             mark = self.markAt(event.pos())
             if mark is not None:
                 QToolTip.showText(event.globalPos(), self.marks[mark][2], self)
                 return True
         return super().event(event)
 
+    def cancelPreview(self):
+        self.dragging = False
+        self.preview = None
+        self.update()
+
+    def fraction(self, event):
+        return min(1., max(0., event.position().x() / max(1, self.width() - 1)))
+
     def mousePressEvent(self, e):
-        if e.button() == Qt.MouseButton.LeftButton:
+        if self.duration and e.button() == Qt.MouseButton.LeftButton:
             mark = self.markAt(e.position())
             if mark is not None:
+                self.cancelPreview()
                 self.markClicked.emit(mark)
             else:
-                self.moved.emit(min(1, max(0, e.position().x() / self.width())))
+                self.dragging = True
+                self.preview = self.fraction(e)
+                self.update()
+
+    def mouseMoveEvent(self, e):
+        if self.duration:
+            self.preview = (self.fraction(e) if self.dragging or self.markAt(e.position()) is None
+                            else None)
+            self.update()
+
+    def leaveEvent(self, e):
+        if not self.dragging:
+            self.cancelPreview()
+        super().leaveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.dragging and e.button() == Qt.MouseButton.LeftButton:
+            self.cancelPreview()
+            # Start only one decoder, even on a long drag across the song.
+            self.moved.emit(self.fraction(e))
 
     def paintEvent(self, e):
         p = QPainter(self)
         w = self.width()
         h = self.height()
+        if self.message:
+            p.setPen(QColor("#bcc3d8"))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                       self.fontMetrics().elidedText(self.message, Qt.TextElideMode.ElideRight, w))
+            return
         if getattr(self, "region", None):
             left, right = self.region
             p.fillRect(int(left * w), 0, max(1, int((right - left) * w)), h, QColor("#51436b"))
@@ -366,7 +459,8 @@ class Wave(ui.Waveform):
             p.setPen(QPen(QColor("#7be1bc" if x < w * self.pos else "#b69aef"), 2))
             p.drawLine(x, h // 2 - max(1, y), x, h // 2 + max(1, y))
         p.setPen(QPen(QColor("#ffffff"), 2))
-        p.drawLine(int(w * self.pos), 0, int(w * self.pos), h)
+        head = round((w - 1) * self.pos)
+        p.drawLine(head, 0, head, h)
         if self.marks:
             # Keep the whole waveform seekable beneath the small handles.
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -380,6 +474,35 @@ class Wave(ui.Waveform):
                 p.setBrush(color)
                 p.drawPolygon(QPolygon([QPoint(x-5,1), QPoint(x+5,1), QPoint(x+5,7),
                                         QPoint(x,13), QPoint(x-5,7)]))
+        if self.preview is not None:
+            x = round((w - 1) * self.preview)
+            p.setPen(QColor("#ffffff" if self.dragging else "#d7e2ee"))
+            p.drawLine(x, 0, x, h)
+            stamp = time_text(round(self.preview * self.duration * 100) * 10)
+            p.setFont(self.time.font())
+            width = p.fontMetrics().horizontalAdvance(stamp) + 10
+            left = x + 5 if x + 5 + width <= w else max(0, x - width - 5)
+            tag = QRect(left, h - p.fontMetrics().height() - 6, width, p.fontMetrics().height() + 6)
+            p.fillRect(tag, QColor(22, 24, 35, 238))
+            p.drawText(tag, Qt.AlignmentFlag.AlignCenter, stamp)
+
+
+class TrackTitle(QLabel):
+    """Keep both ends of a long filename visible beside the transport controls."""
+
+    def __init__(self, title=""):
+        super().__init__()
+        self.setObjectName("head")
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setText(title)
+
+    def paintEvent(self, event):
+        area = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideMiddle, area.width())
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(area, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
 
 
 class Player(QFrame):
@@ -405,21 +528,28 @@ class Player(QFrame):
         self.wave = Wave()
         self.wave.moved.connect(self.seek)
         self.volume = playback.VolumeControl()
-        self.time = label("0:00 / 0:00", "time")
-        self.title = label("", "head")
-        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.time = self.wave.time
+        self.title = TrackTitle()
+        self.locate = QPushButton("Locate original…")
+        self.locate.setObjectName("small")
+        self.locate.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.locate.setToolTip("Find the missing original file and save its new location in this project.")
+        self.locate.hide()
         self.length = 0
         self.pos = 0
         self.run = None
         self.probe = None
+        self.resumeAfterLoad = False
         self.track.setAccessibleName("Playback track")
         self.track.currentTextChanged.connect(self.track.setToolTip)
         self.speed.setAccessibleName("Playback speed")
         self.speed.setToolTip("Playback speed")
         self.play.setToolTip("Play or pause   ·   Space")
         self.rewind = ui.decorate(button("", lambda: self.seek(0), "quiet", "Return to start"), "again")
+        self.play.setEnabled(False)
+        self.rewind.setEnabled(False)
         b = box(self, pad=12, gap=7)
-        heading = row((self.title, 1), self.time, self.volume)
+        heading = row((self.title, 1), self.locate, self.time, self.volume)
         heading.setSpacing(18)
         b.addLayout(heading)
         self.transport = row(self.play, self.rewind, (self.wave, 5), (self.track, 3), self.speed)
@@ -430,6 +560,7 @@ class Player(QFrame):
 
     def setTracks(self, title, tracks):
         self.pause()
+        self.locate.hide()
         self.title.setText(title)
         self.title.setToolTip(title)
         self.track.blockSignals(True)
@@ -443,46 +574,37 @@ class Player(QFrame):
         self.pos = 0
         self.load()
 
-    def load(self):
-        resume = bool(self.run)
-        previous = self.run.position if self.run else self.pos
-        if self.startAt is not None:
-            previous,self.startAt = self.startAt,None
-        elif self.mapPosition:
-            previous = self.mapPosition(previous)
-        self.pause()
+    def cancelProbe(self):
         if self.probe:
             self.probe.blockSignals(True)
             self.probe.kill()
             self.probe.waitForFinished(700)
             self.probe.deleteLater()
             self.probe = None
-        self.pos = self.length = 0
-        self.wave.samples = []
-        self.draw()
-        self.play.setEnabled(False)
-        self.resumeAfterLoad = resume
+
+    def load(self):
+        # Another track may be selected before the previous waveform arrives.
+        resume = bool(self.run or self.resumeAfterLoad)
+        self.pause()
+        if self.startAt is not None:
+            self.pos, self.startAt = self.startAt, None
+        elif self.mapPosition:
+            self.pos = self.mapPosition(self.pos)
+        self.cancelProbe()
+        self.length = 0
         path = self.track.currentData()
+        self.wave.setAudio(message="Loading audio…" if path else "")
+        self.draw()
+        self.play.setEnabled(bool(path))
+        self.rewind.setEnabled(False)
         if not path:
             return
+        self.resumeAfterLoad = resume
+        self.showPlaying(resume)
         self.probe = q = QProcess(self)
 
-        def done(*args):
-            data = array.array("h")
-            data.frombytes(bytes(q.readAllStandardOutput()))
-            self.length = len(data) / 2000
-            if len(data):
-                step = max(1, len(data) // 3200)
-                v = [max(map(abs, data[i : i + step])) for i in range(0, len(data), step)]
-                peak = max(v) or 1
-                self.wave.samples = [(x / peak) ** 0.65 for x in v]
-                self.play.setEnabled(True)
-            self.pos = min(previous, self.length)
-            self.draw()
-            if self.resumeAfterLoad and self.length:
-                self.toggle()
-
-        q.finished.connect(done)
+        q.finished.connect(self.finishLoad)
+        q.errorOccurred.connect(self.probeError)
         q.start(
             host.media("ffmpeg"),
             [
@@ -504,10 +626,55 @@ class Player(QFrame):
             ],
         )
 
+    def probeError(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.finishLoad(-1)
+
+    def finishLoad(self, code, *args):
+        q = self.sender()
+        if q is None or q is not self.probe:
+            return
+        self.probe = None
+        q.deleteLater()
+        autoplay, self.resumeAfterLoad = self.resumeAfterLoad, False
+        data = array.array("h")
+        raw = bytes(q.readAllStandardOutput())
+        if not code and raw and len(raw) % 2 == 0:
+            data.frombytes(raw)
+        if not data:
+            self.play.setEnabled(False)
+            self.showPlaying(False)
+            if q.error() == QProcess.ProcessError.FailedToStart:
+                self.wave.setAudio(message="Audio player unavailable",
+                                   detail="Check FFmpeg in Models → This computer → Run checks.")
+            elif not Path(self.track.currentData()).is_file():
+                self.wave.setAudio(message="Audio file missing",
+                                   detail="Restore the file or choose another playback track.")
+            else:
+                self.wave.setAudio(message="Cannot read audio",
+                                   detail="Check the file or choose another playback track.")
+            return
+        self.length = len(data) / 2000
+        step = max(1, len(data) // 3200)
+        v = [max(map(abs, data[i : i + step])) for i in range(0, len(data), step)]
+        peak = max(v) or 1
+        self.wave.setAudio(self.length, [(x / peak) ** 0.65 for x in v])
+        self.rewind.setEnabled(True)
+        self.pos = max(0., min(self.pos, self.length))
+        self.draw()
+        if autoplay and self.pos < self.length:
+            self.toggle()
+        else:
+            self.showPlaying(False)
+
     def draw(self):
-        self.time.setText(clock(self.pos) + " / " + clock(self.length))
-        self.wave.pos = self.pos / (self.length or 1)
+        self.time.setText(clock(self.pos if self.length else 0) + " / " + clock(self.length))
+        self.wave.pos = self.pos / self.length if self.length else 0
         self.wave.update()
+
+    def showPlaying(self, playing):
+        ui.decorate(self.play, "pause" if playing else "play", dark=True)
+        self.play.setAccessibleName("Pause" if playing else "Play")
 
     def pause(self):
         self.resumeAfterLoad = False
@@ -517,24 +684,26 @@ class Player(QFrame):
             self.run = None
             self.draw()
         self.timer.stop()
-        ui.decorate(self.play, "play", dark=True)
-        self.play.setAccessibleName("Play")
+        self.showPlaying(False)
 
     def toggle(self):
+        if self.probe:
+            self.resumeAfterLoad = not self.resumeAfterLoad
+            self.showPlaying(self.resumeAfterLoad)
+            return
         if self.run:
             self.pause()
             return
         if not self.length:
             return
-        if self.pos >= self.length - 0.1:
+        if self.pos >= self.length:
             self.pos = 0
         self.run = playback.Playback(
             self, self.track.currentData(), start=self.pos, speed=self.speed.currentData()
         )
         self.run.start()
         self.timer.start()
-        ui.decorate(self.play, "pause", dark=True)
-        self.play.setAccessibleName("Pause")
+        self.showPlaying(True)
 
     def tick(self):
         if self.run.isFinished():
@@ -548,11 +717,13 @@ class Player(QFrame):
         self.draw()
 
     def seek(self, frac):
+        if not self.length:
+            return
         active = bool(self.run)
         self.pause()
-        self.pos = self.length * frac
+        self.pos = self.length * max(0., min(1., frac))
         self.draw()
-        if active:
+        if active and self.pos < self.length:
             self.toggle()
 
     def changeSpeed(self):
@@ -661,12 +832,8 @@ class MixDialog(QDialog):
         self.default_cues = self.base_cues = self.cues = mixer_cues(captions)
         compact = screen.height() < 710
         layout = box(self, pad=10 if compact else 18, gap=5 if compact else 11)
-        title = label("", "head")
-        title.setText(
-            title.fontMetrics().elidedText(source.stem, Qt.TextElideMode.ElideMiddle, 465)
-        )
+        title = TrackTitle(source.stem)
         title.setToolTip(source.name)
-        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.status = label("Preparing audio…", "sub")
         self.volume = playback.VolumeControl()
         playback.master().changed.connect(self.changeVolume)
@@ -688,7 +855,7 @@ class MixDialog(QDialog):
         self.play.setFixedWidth(104)
         self.loop = button("Loop 8 s", self.setLoop, "", "Repeat eight seconds from this point")
         self.loop.setCheckable(True)
-        self.time = label("0:00 / 0:00", "time")
+        self.time = self.wave.time
         self.jump = combo([])
         self.jump.setMinimumWidth(140)
         self.jump.setMaxVisibleItems(12)
@@ -825,7 +992,7 @@ class MixDialog(QDialog):
         self.edit_mark = None
         self.wave.marks=[]
         self.wave.highlight=None
-        self.wave.update()
+        self.wave.setAudio()
         self.before_edit = False
         self.before.hide()
         self.editReport.hide()
@@ -936,7 +1103,7 @@ class MixDialog(QDialog):
 
     def setup(self, info):
         self.duration = info["duration"]
-        self.wave.samples = info["wave"]
+        self.wave.setAudio(self.duration, info["wave"])
         self.status.setText("Loudness matched" if info["matched"] else "Original levels")
         self.status.setToolTip("Loudness matching applies to the complete mix at default levels.")
         self.jump.addItem("Jump to…", None)
@@ -1086,6 +1253,10 @@ class MixDialog(QDialog):
         self.edit_mark = mark
         self.loopLabel()
         self.pos = min(self.duration, max(0.0, sec))
+        if self.pos >= self.duration:
+            self.loop.setChecked(False)
+            self.playing = False
+            self.send(play=False)
         self.setLoop()
 
     def navigate(self, index):
@@ -1564,6 +1735,7 @@ class Studio(QMainWindow):
         body.addLayout(main, 1)
         self.player = Player()
         self.player.mixer.clicked.connect(self.openMixer)
+        self.player.locate.clicked.connect(lambda: self.locateOriginal())
         self.mixCache = None
         self.mixKey = None
         main.addWidget(self.player)
@@ -2146,6 +2318,9 @@ class Studio(QMainWindow):
         if self.demoFile.is_file():
             actions.append(("Try the demo", "example tutorial daybreak", "play", self.openDemo,
                             busy or ("Clear queued files first." if self.queue else "")))
+        if self.result and self.source and not self.source.is_file():
+            actions.append(("Locate original", "missing moved recording relink audio MIDI file",
+                            "open", self.locateOriginal, busy))
         dialog = ui.Finder(self, actions)
         if dialog.exec() and dialog.current():
             dialog.current()[3]()
@@ -2195,6 +2370,74 @@ class Studio(QMainWindow):
         if d.exec() and lst.currentRow() >= 0:
             self.restore(self.history[lst.currentRow()])
         d.deleteLater()
+
+    def locateOriginal(self, parent=None, *, comparison=False):
+        """Relink a moved source in place, keeping unsaved sheet and vocal edits open."""
+        if not self.result or self.job or not self.source:
+            return None
+        parent = parent or self
+        previous = self.source
+        midi = self.midi()
+        formats = "MIDI (*.mid *.midi)" if midi else "Audio (" + AUDIO_FORMATS + ")"
+        suggested = music_dir() / previous.name
+        if not suggested.is_file():
+            suggested = previous.parent if previous.parent.is_dir() else music_dir()
+        selected, _ = QFileDialog.getOpenFileName(
+            parent, "Locate the original file · " + previous.name,
+            str(suggested), formats + ";;All files (*)",
+        )
+        if not selected:
+            return None
+        found = Path(selected)
+        try:
+            playback.check_original(found, midi)
+            if comparison or previous.name != found.name:
+                prompt = QMessageBox(parent)
+                prompt.setWindowTitle("Link original file")
+                prompt.setTextFormat(Qt.TextFormat.PlainText)
+                prompt.setText("Is this the original file for this project?")
+                prompt.setInformativeText(
+                    f"Expected {previous.name}\nSelected {found.name}\n\n"
+                    "Link only the same performance. The existing music, timing and edits will stay in place."
+                )
+                link = prompt.addButton("Link original", QMessageBox.ButtonRole.AcceptRole)
+                once = prompt.addButton("Use once", QMessageBox.ButtonRole.ActionRole) if comparison else None
+                cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
+                prompt.setDefaultButton(link if found.name == previous.name else cancel)
+                prompt.exec()
+                choice = prompt.clickedButton()
+                prompt.deleteLater()
+                if once is not None and choice is once:
+                    return found
+                if choice is not link:
+                    return None
+            self.last = playback.link_original(self.result, previous, found)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(parent, "Could not link original file", str(exc))
+            return None
+        self.source = found
+        self.mixCache = None
+        player = self.player
+        player.title.setText(found.name)
+        player.title.setToolTip(found.name)
+        player.locate.hide()
+        if not midi:
+            # Inserting the original first must not interrupt a stem or
+            # generated take that is already playing.
+            index = player.track.findData(str(previous))
+            with QSignalBlocker(player.track):
+                if index < 0:
+                    player.track.insertItem(0, "Original recording", str(found))
+                    index = 0
+                    if player.track.currentIndex() < 0:
+                        player.track.setCurrentIndex(0)
+                else:
+                    player.track.setItemData(index, str(found))
+            if player.track.currentIndex() == index:
+                player.track.setToolTip(player.track.currentText())
+                player.load()
+        self.message("Original linked   ·   " + found.name)
+        return found
 
     def restore(self, folder):
         if self.job:
@@ -2283,6 +2526,8 @@ class Studio(QMainWindow):
         )
         self.player.mixer.setVisible(self.canMixRecording)
         self.player.setTracks(self.source.name, tracks)
+        self.player.locate.setVisible(not self.source.is_file())
+        self.player.track.setPlaceholderText("No playback tracks")
         self.player.show()
         self.expanded = False
         self.view.setCurrentIndex(1)
@@ -2648,6 +2893,10 @@ class Studio(QMainWindow):
                         singer="rvc_ref" if stereo else singer.currentData(),
                         guitar="partials" if stereo else guitar.currentData())
 
+        def needs_original(request):
+            prepare = request.get("prepare_tracks") or (request["mode"] == "Generate" and not has_tracks)
+            return prepare and not self.source.is_file()
+
         def explain():
             mode = plan.currentData()
             single = mode == "lead"
@@ -2673,10 +2922,10 @@ class Studio(QMainWindow):
             submit.setEnabled(True)
             submit.setText("Review models…" if missing else
                            "Prepare tracks and generate" if prepare_tracks else "Generate")
-            if (prepare_tracks or (mode in ("notes", "stereo") and not has_tracks)) and not self.source.is_file():
-                note.setText("Restore the original recording to prepare the missing tracks."
+            if needs_original(request):
+                note.setText("Locate the original recording to prepare the missing tracks."
                              + (" You can also choose Studio voice to sing without a reference." if single else ""))
-                submit.setEnabled(False)
+                submit.setText("Locate original…")
                 return
             if mode=="stereo":
                 guide = ("CHiAKi and RVC guide the vocals when available." if choice.currentData()!="off" else "The vocal sound is preserved without a lyric guide.")
@@ -2708,6 +2957,10 @@ class Studio(QMainWindow):
 
         def submit_request():
             request = options()
+            if needs_original(request):
+                self.locateOriginal(dialog)
+                explain()
+                return
             if not self.checkSetup(request, dialog):
                 explain()
                 return
@@ -2746,15 +2999,9 @@ class Studio(QMainWindow):
             self.message("The saved MIDI and complete stem set are unavailable.")
             return
         if not source.is_file():
-            replacement, _ = QFileDialog.getOpenFileName(
-                self,
-                "Locate the original recording",
-                str(music_dir()),
-                "Audio (" + FORMATS + ");;All files (*)",
-            )
-            if not replacement:
+            source = self.locateOriginal(comparison=True)
+            if not source:
                 return
-            source = Path(replacement)
         try:
             inputs = [source]
             if sheet and sheet_editor.sm.has_performance(self.result,self.sheet.source):
@@ -2947,7 +3194,10 @@ class Studio(QMainWindow):
         top.addSpacing(6)
         top.addWidget(playback.VolumeControl())
         def replaceWords(single):
+            if single and searchRow.index is None:
+                return
             before=editor.toPlainText()
+            end = searchRow.matches[searchRow.index][1] if single else None
             try:
                 after,n=word_edits.substitute(
                     before, searchRow.find.text(), searchRow.replacement.text(),
@@ -2962,7 +3212,7 @@ class Studio(QMainWindow):
             index=next((i for i,(l,r) in enumerate(zip(before.splitlines(),after.splitlines())) if l!=r),0)
             updateWords(after,index)
             if single and searchRow.matches:
-                searchRow.step(0)
+                searchRow.after_replacement(end, before, after)
                 searchRow.replacement.setFocus()
             notice.setText(f"Changed {n} lead occurrence{'s' if n!=1 else ''}. Review the words and timing before rendering.")
         def updateWords(after,index):
@@ -3024,10 +3274,8 @@ class Studio(QMainWindow):
                     notice.setText(f"Line {index+1} selected. Use Play line to listen.")
         toolbar = row()
         layout.addLayout(toolbar)
-        searchRow = LyricSearch(lines, replaceWords)
+        searchRow = LyricSearch(lines, replaceWords, dialog.editorPage)
         findButton = searchRow.toggle
-        key = QShortcut(QKeySequence("Ctrl+F"),dialog.main,activated=searchRow.open_bar)
-        key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         layout.addWidget(searchRow)
         layout.addWidget(lines.stack, 1)
         notice=label("","green",True)
@@ -3514,8 +3762,8 @@ class Studio(QMainWindow):
             footer.addWidget(punchBtn)
         else:
             def prepare():
-                if not stem_audio.complete(self.result) and not self.source.is_file():
-                    notice.setText("Restore the original recording first. " + self.source.name)
+                if (not stem_audio.complete(self.result) and not self.source.is_file()
+                        and not self.locateOriginal(dialog)):
                     return
                 if editor.document().isModified():
                     if not save(close=False):
@@ -3564,7 +3812,7 @@ class Studio(QMainWindow):
                 welcome.hide()
                 for control in hidden:
                     control.show()
-                key.setEnabled(True)
+                searchRow.setEnabled(True)
                 if not importing:
                     notice.setText("Start each line with a timestamp, for example [00:01.00]Hello.")
                 lines.stack.currentWidget().setFocus()
@@ -3577,7 +3825,7 @@ class Studio(QMainWindow):
             hidden = (subtitle, lines.toggle, tools, findButton, matchButton, playLine, lines.stack, saveBtn)
             for control in hidden:
                 control.hide()
-            key.setEnabled(False)
+            searchRow.setEnabled(False)
             nextStep.setFocus()
         elif lines.stack.currentIndex() == 0:
             lines.table.setFocus()
@@ -4061,6 +4309,9 @@ class Studio(QMainWindow):
     def launch(self):
         if self.job or not self.source:
             return
+        if self.result and not self.source.is_file() and not self.options().get("reuse"):
+            if not self.locateOriginal():
+                return
         self.errors = []
         self.batch = self.options()
         self.startChecked(self.batch)
@@ -4075,6 +4326,7 @@ class Studio(QMainWindow):
         self.editCues.setEnabled(False)
         self.generate.setEnabled(False)
         self.player.mixer.setEnabled(False)
+        self.player.locate.setEnabled(False)
         self.job = p = QProcess(self)
         self.reply = {}
         self.aborted = False
@@ -4141,6 +4393,7 @@ class Studio(QMainWindow):
         self.editCues.setEnabled(True)
         self.generate.setEnabled(True)
         self.player.mixer.setEnabled(True)
+        self.player.locate.setEnabled(True)
         self.sidebar.setEnabled(True)
         self.recent.setEnabled(True)
         self.recentBox.setEnabled(True)
@@ -4501,9 +4754,7 @@ class Studio(QMainWindow):
             probe.waitForFinished(500)
         self.sheet.shutdown()
         self.player.pause()
-        if self.player.probe:
-            self.player.probe.kill()
-            self.player.probe.waitForFinished(500)
+        self.player.cancelProbe()
         self.mixCache = None
         self.config.sync()
         e.accept()

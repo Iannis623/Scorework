@@ -10,7 +10,7 @@ import studio_ui as ui
 import platform_support as host
 from playback import Playback
 from PyQt6.QtCore import QProcess, QProcessEnvironment, QTemporaryDir, Qt, QEvent, QTimer, QUrl
-from PyQt6.QtGui import QColor, QDesktopServices
+from PyQt6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -1970,12 +1970,17 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         split.show_results(differences)
         instructions.setVisible(not visible)
         detail.setVisible(visible)
+        undo_button.setVisible(visible)
+        redo_button.setVisible(visible)
 
     guide = "Click either word to keep it. Type in Result, click a time to change it, or select lines to merge."
     detail = note(guide)
     detail.setAccessibleName("Lyric choice preview")
-    outer.addWidget(detail)
+    review_tools = QHBoxLayout()
+    review_tools.addWidget(detail, 1)
+    outer.addLayout(review_tools)
     decisions = {}
+    history = None
     paused_review = None
     kept_lines = set()
     preview = (text, 0, None)
@@ -1984,6 +1989,64 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
     timer.setSingleShot(True)
     from_pane = False
     pane_range = None
+
+    def history_button(name, keys, redo):
+        action = QAction(name, d)
+        action.setShortcuts([QKeySequence(key) for key in keys])
+        action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        action.triggered.connect(lambda: move_history(redo))
+        d.addAction(action)
+        for pane in (pair.current, pair.result):
+            pane.history_actions["edit-" + name.lower()] = action
+        control = ui.decorate(button("", action.trigger, "quiet"), name.lower())
+        icon = control.icon()
+        icon.addPixmap(ui.icon(name.lower(), "#69738b").pixmap(32), icon.Mode.Disabled)
+        control.setIcon(icon)
+        control.setFixedSize(30, 28)
+        control.setStyleSheet("padding:2px;")
+        control.setAccessibleName(name + " review change")
+        review_tools.addWidget(control)
+        return action, control
+
+    undo_action, undo_button = history_button("Undo", ("Ctrl+Z",), False)
+    redo_action, redo_button = history_button("Redo", ("Ctrl+Shift+Z", "Ctrl+Y"), True)
+
+    def update_history():
+        for name, action, control, stack in (
+            ("Undo", undo_action, undo_button, history and history.past),
+            ("Redo", redo_action, redo_button, history and history.future),
+        ):
+            enabled = bool(grid.review and stack)
+            action.setEnabled(enabled)
+            control.setEnabled(enabled)
+            action.setText(name + (" " + stack[-1].label if enabled else ""))
+            control.setToolTip(action.text() + "   ·   " + action.shortcut().toString())
+
+    def move_history(redo):
+        nonlocal pane_range, preview, decisions
+        if not grid.review or not history or not (history.future if redo else history.past):
+            return
+        stop_cue(clip)
+        pane_range = None
+        review = grid.review
+        preview, line, row, caret = history.move(review, draft, redo=redo)
+        decisions = review.decisions()
+        pair.display()
+        grid.manual = set(draft.manual)
+        for item in review.rows:
+            grid.update_choice(item)
+        if row is not None:
+            grid.selectRow(row)
+            select_difference()
+        elif caret is not None:
+            cursor = pair.result.textCursor()
+            cursor.setPosition(caret)
+            pair.result.setTextCursor(cursor)
+            pair.result.pick_line()
+        elif line is not None:
+            pair.follow(line)
+            pick_line(line, 0)
+        refresh_summary()
 
     def selected_cues():
         if pane_range is not None:
@@ -2036,6 +2099,7 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
             except ValueError as exc:
                 detail.setText(str(exc))
                 return
+            label = "phrase split"
             message = "Restored the separate lines and their start times."
         else:
             if merge and first == last and len(grid.selected()) < 2:
@@ -2048,8 +2112,10 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
                     return
                 first = dialog.index
                 if dialog.count > 1:
+                    label = "line merge"
                     message = f"Merged {dialog.count} lines at {draft.stamp(first)}. Choose Split phrase to restore them."
                 else:
+                    label = "line edit"
                     message = f"Line starts at {draft.stamp(first)}."
             finally:
                 dialog.deleteLater()
@@ -2058,7 +2124,7 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         pair.display()
         pair.follow(first)
         pick_line(first, 0)
-        typed()
+        typed(label)
         detail.setText(message)
 
     def word_offset(item):
@@ -2180,10 +2246,16 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
                     reason += "\nResult   ·   " + phrase[:135] + ("…" if len(phrase) > 135 else "")
             detail.setText(reason)
 
-    def typed():
+    def typed(label):
         if not grid.review:
             return
         active = pair.result.active
+        if label == "typing":
+            command = (active, pair.result.document().availableUndoSteps())
+            history.record(grid.review, draft, label, line=active, typing=command,
+                           before=pair.before_edit, after=pair.result.textCursor().position())
+        else:
+            history.record(grid.review, draft, label, line=active)
         items = grid.selected()
         if active is not None and (len(items) != 1 or items[0]["line"] != active):
             pick_line(active, pair.result.textCursor().positionInBlock())
@@ -2197,6 +2269,7 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
 
     def refresh_summary():
         review = grid.review
+        update_history()
         grid.show_result(draft)
         stats = review.stats
         count = draft.result()[1] if draft.changed else preview[1]
@@ -2282,6 +2355,8 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
             detail.setText(str(exc))
             return
         decisions = review.decisions()
+        label = "reset choices" if reset_all else "word choice" if len(items) == 1 else "word choices"
+        history.record(review, draft, label, row=items[0]["order"])
         pair.set_preview(preview[0], review.rows)
         for row in items:
             grid.update_choice(row)
@@ -2298,7 +2373,7 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         stop_cue(clip)
         if grid.review is not None:
             row = grid.currentRow() if grid.selected() else -1
-            paused_review = (ref.toPlainText(), local_text, decisions, draft, row)
+            paused_review = (ref.toPlainText(), local_text, decisions, draft, row, history)
         ref.find.clear()
         # A replacement comparison starts with the project's lyrics. Word
         # choices, hand edits and timing from the old review stay together.
@@ -2316,11 +2391,11 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         nonlocal paused_review, local_text, decisions, draft
         if paused_review is None or running:
             return
-        supplied, local_text, decisions, draft, row = paused_review
+        supplied, local_text, decisions, draft, row, saved_history = paused_review
         paused_review = None
         pair.draft = draft
         ref.setPlainText(supplied)
-        check()
+        check(restore_history=saved_history)
         if 0 <= row < grid.rowCount():
             grid.selectRow(row)
         pair.result.setFocus()
@@ -2341,6 +2416,7 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         ref.setAccessibleName(ref.heading.text())
         preview = (text, 0, None)
         grid.populate(None)
+        update_history()
         if not pending:
             show_results(False)
         next_btn.hide()
@@ -2362,8 +2438,8 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         if ref.toPlainText().strip() and local_text is None:
             timer.start(350)
 
-    def check(*, automatic_check=False):
-        nonlocal preview, decisions, paused_review
+    def check(*, automatic_check=False, restore_history=None):
+        nonlocal preview, decisions, paused_review, history
         # A pause while typing should not replace the editor under the user's fingers.
         open_review = (not automatic_check or ref.loaded or not ref.document().isUndoAvailable()
                        or pages.currentWidget() is pair)
@@ -2389,6 +2465,8 @@ def compare(parent, text, *, voice=None, interpreter=None, app=None, player=None
         except ValueError:
             preview = review.choose(review.rows, None)
         decisions = review.decisions()
+        history = restore_history or lyric_reference.ReviewHistory(review, draft)
+        history.typing = None
         compare_btn.hide()
         pair.set_preview(preview[0], review.rows)
         pair.follow(next(iter(draft.cues()), None))

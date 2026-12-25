@@ -10,9 +10,9 @@ from unittest.mock import patch
 import wave
 
 os.environ.update(QT_QPA_PLATFORM="offscreen", SDL_AUDIODRIVER="dummy")
-from PyQt6.QtCore import QPoint, QSettings, Qt
+from PyQt6.QtCore import QPoint, QSettings, QTimer, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QLineEdit, QPushButton
 
 src = Path(__file__).resolve().parents[1] / "Scorework"
 sys.path.insert(0, str(src))
@@ -74,6 +74,47 @@ def exercise(folder):
     assert wavebar.keyboard_focus and player.pos > 1.52
     QTest.mouseClick(wavebar, Qt.MouseButton.LeftButton, pos=where)
     assert not wavebar.keyboard_focus
+    seeks = []
+    wavebar.moved.connect(seeks.append)
+    target = QPoint(wavebar.width() * 3 // 4, where.y())
+    QTest.mouseMove(wavebar, target)
+    assert not seeks and .74 < wavebar.preview < .76
+    QTest.mousePress(wavebar, Qt.MouseButton.LeftButton, pos=where)
+    QTest.mouseMove(wavebar, target)
+    assert wavebar.dragging and not seeks and 1.45 < player.pos < 1.55
+    QTest.keyClick(wavebar, Qt.Key.Key_Escape)
+    QTest.mouseRelease(wavebar, Qt.MouseButton.LeftButton, pos=target)
+    assert not seeks and not wavebar.dragging
+    QTest.mousePress(wavebar, Qt.MouseButton.LeftButton, pos=where)
+    QTest.mouseMove(wavebar, target)
+    QTest.mouseRelease(wavebar, Qt.MouseButton.LeftButton, pos=target)
+    assert len(seeks) == 1 and 4.45 < player.pos < 4.55
+    QTest.mousePress(wavebar, Qt.MouseButton.LeftButton, pos=where)
+    QTest.mouseRelease(wavebar, Qt.MouseButton.LeftButton, pos=QPoint(-30, where.y()))
+    assert len(seeks) == 2 and player.pos == 0
+
+    states = []
+    def time_dialog():
+        dialog = app.activeModalWidget()
+        if dialog is None:
+            return
+        field = dialog.findChild(QLineEdit)
+        accept = next(b for b in dialog.findChildren(QPushButton) if b.text() == "Go")
+        for value in ("0:78", "-1", "6.001", "0:01,525"):
+            field.setText(value)
+            states.append(accept.isEnabled())
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        if dialog.isVisible():
+            dialog.reject()
+
+    QTimer.singleShot(20, time_dialog)
+    QTest.keyClick(wavebar, Qt.Key.Key_G, Qt.KeyboardModifier.ControlModifier)
+    QTest.qWait(40)
+    assert states == [False, False, False, True]
+    assert len(seeks) == 3 and abs(player.pos - 1.525) < 1e-6
+    QTimer.singleShot(20, lambda: app.activeModalWidget().reject())
+    player.time.click()
+    assert len(seeks) == 3
     # No contrasting rectangle around the slider track.
     shot = player.grab().toImage()
     corner = slider.mapTo(player, QPoint(3, 2)) * shot.devicePixelRatio()
@@ -122,9 +163,22 @@ def exercise(folder):
             second.slider.setValue(50)
             wait(lambda: (50, (0.25, -0.125)) in emitted)
             assert session is player.run and volume.level == slider.value() == 50
+            # Switch again before the first waveform has completed. Preserve
+            # both play state and the unrounded position through the reload.
             player.track.setCurrentIndex(1)
+            player.track.setCurrentIndex(0)
             wait(lambda: player.run and player.run is not session and player.run.position > start)
-            assert volume.level == 50
+            assert volume.level == 50 and player.run.offset >= start
+            player.track.setCurrentIndex(1)
+            assert player.resumeAfterLoad
+            player.play.click()
+            wait(lambda: player.length)
+            assert not player.run and player.pos >= start
+            player.toggle()
+            QTest.keyClick(wavebar, Qt.Key.Key_End)
+            assert not player.run and player.pos == player.length
+            player.toggle()
+            assert player.run and player.run.offset == 0
         finally:
             player.pause()
 
@@ -137,6 +191,40 @@ def exercise(folder):
             assert (50, (0.25, -0.125)) in emitted
         finally:
             clip.stop()
+    player.seek(.5)
+    invalid = folder / "broken.wav"
+    invalid.write_bytes(b"not audio")
+    midi = folder / "notes.mid"
+    midi.write_bytes(bytes.fromhex("4d546864 00000006 0000 0001 0060 4d54726b 00000004 00ff2f00"))
+    playback.check_original(song, False)
+    playback.check_original(midi, True)
+    for path, is_midi in ((song, True), (midi, False), (invalid, False)):
+        try:
+            playback.check_original(path, is_midi)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Accepted wrong or invalid source {path}")
+    player.track.addItem("Unreadable", str(invalid))
+    player.track.addItem("Missing", str(folder / "missing.wav"))
+    for index, reason in ((2, "Cannot read"), (3, "missing")):
+        player.track.setCurrentIndex(index)
+        wait(lambda: player.probe is None)
+        assert reason in wavebar.message and wavebar.toolTip()
+        assert not player.play.isEnabled() and not player.time.isEnabled()
+    with patch.object(gui["host"], "media", return_value=str(folder / "missing-ffmpeg")):
+        player.track.setCurrentIndex(0)
+        wait(lambda: player.probe is None)
+        assert "FFmpeg" in wavebar.toolTip()
+    player.track.setCurrentIndex(1)
+    wait(lambda: player.length)
+    assert player.pos == 3 and not wavebar.message and not wavebar.toolTip()
+    assert player.time.isEnabled() and player.play.isEnabled()
+    player.track.setCurrentIndex(0)
+    player.play.click()
+    player.setTracks("New project", [("Original", song)])
+    wait(lambda: player.length)
+    assert player.pos == 0 and not player.run
     volume.config.sync()
     assert playback.MasterVolume(settings()).level == 50
     assert song.read_bytes() == original
@@ -147,4 +235,4 @@ def exercise(folder):
 
 with tempfile.TemporaryDirectory() as temp:
     exercise(Path(temp))
-print("Waveform focus, shared master volume, mute, restore and live stereo output passed.")
+print("Waveform scrubbing, exact time, track switching, recovery, volume and live stereo output passed.")

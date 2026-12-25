@@ -1,8 +1,11 @@
 """Line-oriented view of the same timed document used by the vocal workers."""
 
+from bisect import bisect_left
 import re
-from PyQt6.QtCore import Qt, QSignalBlocker
-from PyQt6.QtGui import QColor, QKeySequence, QShortcut, QTextCursor
+from PyQt6.QtCore import QEvent, QPointF, Qt, QSignalBlocker, pyqtSignal
+from PyQt6.QtGui import (
+    QColor, QKeySequence, QPalette, QShortcut, QTextCharFormat, QTextCursor, QTextLayout,
+)
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -10,8 +13,12 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QSizePolicy,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -336,18 +343,100 @@ def utf16_length(text):
     return len(text.encode("utf-16-le")) // 2
 
 
+def search_format(active=False):
+    fmt = QTextCharFormat()
+    fmt.setBackground(QColor("#9debd3" if active else "#634a19"))
+    fmt.setForeground(QColor("#12261f" if active else "#fff2c9"))
+    fmt.setFontUnderline(active)
+    return fmt
+
+
+class _LyricMatches(QStyledItemDelegate):
+    """Draw the same word highlights in line view without changing item text."""
+
+    picked = pyqtSignal(int)
+
+    def __init__(self, table):
+        super().__init__(table)
+        self.rows = {}
+        self.targets = {}
+
+    def clear(self):
+        self.rows.clear()
+        self.targets.clear()
+
+    def editorEvent(self, event, model, option, index):
+        if (event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton
+                and not event.modifiers()):
+            x = event.position().x() - option.rect.left()
+            for left, right, number in self.targets.get(index.row(), ()):
+                if left <= x < right:
+                    self.picked.emit(number)
+                    break
+        return super().editorEvent(event, model, option, index)
+
+    def paint(self, painter, option, index):
+        spans = self.rows.get(index.row())
+        if not spans:
+            return super().paint(painter, option, index)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        style = opt.widget.style()
+        rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, opt.widget)
+        text = opt.fontMetrics.elidedText(opt.text, opt.textElideMode, rect.width())
+        opt.text = ""
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+        if not text:
+            return
+        layout = QTextLayout(text, opt.font)
+        formats = []
+        for _, offset, hit in spans:
+            span = QTextLayout.FormatRange()
+            span.start = offset
+            span.length = hit.cursor.selectionEnd() - hit.cursor.selectionStart()
+            span.format = hit.format
+            formats.append(span)
+        layout.setFormats(formats)
+        layout.beginLayout()
+        line = layout.createLine()
+        line.setNumColumns(utf16_length(text))
+        layout.endLayout()
+        # Hit-test the actual glyphs, including proportional fonts and emoji.
+        targets = self.targets[index.row()] = []
+        origin = rect.left() - option.rect.left()
+        for (number, _, _), span in zip(spans, formats):
+            x, _ = line.cursorToX(span.start)
+            end, _ = line.cursorToX(span.start + span.length)
+            targets.append((origin + min(x, end), origin + max(x, end), number))
+        painter.save()
+        painter.setClipRect(rect, Qt.ClipOperation.IntersectClip)
+        selected = opt.state & QStyle.StateFlag.State_Selected
+        painter.setPen(opt.palette.color(QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text))
+        layout.draw(painter, QPointF(rect.left(), rect.top() + (rect.height() - line.height()) / 2))
+        painter.restore()
+
+
 class LyricSearch(QWidget):
     """Find one occurrence of a repeated lead phrase before changing it."""
 
-    def __init__(self, lines, replace):
+    def __init__(self, lines, replace, page):
         super().__init__()
         self.lines = lines
         self.matches = []
-        self.index = 0
+        self.index = None
+        self.anchor = 0
+        self.moving = False
+        self.search_selection = None
+        self.highlights = []
+        self.delegate = _LyricMatches(lines.table)
+        self.delegate.picked.connect(self.go_to)
+        lines.table.setItemDelegateForColumn(2, self.delegate)
+        self.normal_hit = search_format()
+        self.active_hit = search_format(True)
         self.setObjectName("clear")
         self.find = ui.search_field("Find lead words…", "Find lead words")
         self.find.setToolTip(
-            "Whole words only. Press Enter for the next match or Shift+Enter to go back."
+            "Whole lead words only. Use Enter or F3 to go forward, Shift+Enter or Shift+F3 to go back."
         )
         self.replacement = QLineEdit()
         self.replacement.setAccessibleName("Replacement words")
@@ -380,6 +469,8 @@ class LyricSearch(QWidget):
 
         self.previous = control("", lambda: self.step(-1), "Previous match", "up")
         self.next = control("", lambda: self.step(1), "Next match", "down")
+        self.previous.setToolTip("Previous match   ·   Shift+F3")
+        self.next.setToolTip("Next match   ·   F3")
         bar.addWidget(self.replacement, 1)
         self.single = control("Replace", lambda: replace(True), "Change the selected match")
         self.every = control(
@@ -391,55 +482,208 @@ class LyricSearch(QWidget):
         self.replacement.textChanged.connect(self.update_buttons)
         self.replacement.returnPressed.connect(self.single.click)
         self.lines.editor.textChanged.connect(self.refresh)
+        self.lines.table.currentCellChanged.connect(self.track_row)
+        self.lines.entry.textEdited.connect(self.track_cursor)
+        self.lines.entry.cursorPositionChanged.connect(self.track_cursor)
+        self.lines.entry.selectionChanged.connect(self.track_cursor)
+        self.lines.editor.cursorPositionChanged.connect(self.track_cursor)
+        self.lines.editor.selectionChanged.connect(self.track_cursor)
         for key, slot in (
+            ("Ctrl+F", self.open_bar),
+            ("F3", lambda: self.step(1)),
+            ("Shift+F3", lambda: self.step(-1)),
             ("Shift+Return", lambda: self.step(-1)),
             ("Shift+Enter", lambda: self.step(-1)),
             ("Esc", lambda: self.open_bar(False)),
         ):
-            shortcut = QShortcut(QKeySequence(key), self, activated=slot)
+            parent = self if key in ("Shift+Return", "Shift+Enter") else page
+            shortcut = QShortcut(QKeySequence(key), parent, activated=slot)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            if key == "Esc":
+                self.escape = shortcut
+                shortcut.setEnabled(False)
         self.hide()
 
     def open_bar(self, visible=True):
+        if not self.isEnabled():
+            return
+        editor, entry = self.lines.editor, self.lines.entry
+        selected = ""
+        if visible and entry.hasFocus():
+            selected = entry.selectedText()
+        elif visible and editor.hasFocus():
+            selected = editor.textCursor().selectedText().replace("\u2029", " ")
+            selected = re.sub(r"\[\d+:\d+(?:\.\d+)?\]", " ", selected)
         self.setVisible(visible)
         self.toggle.setChecked(visible)
+        self.escape.setEnabled(visible)
         if visible:
-            self.refresh(show=True)
+            if selected.strip():
+                with QSignalBlocker(self.find):
+                    self.find.setText(" ".join(selected.split()))
+                self.refresh(reset=True)
+                self.track_cursor()
+            else:
+                self.refresh()
             self.find.setFocus()
+            if self.matches:
+                self.step(0)
             self.find.selectAll()
         else:
-            focus = self.lines.table if not self.lines.stack.currentIndex() else self.lines.editor
+            self.delegate.clear()
+            self.lines.table.viewport().update()
+            editor.setExtraSelections([])
+            self.clear_selection()
+            focus = self.lines.table if not self.lines.stack.currentIndex() else editor
             focus.setFocus()
 
     def update_buttons(self):
-        self.previous.setEnabled(len(self.matches) > 1)
-        self.next.setEnabled(len(self.matches) > 1)
-        for action in (self.single, self.every):
-            action.setEnabled(bool(self.matches and self.replacement.text().strip()))
+        available = len(self.matches) > 1 or (bool(self.matches) and self.index is None)
+        self.previous.setEnabled(available)
+        self.next.setEnabled(available)
+        replace = bool(self.matches and self.replacement.text().strip())
+        self.single.setEnabled(replace and self.index is not None)
+        self.every.setEnabled(replace)
+
+    def track_row(self, row, *_):
+        if self.isHidden() or self.moving or not self.matches or not 0 <= row < len(self.lines.lines):
+            return
+        block = self.lines.editor.document().findBlockByNumber(self.lines.lines[row][0])
+        self.anchor = block.position()
+        index = bisect_left(self.matches, (self.anchor,))
+        if index and self.matches[index - 1][1] > self.anchor:
+            index -= 1
+        found = index < len(self.matches) and self.matches[index][0] < self.anchor + block.length()
+        self.highlight(index if found else None)
+
+    def track_cursor(self, *_):
+        if self.isHidden() or self.moving or self.lines.updating or not self.matches:
+            return
+        editor, entry = self.lines.editor, self.lines.entry
+        if editor.hasFocus():
+            cursor = editor.textCursor()
+            start, end = cursor.selectionStart(), cursor.selectionEnd()
+        elif entry.hasFocus() and 0 <= self.lines.table.currentRow() < len(self.lines.lines):
+            block, prefix, _, words = self.lines.lines[self.lines.table.currentRow()]
+            if words != entry.text():
+                return
+            base = editor.document().findBlockByNumber(block).position() + utf16_length(prefix)
+            start = end = base + entry.cursorPosition()
+            if entry.hasSelectedText():
+                start = base + entry.selectionStart()
+                end = start + utf16_length(entry.selectedText())
+        else:
+            return
+        self.anchor = start
+        index = bisect_left(self.matches, (start,))
+        for hit in (index, index - 1):
+            if 0 <= hit < len(self.matches):
+                a, b = self.matches[hit]
+                if (start == end and a <= start <= b) or (a < end and b > start):
+                    self.highlight(hit)
+                    return
+        self.highlight(None)
 
     def refresh(self, *, reset=False, show=False):
         if self.isHidden():
             return
-        self.matches = word_edits.lead_matches(self.lines.editor.toPlainText(), self.find.text())
-        if reset or self.index >= len(self.matches):
-            self.index = 0
-        self.update_buttons()
-        self.step(0, show=show)
-
-    def step(self, direction, *, show=True):
-        if not self.matches:
-            self.count.setText("No matches" if self.find.text() else "")
-            return
-        self.index = (self.index + direction) % len(self.matches)
-        self.count.setText(f"{self.index + 1} of {len(self.matches)}")
-        if not show:
-            return
-        start, end = self.matches[self.index]
         editor = self.lines.editor
         text = editor.toPlainText()
-        cursor = editor.textCursor()
-        cursor.setPosition(utf16_length(text[:end]))
-        cursor.setPosition(utf16_length(text[:start]), QTextCursor.MoveMode.KeepAnchor)
+        rows = {line[0]: row for row, line in enumerate(self.lines.lines)}
+        self.matches.clear()
+        self.highlights.clear()
+        self.delegate.clear()
+        # Convert Python character offsets once, in order. A lyric can span
+        # multiple lines, but timestamps are never part of a word highlight.
+        last = position = 0
+        for start, end in word_edits.lead_matches(text, self.find.text()):
+            left = position + utf16_length(text[last:start])
+            position = left + utf16_length(text[start:end])
+            last = end
+            block = editor.document().findBlock(left)
+            while block.isValid() and block.position() < position:
+                row = rows.get(block.blockNumber())
+                prefix = utf16_length(self.lines.lines[row][1]) if row is not None else 0
+                a = max(left, block.position() + prefix)
+                b = min(position, block.position() + block.length() - 1)
+                if a < b:
+                    hit = QTextEdit.ExtraSelection()
+                    hit.cursor = QTextCursor(block)
+                    hit.cursor.setPosition(b)
+                    hit.cursor.setPosition(a, QTextCursor.MoveMode.KeepAnchor)
+                    self.highlights.append((len(self.matches), hit))
+                    if row is not None:
+                        offset = a - block.position() - prefix
+                        self.delegate.rows.setdefault(row, []).append((len(self.matches), offset, hit))
+                block = block.next()
+            self.matches.append((left, position))
+        index = self.index
+        if reset or index is None or index >= len(self.matches):
+            index = 0
+        self.highlight(index if self.matches else None, rebuild=True)
+        if not self.matches:
+            self.clear_selection()
+        elif show:
+            self.step(0)
+        elif not reset and editor.hasFocus():
+            self.track_cursor()
+
+    def clear_selection(self):
+        cursor = self.lines.editor.textCursor()
+        if self.search_selection == (cursor.selectionStart(), cursor.selectionEnd()):
+            cursor.clearSelection()
+            self.lines.editor.setTextCursor(cursor)
+            if not self.lines.entry.hasFocus():
+                self.lines.entry.deselect()
+        self.search_selection = None
+
+    def highlight(self, index, *, rebuild=False):
+        if not rebuild and self.index == index:
+            return
+        self.index = index
+        if index is not None:
+            self.count.setText(f"{index + 1} of {len(self.matches)}")
+        elif self.matches:
+            self.count.setText("1 match" if len(self.matches) == 1 else f"{len(self.matches)} matches")
+        else:
+            self.count.setText("No matches" if self.find.text().strip() else "")
+        for number, hit in self.highlights:
+            hit.format = self.active_hit if number == index else self.normal_hit
+        self.lines.editor.setExtraSelections([hit for _, hit in self.highlights])
+        self.lines.table.viewport().update()
+        self.update_buttons()
+
+    def step(self, direction):
+        if self.isHidden():
+            self.open_bar()
+            return
+        if not self.matches:
+            return
+        if self.index is None:
+            index = bisect_left(self.matches, (self.anchor,)) - int(direction < 0)
+        else:
+            index = self.index + direction
+        self.go_to(index % len(self.matches))
+
+    def go_to(self, index):
+        self.highlight(index)
+        self.moving = True
+        try:
+            self.reveal()
+        finally:
+            self.moving = False
+
+    def after_replacement(self, end, before, after):
+        # A replacement may itself contain the search phrase. Skip the new
+        # words so repeated presses of Replace advance through the song.
+        self.anchor = end + utf16_length(after) - utf16_length(before)
+        self.index = None
+        self.step(0)
+
+    def reveal(self):
+        editor = self.lines.editor
+        cursor = next(hit.cursor for index, hit in self.highlights if index == self.index)
+        self.search_selection = (cursor.selectionStart(), cursor.selectionEnd())
         editor.setTextCursor(cursor)
         if self.lines.stack.currentIndex():
             editor.centerCursor()
@@ -449,4 +693,5 @@ class LyricSearch(QWidget):
             if row >= 0:
                 self.lines.table.scrollToItem(self.lines.table.item(row, 2))
                 offset = cursor.positionInBlock() - utf16_length(self.lines.lines[row][1])
-                self.lines.entry.setSelection(offset, utf16_length(text[start:end].splitlines()[0]))
+                if offset >= 0:
+                    self.lines.entry.setSelection(offset, cursor.selectionEnd() - cursor.selectionStart())
