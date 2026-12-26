@@ -6,6 +6,9 @@ from array import array
 from unittest.mock import patch
 
 os.environ.update(QT_QPA_PLATFORM="offscreen", SDL_AUDIODRIVER="dummy")
+if os.name == "nt":
+    os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
+
 from PyQt6.QtWidgets import QApplication, QScrollArea
 from PyQt6.QtTest import QTest
 
@@ -20,6 +23,7 @@ import word_edits as we
 
 sys.path.pop(0)
 app = QApplication([])
+app.setStyle("Fusion")
 app.setStyleSheet(ui["STYLE"])
 lyrics = "[00:01.00]I see rain.\n[00:03.00]I see rain!\n[00:05.00]We see snow.\n"
 phrases = [
@@ -184,17 +188,26 @@ def samples(root):
         assert d.find.text() == "see rain" and d.source.count() == 2
         assert d.word.text() == "see rain" and "Closest fit" in d.help.text()
         assert d.b - d.a > 0.72 * ws.RATE
-        d.resize(610, 490)
+        # Font substitution can make the controls wider than the default
+        # window. Exercise both arrangements using their actual minimum sizes.
+        pair, preview, trim = next(p for p in d.pairs if p[1].indexOf(d.context) >= 0)
+        together = preview.minimumSize().width() + pair.spacing() + trim.minimumSize().width()
+        d.resize(min(610, together), 490)
         QTest.qWait(50)
         assert not d.findChild(QScrollArea).horizontalScrollBar().isVisible()
         assert d.track.width() >= d.track.fontMetrics().horizontalAdvance(d.track.currentText()) + 44
-        d.resize(790, 610)
+        check_bottom = d.context.mapTo(d, d.context.rect().bottomLeft()).y()
+        trim_top = d.left.mapTo(d, d.left.rect().topLeft()).y()
+        assert check_bottom < trim_top, (check_bottom, trim_top, d.width(), together)
+        # Include the dialog margins and room for a vertical scrollbar.
+        d.resize(max(790, together + 96), 610)
         QTest.qWait(50)
+        assert not d.findChild(QScrollArea).horizontalScrollBar().isVisible()
         # A check box and a spin box can have odd/even pixel heights on
         # Windows. Their integer centres can round in opposite directions.
         check_y = d.context.mapTo(d, d.context.rect().center()).y()
         trim_y = d.left.mapTo(d, d.left.rect().center()).y()
-        assert abs(check_y - trim_y) <= 1
+        assert abs(check_y - trim_y) <= 1, (check_y, trim_y, d.width(), together)
         assert "Target" in d.help.text() and "Selected" in d.help.text()
         d.set_frames(d.a, d.a + round(ws.RATE * 0.16))
         assert "Large stretch" in d.help.text() and "Closest fit" not in d.help.text()
