@@ -4,17 +4,135 @@ from difflib import SequenceMatcher
 import re
 
 from PyQt6.QtCore import QEvent, QPoint, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFontMetrics, QKeySequence, QPainter, QTextCursor, QTextFormat
+from PyQt6.QtGui import QActionGroup, QColor, QFontMetrics, QKeySequence, QPainter, QShortcut, QTextCursor, QTextFormat
 from PyQt6.QtWidgets import (
-    QGridLayout, QLabel, QPlainTextEdit, QPushButton, QTextEdit, QVBoxLayout, QWidget,
+    QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QTextEdit, QVBoxLayout, QWidget,
 )
 
+import playback
+import studio_ui as ui
+import word_edits
 from lyric_editor import ReviewSplitter
 from lyric_reference import TimedDraft
 from vocal_workspace import utf16_length
 
 
 _WORD = re.compile(r"\w+(?:['’]\w+)*|[^\w\s]")
+
+
+class ReviewAudio(QWidget):
+    """Audition one line or a continuous selection in the pending result."""
+
+    def __init__(self, dialog, tracks, player, message):
+        super().__init__(dialog)
+        self.setObjectName("clear")
+        self.player = player
+        self.message = message
+        self.clip = self.span = None
+        self.several = False
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.play = QPushButton("Play line")
+        self.play.clicked.connect(self.toggle)
+        self.options = ui.split_options(row, self.play, "Line playback options")
+        fm = self.play.fontMetrics()
+        self.play.setMinimumWidth(max(fm.horizontalAdvance(t + " lines") for t in ("Play", "Loop", "Stop")) + 24)
+        self.menu = self.options.menu()
+        self.loop = self.menu.addAction("Repeat selection")
+        self.loop.setCheckable(True)
+        self.loop.toggled.connect(self.describe)
+
+        def choices(title, entries):
+            self.menu.addSection(title)
+            group = QActionGroup(self.menu)
+            for i, (name, value) in enumerate(entries):
+                action = self.menu.addAction(name)
+                action.setData(value)
+                action.setCheckable(True)
+                group.addAction(action)
+                action.setChecked(i == 0)
+            group.triggered.connect(self.changed)
+            return group
+
+        self.source = choices("Listen to", tracks)
+        self.rate = choices("Playback speed", (("1×", 1.0), ("0.85×", 0.85), ("0.7×", 0.7)))
+        self.key = QShortcut(QKeySequence("Ctrl+Space"), dialog, activated=self.toggle)
+        self.key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.key.setEnabled(False)
+        dialog.finished.connect(self.stop)
+        self.hide()
+
+    def offer(self, draft, lines):
+        span = None
+        if lines and self.source.checkedAction():
+            # A disjoint table selection should never silently play a long
+            # stretch of unrelated music between the selected lines.
+            if len(lines) == 1 or lines == [i for i in draft.cues() if lines[0] <= i <= lines[-1]]:
+                span = word_edits.audition_span(
+                    draft.result()[0], draft.output_index(lines[0]), draft.output_index(lines[-1])
+                )
+        if span != self.span:
+            self.stop()
+        self.span = span
+        self.several = len(lines) > 1
+        self.setVisible(span is not None)
+        self.key.setEnabled(span is not None)
+        self.describe()
+
+    def describe(self):
+        if not self.source.checkedAction():
+            return
+        what = "lines" if self.several else "line"
+        verb = "Stop" if self.clip is not None else "Loop" if self.loop.isChecked() else "Play"
+        self.play.setText(f"{verb} {what}")
+        source = self.source.checkedAction().text()
+        speed = self.rate.checkedAction().text()
+        mode = "Repeat" if self.loop.isChecked() else "Play once"
+        info = f"{source}  ·  {speed}  ·  {mode}"
+        self.play.setToolTip(info + "\nCtrl+Space plays or stops the selection using the times in Result.")
+        self.play.setAccessibleDescription(self.play.toolTip())
+        self.options.setToolTip("Change track, speed or repeat\n" + info)
+        self.options.setAccessibleDescription(self.options.toolTip())
+
+    def changed(self):
+        if self.clip is not None:
+            self.stop()
+            self.toggle()
+        self.describe()
+
+    def toggle(self):
+        if self.clip is not None:
+            self.stop()
+            return
+        if self.span is None:
+            return
+        if self.player is not None:
+            self.player.pause()
+        start, length = self.span
+        self.clip = clip = playback.Playback(
+            self, self.source.checkedAction().data(), start=start, duration=length,
+            speed=self.rate.checkedAction().data(),
+        )
+        clip.completed.connect(self.ended)
+        self.describe()
+        clip.start()
+
+    def ended(self, clip):
+        if clip is not self.clip:
+            return
+        repeat = self.loop.isChecked() and not clip.error and clip.position > clip.offset + 0.05
+        error = clip.error
+        self.stop()
+        if error:
+            self.message(error[-190:])
+        elif repeat:
+            self.toggle()
+
+    def stop(self):
+        clip, self.clip = self.clip, None
+        if clip is not None:
+            clip.stop()
+            self.describe()
 
 
 def _changes(before, after):

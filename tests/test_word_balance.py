@@ -112,6 +112,41 @@ def check(root):
     assert passage.make("music")[1]
     assert passage.make("raw")[0] is edits
     cut.pop("mix_guard", None)
+    # A full-strength lead EQ can make a clear word sound like a different
+    # singer. Measure the adjusted stems and leave the stereo change in place.
+    cut["voice_fit"] = 0.912
+    normal = passage.make("smooth")[0][2]
+    decoder = SimpleNamespace(decode=lambda _: "try the new sound")
+    with patch.object(wb.word_review, "speaker", side_effect=[0.842, 0.894, 0.906]) as fits:
+        passage.protect_words(decoder, object())
+        guarded, stats = passage.make("smooth")
+    assert cut["mix_guard"] == {"center_mix": 0.36}
+    assert cut["smooth_fit"] == 0.906 and cut["smooth_heard"]
+    mix, x, y = guarded[2]
+    assert np.array_equal(fits.call_args.args[2], x + y)
+    assert np.allclose(mix - g * (x + y), band[s], rtol=0, atol=2.0e-7)
+    assert np.allclose(np.diff(mix, axis=1), np.diff(normal[0], axis=1), atol=1e-7)
+    assert not np.array_equal(mix, normal[0])
+    assert all(np.array_equal(a, b) for a, b in zip(edits[2], before))
+    for mode in ("raw", "music", "smooth"):
+        preview = dict(cut)
+        wb.finish(preview, mode, passage.make(mode)[1])
+        assert "smooth_fit" not in preview
+        assert preview.get("voice_fit") == {"raw": 0.912, "smooth": 0.906}.get(mode)
+    with patch.object(wb.word_review, "speaker", return_value=0.895):
+        passage.protect_words(None, object())
+    assert passage.make("smooth")[0] is edits and "smooth_fit" not in cut
+    # A song without the English reader still gets the local tone check.
+    with patch.object(wb.word_review, "speaker", return_value=0.919):
+        passage.protect_words(None, object())
+    assert cut["smooth_fit"] == 0.919 and "mix_guard" not in cut
+    assert "smooth_heard" not in cut
+    # A rescheduled lyric has a different reference duration.
+    cut["sung_span"] = [cut["start"], cut["end"]]
+    with patch.object(wb.word_review, "speaker", side_effect=AssertionError):
+        passage.protect_words(None, object())
+    assert "smooth_fit" not in cut
+    cut.pop("sung_span")
     burst = changed.copy()
     burst[u + 1700 : u + 3100] += tone(6200, 0.068)[:1400]
     protected = wb._soften_attack(burst, u, v)

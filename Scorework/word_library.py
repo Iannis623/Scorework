@@ -71,6 +71,16 @@ def changed(p):
     return tuple(map(we.clean, we.TOKEN.findall(p["old"]))) != ws.key(p)[3]
 
 
+def swap_hint(first, second, *, different):
+    a, b = (max(0.0, p["end"] - p["start"]) for p in (first, second))
+    times = f"{a:.2f} s and {b:.2f} s. "
+    if not different:
+        return times + "Same word. You can swap the two vocal takes."
+    if min(a, b) * 1.5 < max(a, b):
+        return times + "To avoid stretching, choose Swap words → Lyrics only · Auto."
+    return times + "Swap copies vocals. Use the arrow for Lyrics only · Auto."
+
+
 def describe_fit(p, entry, mode):
     n = p["end"] - p["start"]
     alerts = []
@@ -187,8 +197,21 @@ class WordMap(QDialog):
         left.addWidget(self.context)
         self.editBtn = button("Edit word", self.edit_selected)
         self.swapBtn = button("Swap words", self.swap)
-        self.swapBtn.setToolTip("Select two unchanged words with Ctrl. Swap their lyrics and recordings.")
-        left.addLayout(row(self.editBtn, self.allMatching, self.swapBtn, None))
+        self.swapBtn.setToolTip("Ctrl-click two unchanged words to exchange their lyrics and generated vocals.")
+        swap_group = QWidget()
+        swap_row = QHBoxLayout(swap_group)
+        swap_row.setContentsMargins(0, 0, 0, 0)
+        self.swapOptions = ui.split_options(swap_row, self.swapBtn, "Choose how to swap words")
+        menu = self.swapOptions.menu()
+        menu.addSection("Swap using")
+        menu.addAction("Generated vocals").triggered.connect(lambda: self.swap())
+        self.isolatedSwap = menu.addAction("Isolated singer")
+        self.isolatedSwap.triggered.connect(lambda: self.swap("isolated"))
+        self.isolatedSwap.setEnabled((self.root / "vocals.flac").is_file())
+        menu.addSeparator()
+        self.textSwap = menu.addAction("Lyrics only · Auto")
+        self.textSwap.triggered.connect(lambda: self.swap("auto"))
+        left.addLayout(row(self.editBtn, self.allMatching, swap_group, None))
         instructions = "Ctrl-click two words to swap. Shift-click selects a range."
         self.grid.setAccessibleDescription(instructions)
         self.selectionHelp = label(instructions)
@@ -480,6 +503,8 @@ class WordMap(QDialog):
                 for i in ids
             )
         )
+        self.swapOptions.setEnabled(self.swapBtn.isEnabled())
+        self.textSwap.setEnabled(len(ids) == 2 and ws.key(self.rows[ids[0]])[3] != ws.key(self.rows[ids[1]])[3])
         self.allMatching.setEnabled(bool(self.matching()))
         self.assignAll.setEnabled(bool(self.matching()))
         self.assignAll.setText(
@@ -581,6 +606,8 @@ class WordMap(QDialog):
                 break
         if alerts:
             self.message(" ".join(dict.fromkeys(alerts))[:260])
+        elif not entry and self.swapBtn.isEnabled() and len(ids) == 2:
+            self.message(swap_hint(self.rows[ids[0]], self.rows[ids[1]], different=self.textSwap.isEnabled()))
         elif len(ids) == 1:
             p = self.rows[ids[0]]
             self.message(
@@ -664,7 +691,7 @@ class WordMap(QDialog):
         self.refresh([i])
         if had:
             self.message(
-                "Kept the recording for this position. Choose Set Auto to generate from the new spelling."
+                "Kept the recording for this position. Choose Reset to Auto to sing the new spelling."
             )
 
     def playing(self, on):
@@ -705,7 +732,10 @@ class WordMap(QDialog):
         )
 
     def clear_selected(self):
-        self.assign_value(self.indices(), None, None)
+        ids = self.indices()
+        self.assign_value(ids, None, None)
+        if ids:
+            self.message("Reset to Auto. Your lyrics and the recordings in your library are unchanged.")
 
     def assign(self, all_matches=False):
         if self.value.currentIndex() < 0:
@@ -753,14 +783,26 @@ class WordMap(QDialog):
             not flag and any(changed(p) or p.get("sample") for p in self.rows)
         )
 
-    def swap(self):
+    def swap(self, origin="generated"):
         indices = self.indices()
         if not self.swapBtn.isEnabled() or self.job.proc or len(indices) != 2:
             return
         self.player.stop()
+        if origin == "auto":
+            if not self.textSwap.isEnabled():
+                return
+            words = [ws.label(self.rows[i]) for i in reversed(indices)]
+            self.remember()
+            for i, word in zip(indices, words):
+                self.rows[i].update(new=word, replacement=word)
+            self.refresh(indices, reveal=True)
+            self.message("Swapped the lyrics. Auto will sing them at their new positions.")
+            return
+        different = self.textSwap.isEnabled()
         self.can_restore = self.restoreBtn.isEnabled()
         self.set_busy(True)
-        self.message("Copying both words from the unedited generated vocals…")
+        source = "isolated singer" if origin == "isolated" else "generated vocals"
+        self.message(f"Copying both words from the {source}…")
 
         def success(data):
             self.remember()
@@ -775,16 +817,18 @@ class WordMap(QDialog):
                 )
             self.set_busy(False)
             self.refresh(indices, reveal=True)
-            self.message(
-                "Swapped the words and their recordings. Review both cuts before singing."
-            )
+            note = " Some background audio may be audible." if origin == "isolated" else ""
+            if not different:
+                self.message(f"Swapped the two vocal takes using the {source}.{note} Review both cuts.")
+            else:
+                self.message(f"Swapped both words using the {source}.{note} Reset to Auto keeps the new lyrics and removes the assignments.")
 
         def fail(msg):
             self.set_busy(False)
             self.message(msg)
 
         self.job.start(
-            dict(op="swap", origin="generated", rows=[self.rows[i] for i in indices]),
+            dict(op="swap", origin=origin, rows=[self.rows[i] for i in indices]),
             success,
             fail,
         )

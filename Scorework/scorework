@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 from pathlib import Path
-import array, json, os, sys, subprocess, re
+from collections import OrderedDict
+import json, os, sys, subprocess, re
 HERE = Path(__file__).resolve().parent
 # The isolated launcher does not add the application's own directory.
 sys.path.insert(0,str(HERE))
@@ -15,16 +16,22 @@ from PyQt6.QtGui import *
 from PyQt6.QtWidgets import *
 if host.WINDOWS:
     from PyQt6.QtPdf import QPdfDocument
+    # Draft saves need the Win32 file lock after the isolated launcher
+    # removes the app directory from the module search path.
+    import windows_worker
 
 import stem_audio
 import studio_ui as ui
 import playback
-from vocal_workspace import LyricLines, LyricSearch
-from lyric_reference import TimedDraft, time_ms, time_text
+import project_files
+import vocal_takes
+from vocal_workspace import LineAudio, ListeningLines, LyricChecks, LyricLines, LyricSearch, export_copy
+from lyric_reference import TimedDraft, load_timed, time_ms, time_text
 from phrase_editor import PhraseEditor
 import setup_dialog, requirements_check as setup_check, model_store, gpu_audio
 import releases, update_dialog
 import word_edits, word_dialog, word_report, sheet_editor, word_library, word_samples
+import lyric_guide
 sys.path.pop(0)
 ICON = QIcon(str(HERE / "scorework.svg"))
 MODES = {
@@ -199,31 +206,36 @@ def clock(n):
     return f"{n // 60}:{n % 60:02d}"
 
 
-def mixer_cues(path, transcript=None):
+def mixer_cues(path, transcript=None, *, details=None):
     """Keep editable lyric files unchanged. Clear captions in instrumental breaks."""
     try:
-        rows = (transcript if transcript is not None else path.read_text(errors="replace")).splitlines()
+        text = transcript if transcript is not None else path.read_text(encoding="utf-8-sig", errors="replace")
+        rows = text.splitlines()
     except OSError:
         return []
     cues = []
     for row in rows:
-        m = re.match(r"^\[(\d+):(\d+(?:\.\d+)?)\](.*)", row)
+        m = re.match(r"^\[(\d{1,4}):([0-5]?\d(?:[.,]\d+)?)\](.*)", row.lstrip("\ufeff"))
         if m:
-            cues.append((60 * int(m[1]) + float(m[2]), m[3]))
+            cues.append((60 * int(m[1]) + float(m[2].replace(",", ".")), m[3]))
     cues.sort(key=lambda pair: pair[0])
     # Take words are indexed by the line they were aligned to. Session lyrics
     # and imported LRC files can already contain explicit blank timestamps.
     times = {}
-    try:
-        for w in json.loads(path.with_name("Words.json").read_text()):
-            if "line" not in w:
-                continue
+    words, _ = details if details is not None else lyric_guide.timings(path)
+    for w in words:
+        if not isinstance(w, dict) or "line" not in w:
+            continue
+        span = lyric_guide.interval(w)
+        if not span:
+            continue
+        try:
             i = int(w["line"])
-            start, end = float(w["start"]), float(w["end"])
-            left, right = times.get(i, (start, end))
-            times[i] = min(left, start), max(right, end)
-    except (OSError, ValueError, TypeError, KeyError, OverflowError):
-        return cues
+        except (ValueError, TypeError, OverflowError):
+            continue
+        start, end = span
+        left, right = times.get(i, span)
+        times[i] = min(left, start), max(right, end)
     result = []
     for i, (start, text) in enumerate(cues):
         result.append((start, text))
@@ -539,7 +551,9 @@ class Player(QFrame):
         self.pos = 0
         self.run = None
         self.probe = None
+        self.waveforms = OrderedDict()
         self.resumeAfterLoad = False
+        self.pendingBars = None
         self.track.setAccessibleName("Playback track")
         self.track.currentTextChanged.connect(self.track.setToolTip)
         self.speed.setAccessibleName("Playback speed")
@@ -560,6 +574,7 @@ class Player(QFrame):
 
     def setTracks(self, title, tracks):
         self.pause()
+        self.startAt = None
         self.locate.hide()
         self.title.setText(title)
         self.title.setToolTip(title)
@@ -577,14 +592,18 @@ class Player(QFrame):
     def cancelProbe(self):
         if self.probe:
             self.probe.blockSignals(True)
-            self.probe.kill()
-            self.probe.waitForFinished(700)
+            if isinstance(self.probe, QTimer):
+                self.probe.stop()
+            else:
+                self.probe.kill()
+                self.probe.waitForFinished(700)
             self.probe.deleteLater()
             self.probe = None
 
     def load(self):
         # Another track may be selected before the previous waveform arrives.
         resume = bool(self.run or self.resumeAfterLoad)
+        bars = self.barRange() if self.startAt is None else None
         self.pause()
         if self.startAt is not None:
             self.pos, self.startAt = self.startAt, None
@@ -600,9 +619,21 @@ class Player(QFrame):
         if not path:
             return
         self.resumeAfterLoad = resume
+        self.pendingBars = bars
         self.showPlaying(resume)
+        self.wave_key = playback.waveform_key(path)
+        if self.wave_key in self.waveforms:
+            # Defer one event loop turn just like a fresh probe. This lets a
+            # rapid track switch, Pause or a sheet audition set its intent.
+            self.waveforms.move_to_end(self.wave_key)
+            self.probe = q = QTimer(self)
+            q.setSingleShot(True)
+            q.timeout.connect(self.finishLoad)
+            q.start(0)
+            return
         self.probe = q = QProcess(self)
-
+        self.peaks = playback.WavePeaks()
+        q.readyReadStandardOutput.connect(self.readPeaks)
         q.finished.connect(self.finishLoad)
         q.errorOccurred.connect(self.probeError)
         q.start(
@@ -619,7 +650,7 @@ class Player(QFrame):
                 "-ac",
                 "1",
                 "-ar",
-                "2000",
+                str(self.peaks.rate),
                 "-f",
                 "s16le",
                 "pipe:1",
@@ -630,18 +661,32 @@ class Player(QFrame):
         if error == QProcess.ProcessError.FailedToStart:
             self.finishLoad(-1)
 
-    def finishLoad(self, code, *args):
+    def readPeaks(self):
+        if self.sender() is self.probe and self.probe:
+            self.peaks.feed(bytes(self.probe.readAllStandardOutput()))
+
+    def finishLoad(self, code=0, *args):
         q = self.sender()
         if q is None or q is not self.probe:
             return
         self.probe = None
         q.deleteLater()
         autoplay, self.resumeAfterLoad = self.resumeAfterLoad, False
-        data = array.array("h")
-        raw = bytes(q.readAllStandardOutput())
-        if not code and raw and len(raw) % 2 == 0:
-            data.frombytes(raw)
-        if not data:
+        if isinstance(q, QTimer):
+            if self.wave_key != playback.waveform_key(self.track.currentData()):
+                self.resumeAfterLoad = autoplay
+                self.load()
+                return
+            result = self.waveforms[self.wave_key]
+        else:
+            self.peaks.feed(bytes(q.readAllStandardOutput()))
+            result = self.peaks.result() if not code else None
+            if result and self.wave_key and self.wave_key == playback.waveform_key(self.track.currentData()):
+                self.waveforms[self.wave_key] = result
+                if len(self.waveforms) > 16:
+                    self.waveforms.popitem(last=False)
+        if not result:
+            self.pendingBars = None
             self.play.setEnabled(False)
             self.showPlaying(False)
             if q.error() == QProcess.ProcessError.FailedToStart:
@@ -654,15 +699,14 @@ class Player(QFrame):
                 self.wave.setAudio(message="Cannot read audio",
                                    detail="Check the file or choose another playback track.")
             return
-        self.length = len(data) / 2000
-        step = max(1, len(data) // 3200)
-        v = [max(map(abs, data[i : i + step])) for i in range(0, len(data), step)]
-        peak = max(v) or 1
-        self.wave.setAudio(self.length, [(x / peak) ** 0.65 for x in v])
+        self.length, peaks = result
+        self.wave.setAudio(self.length, peaks)
         self.rewind.setEnabled(True)
         self.pos = max(0., min(self.pos, self.length))
         self.draw()
-        if autoplay and self.pos < self.length:
+        if autoplay and self.pendingBars:
+            self.playBars(*self.pendingBars)
+        elif autoplay and self.pos < self.length:
             self.toggle()
         else:
             self.showPlaying(False)
@@ -678,6 +722,7 @@ class Player(QFrame):
 
     def pause(self):
         self.resumeAfterLoad = False
+        self.pendingBars = None
         if self.run:
             self.run.stop()
             self.pos = min(self.length, self.run.position)
@@ -689,6 +734,8 @@ class Player(QFrame):
     def toggle(self):
         if self.probe:
             self.resumeAfterLoad = not self.resumeAfterLoad
+            if not self.resumeAfterLoad:
+                self.pendingBars = None
             self.showPlaying(self.resumeAfterLoad)
             return
         if self.run:
@@ -701,15 +748,65 @@ class Player(QFrame):
         self.run = playback.Playback(
             self, self.track.currentData(), start=self.pos, speed=self.speed.currentData()
         )
+        self.startPlayback()
+
+    def barRange(self):
+        if self.run and self.run.property("rangeOwner") == "sheet":
+            repeat = self.run.property("repeatRange")
+            if repeat:
+                return repeat[1], self.run.property("clipEnd")
+        return self.pendingBars
+
+    def playBars(self, start, end):
+        path = self.track.currentData()
+        if path and self.probe:
+            # A newly selected stem still needs its length and waveform.
+            # Keep the loop bounded even across another quick track change.
+            self.pendingBars = (start, end)
+            self.resumeAfterLoad = True
+            self.showPlaying(True)
+            return True
+        return self.playRange(path, start, end, repeat=True, owner="sheet")
+
+    def playRange(self, path, start, end, *, repeat=False, owner=None):
+        """Bound decoding to the requested clip without switching the main track."""
+        self.pause()
+        end = min(self.length, end)
+        if not path or not 0 <= start < end:
+            return False
+        self.pos = start
+        self.draw()
+        self.run = playback.Playback(
+            self, path, start=start, duration=end-start, speed=self.speed.currentData()
+        )
+        self.run.setProperty("clipEnd", end)
+        self.run.setProperty("clipSource", str(path))
+        if owner:
+            self.run.setProperty("rangeOwner", owner)
+        if repeat:
+            self.run.setProperty("repeatRange", [str(path), start])
+        self.startPlayback()
+        return True
+
+    def startPlayback(self):
         self.run.start()
         self.timer.start()
         self.showPlaying(True)
 
     def tick(self):
+        if self.run is None:
+            return
         if self.run.isFinished():
             error = self.run.error
+            clip_end = self.run.property("clipEnd")
+            repeat = self.run.property("repeatRange")
+            owner = self.run.property("rangeOwner")
+            played = self.run.position
             self.pause()
-            self.pos = 0
+            if repeat and not error and played > repeat[1]:
+                self.playRange(*repeat, clip_end, repeat=True, owner=owner)
+                return
+            self.pos = clip_end or 0
             if error:
                 QMessageBox.warning(self, "Playback", error[-400:])
         else:
@@ -728,6 +825,19 @@ class Player(QFrame):
 
     def changeSpeed(self):
         if self.run:
+            end = self.run.property("clipEnd")
+            if end is not None:
+                # Keep the chosen stem and stop time. A speed change inside a
+                # lyric or bar loop must never resume unbounded song playback.
+                source = self.run.property("clipSource")
+                owner = self.run.property("rangeOwner")
+                repeat = self.run.property("repeatRange")
+                position = min(end, self.run.position)
+                if repeat and end - position < 0.06:
+                    position = repeat[1]
+                if self.playRange(source, position, end, owner=owner) and repeat:
+                    self.run.setProperty("repeatRange", repeat)
+                return
             self.pause()
             self.toggle()
 
@@ -1017,7 +1127,7 @@ class MixDialog(QDialog):
                 base = metadata.get("base","")
                 if word_edits.BASE.fullmatch(base):
                     path = root/base/"Lyrics.lrc"
-                    visible = word_edits.captions(root,base,path.read_text(errors="replace"))
+                    visible = word_edits.captions(root,base,path.read_text(encoding="utf-8-sig", errors="replace"))
                     self.base_cues = mixer_cues(path,visible) or self.default_cues
             except (ValueError,TypeError,AttributeError,OSError):
                 pass
@@ -1425,10 +1535,11 @@ class Studio(QMainWindow):
         if self.largeText or self.highContrast:
             QApplication.instance().setStyleSheet(ui.appearance(STYLE, self.largeText, self.highContrast))
         self.out = Path(self.config.value("output", str(music_dir() / "Scorework")))
-        self.history = json.loads(self.config.value("recent", "[]"))
+        self.history = project_files.recent(self.config.value("recent", "[]"))
         self.source = self.result = self.job = None
         self.flags = []
         self.queue = []
+        self.queueWindow = None
         self.last = None
         self.doc = None
         self.zoom = 1.0
@@ -1454,7 +1565,7 @@ class Studio(QMainWindow):
                                     "Open audio or MIDI files   ·   Ctrl+O"), "new")
         self.help = ui.decorate(button("Help", self.showHelp, "quiet", "Guide, display settings and keyboard shortcuts   ·   F1"), "help")
         self.modelsButton = ui.decorate(button("Models", self.openModels, "quiet",
-                                   "Check this computer, install packs or verify files"), "models")
+                                   "Check this computer, install, verify or remove model packs"), "models")
         for w in (self.findTool, self.recent, self.modelsButton, self.help, self.add):
             top.addWidget(w)
         root.addWidget(bar)
@@ -1660,7 +1771,7 @@ class Studio(QMainWindow):
             self.song_options[key] = option
             if key == "lyrics":
                 self.provideLyrics = button("Provide lyrics…", self.provideWords, "ghost",
-                    "Paste lyrics or open TXT or LRC to correct the transcription of this song")
+                    "Paste lyrics or open TXT, LRC, SRT or WebVTT to correct this song’s transcription")
                 left.addLayout(row(option, None, self.provideLyrics))
             else:
                 (left if key in ("full_stereo", "keep_parts") else advanced).addWidget(option)
@@ -1753,7 +1864,7 @@ class Studio(QMainWindow):
         self.prompt = label("Start with a recording", "hero")
         self.prompt.setAlignment(Qt.AlignmentFlag.AlignCenter)
         wel.addWidget(self.prompt)
-        self.hint = label("Drop audio or piano MIDI here to create sheet music, edit vocals or separate tracks.", "sub", True)
+        self.hint = label("Drop audio or piano MIDI here to start. Drop a project folder or Session.json to reopen it.", "sub", True)
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         wel.addWidget(self.hint)
         wel.addSpacing(7)
@@ -1858,6 +1969,8 @@ class Studio(QMainWindow):
         self.sheet.sendPhrasing.connect(lambda: self.sheetToVocals(True,True))
         self.sheet.failed.connect(self.sheetError)
         self.sheet.review.connect(self.review)
+        self.sheet.guideRequested.connect(self.refreshLyricGuide)
+        self.player.track.currentIndexChanged.connect(self.refreshLyricGuide)
         self.sheet.openFolder.connect(lambda path:reveal(Path(path)))
         self.tools = frame("clear")
         line = box(self.tools, h=True, gap=7)
@@ -1927,6 +2040,7 @@ class Studio(QMainWindow):
             ("Ctrl+Return", self.transcribeShortcut),
             ("Ctrl+Enter", self.transcribeShortcut),
             ("Ctrl+H", self.openHistory),
+            ("Ctrl+F", self.findInProject),
             ("Ctrl+Shift+L", lambda: self.reviewLatestEdit(open_clip=True) if self.vocalsAvailable() else None),
             ("Ctrl+Shift+R", lambda: self.reviewLatestEdit(open_map=True) if self.vocalsAvailable() else None),
             ("F6", self.toggleWorkspace),
@@ -1985,7 +2099,7 @@ class Studio(QMainWindow):
         # A separate installation via Models is also an opt-in. Remember an
         # explicit opt-out even if the user later updates the model pack.
         installed = self.setupInfo["models"]["separator"]["state"] == "ready"
-        return self.config.value("compute/cleanVocals", installed, type=bool)
+        return installed and self.config.value("compute/cleanVocals", True, type=bool)
 
     def computeOptions(self):
         return dict(backend=self.backend.currentData(), clean_vocals=self.cleanVocals())
@@ -2126,7 +2240,8 @@ class Studio(QMainWindow):
     def openDemo(self):
         if self.job or self.queue or not self.demoFile.is_file():
             return
-        self.ready(self.demoFile)
+        if not self.ready(self.demoFile):
+            return
         self.resetOptions()
         self.select("Instrument")
         self.stem.setCurrentIndex(self.stem.findData("mix"))
@@ -2144,32 +2259,57 @@ class Studio(QMainWindow):
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls() and all(u.isLocalFile() for u in e.mimeData().urls()):
-            e.acceptProposedAction()
+            e.setDropAction(Qt.DropAction.CopyAction)
+            e.accept()
 
     def dropEvent(self, e):
-        self.addFiles([u.toLocalFile() for u in e.mimeData().urls()])
+        urls = e.mimeData().urls()
+        if urls and all(u.isLocalFile() for u in urls) and self.addFiles([u.toLocalFile() for u in urls]):
+            e.setDropAction(Qt.DropAction.CopyAction)
+            e.accept()
+        else:
+            e.ignore()
 
     def addFiles(self, paths):
-        paths = [Path(p).absolute() for p in paths if Path(p).is_file()]
         if not paths:
-            return
-        if not self.job:
-            self.ready(paths.pop(0))
-        self.queue.extend(paths)
+            return False
+        projects, music, skipped = project_files.classify(paths, FORMATS)
+        if projects:
+            if self.job:
+                self.message("Finish the current job before opening another project.")
+                return False
+            if len(projects) > 1 or music or skipped:
+                self.message("Open one project at a time, separately from recordings.")
+                return False
+            return self.restore(projects[0])
+        if not music:
+            self.message("Choose audio, MIDI, a Scorework project folder or its Session.json.")
+            return False
+        if not self.job and not self.queue:
+            if not self.ready(music.pop(0)):
+                return False
+        self.queue.extend(music)
         self.countQueue()
+        if skipped:
+            self.message(f"Skipped {len(skipped)} unavailable or unsupported "
+                         + ("file" if len(skipped) == 1 else "files") + "   ·   " + skipped[0].name)
+        elif music:
+            self.message(f"{len(self.queue)} waiting   ·   Open the queue to review the order.")
+        return True
 
     def countQueue(self):
         self.queueBtn.setVisible(bool(self.queue))
         self.queueBtn.setText(f"{len(self.queue)} queued")
+        if self.queueWindow:
+            self.queueWindow.refresh()
 
     def showQueue(self):
-        m = QMenu(self)
-        for i, f in enumerate(self.queue):
-            m.addAction("Remove  ·  " + f.name, lambda checked=False, i=i: self.queue.pop(i))
-        m.addSeparator()
-        m.addAction("Clear waiting files", self.queue.clear)
-        m.exec(QCursor.pos())
-        self.countQueue()
+        if self.queueWindow or not self.queue:
+            return
+        self.queueWindow = ui.RecordingQueue(self)
+        self.queueWindow.exec()
+        self.queueWindow.deleteLater()
+        self.queueWindow = None
 
     def resetOptions(self):
         self.lyricReference = self.lastReference = ""
@@ -2188,11 +2328,12 @@ class Studio(QMainWindow):
         self.pedals.setChecked(False)
 
     def ready(self, path):
+        if not self.sheet.discard_view():
+            return False
         self.lyricReference = self.lastReference = ""
         self.lastLyricChoices = None
         self.demoButton.hide()
         self.expanded = False
-        self.sheet.discard_view()
         self.player.mixer.hide()
         self.mixCache = None
         if self.result and not self.queue:
@@ -2211,9 +2352,10 @@ class Studio(QMainWindow):
         self.setupProject()
         self.workspaceLayout()
         self.message("Selected   ·   " + path.name)
+        return True
 
     def refresh(self):
-        self.history = [s for s in self.history if (Path(s) / "Session.json").exists()][:40]
+        self.history = [s for s in self.history if (Path(s) / "Session.json").is_file()][:40]
         self.config.setValue("recent", json.dumps(self.history))
         self.recentBox.setVisible(bool(self.history))
         for i, b in enumerate(self.links):
@@ -2281,16 +2423,22 @@ class Studio(QMainWindow):
         vocals = busy or ("" if self.vocalsAvailable() else
                           "Create a Song with vocals or Separate tracks project from the full mix.")
         sheet = project or ("" if self.docBox.count() else "This project has no sheet music.")
+        editor = self.sheet
+        canvas = editor.canvas
+        editable = sheet or ("" if editor.isVisible() and canvas and editor.session == self.result
+                             and editor.source == sheet_editor.sm.origin(self.doc)
+                             else "Open an editable sheet first.")
+        printable = editable or ("" if editor.export.isEnabled() else "Wait for the sheet to finish processing.")
         compare = busy or project or ("" if not self.player.mixer.isHidden() else
                                    "This project has no audio available to compare.")
         actions = [
             ("Open music", "new import browse audio recording midi queue add files", "new", self.pick, ""),
             ("Open a project", "history recent sessions folder", "open", self.openHistory, busy),
             ("Edit vocals", "lyrics words replace sing cue backing lines timing", "mic", self.editVocals, vocals),
-            ("Match lyrics", "compare provide paste import reference correct fix lyrics txt lrc", "edit",
+            ("Match lyrics", "compare provide paste import reference correct fix lyrics txt lrc srt vtt subtitles", "edit",
              lambda: self.editVocals(match=True), vocals or
              ("" if self.cueSource().is_file() else "Use Provide lyrics when transcribing or generating music.")),
-            ("Listen to lyrics", "read search text timed lines jump play words", "play", self.showLyrics,
+            ("Listen to lyrics", "read search text timed lines jump play words repeat line follow playback", "play", self.showLyrics,
              busy or project or ("" if self.cueSource().is_file() else "Generate music with lyrics first.")),
             ("Pronunciation sources", "record voice microphone audio file word swap recording auto sample lyrics",
              "mic", lambda: self.reviewLatestEdit(open_map=True), vocals),
@@ -2302,19 +2450,44 @@ class Studio(QMainWindow):
             ("Generate music", "rebuild performance stereo reconstruct band singing", "wave",
              self.generatePerformance, vocals),
             ("Sheet music", "score notation notes edit pdf", "sheet", self.showScore, sheet),
-            ("Export edited sheet", "pdf save midi musicxml", "save", self.sheet.export.click,
-             sheet or ("" if self.sheet.isVisible() and self.sheet.canvas and self.sheet.session == self.result
-                       and self.sheet.source == sheet_editor.sm.origin(self.doc) and self.sheet.export.isEnabled()
-                       else "Open an editable sheet first.")),
+            ("Practice bars", "sheet score repeat loop section measures passage excerpt print export bars pdf musicxml",
+             "play", editor.practice, printable),
+            ("Hide lyrics above the sheet" if self.sheet.guide.isVisible() else "Show lyrics above the sheet",
+             "follow words singer guide playing band practice karaoke caption", "sheet",
+             lambda: self.sheet.enable_guide(self.sheet.guide.isHidden()),
+             editable or ("" if self.playbackCues().is_file() else "Import or generate timed lyrics first.")),
+            ("Export edited sheet", "pdf save midi musicxml", "save", editor.export.click, printable),
             ("Project files", "exports pdf midi mp3 folder", "files", self.showFiles, project),
             ("Open project folder", "files directory explorer", "open", self.openDir.click, project),
             ("Transcription settings", "new project transcribe again workflow piano instrument song stems separate",
              "again", self.setupProject, busy or ("" if self.source else "Open an audio or MIDI file first.")),
-            ("Manage models", "install setup download missing packs repair verify", "models", self.openModels, busy),
+            ("Manage models", "install setup download missing packs repair verify remove uninstall disk storage", "models", self.openModels, busy),
             ("Check for updates", "install new version releases github", "again", self.checkUpdates, busy),
             ("Settings", "display preferences gpu cpu graphics card processor compute clean vocals for lyrics separator accessibility accessible larger text size contrast startup", "mix", self.preferences, ""),
             ("Help and shortcuts", "guide keys instructions about license", "help", self.showHelp, ""),
         ]
+        band_index = self.docBox.findText("Band arrangement")
+        if self.result and band_index >= 0:
+            def open_band():
+                with QSignalBlocker(self.docBox):
+                    self.docBox.setCurrentIndex(band_index)
+                self.view.setCurrentIndex(1)
+                self.changeDoc()
+                self.workspaceLayout()
+
+            band = "" if not editable and canvas.band else "Open the band arrangement first."
+            keyboard = band or ("" if canvas.part in ("piano", "other") else "Select Keys or Piano first.")
+            split = not keyboard and canvas.map.split
+            actions.extend([
+                ("Band arrangement", "sheet music full score instruments", "sheet", open_band, busy),
+                ("Band sheet detail", "simplify simple essentials clutter fewer notes main notes all notes",
+                 "sheet", editor.detail.showPopup, band),
+                ("Choose band parts", "sheet instruments solo isolate show hide guitar bass drums keys piano",
+                 "sheet", lambda: editor.choose_parts(editor.part.findData("pick")), band),
+                ("Show keyboard on one staff" if split else "Show keyboard on two staves",
+                 "sheet piano keys split treble bass clef grand staff", "sheet",
+                 lambda: editor.split_keys(not split), keyboard),
+            ])
         if self.demoFile.is_file():
             actions.append(("Try the demo", "example tutorial daybreak", "play", self.openDemo,
                             busy or ("Clear queued files first." if self.queue else "")))
@@ -2330,31 +2503,40 @@ class Studio(QMainWindow):
         if self.job:
             return
         self.refresh()
+        projects = project_files.discover(self.out, self.history)
         d = QDialog(self)
         d.setWindowTitle("Open a project")
         d.resize(660, min(480, self.screen().availableGeometry().height() - 55))
         b = box(d, pad=18)
-        b.addWidget(label("Recent projects", "head"))
-        search = ui.search_field("Find a project…")
+        b.addWidget(label("Projects", "head"))
+        search = ui.search_field("Find a project by name or folder…")
         b.addWidget(search)
         lst = QListWidget()
-        lst.setAccessibleName("Recent projects")
+        lst.setAccessibleName("Saved projects, most recently opened first")
         b.addWidget(lst, 1)
-        for folder in self.history:
-            item = QListWidgetItem(ui.icon("history"), Path(folder).name)
-            item.setToolTip(folder)
+        for folder in projects:
+            item = QListWidgetItem(ui.icon("history" if str(folder) in self.history else "open"), folder.name)
+            item.setToolTip(str(folder))
+            item.setData(Qt.ItemDataRole.UserRole, str(folder))
             lst.addItem(item)
         hint = label("", "sub", True)
         b.addWidget(hint)
         open_btn = button("Open project", d.accept, "primary")
         open_btn.setDefault(True)
 
+        def selection():
+            item = lst.currentItem()
+            if item and not item.isHidden():
+                hint.setText(item.toolTip())
+
         def filter_projects(text):
-            available = ui.filter_list(lst, text)
+            available = ui.filter_list(lst, text, include_path=True)
             open_btn.setEnabled(available)
-            hint.setText("No matching projects." if self.history else
-                         "No recent projects. Choose a folder that contains Session.json.")
-            hint.setVisible(not available)
+            if available:
+                selection()
+            else:
+                hint.setText("No matching projects." if projects else
+                             "Choose a project folder that contains Session.json.")
 
         def browse():
             folder = QFileDialog.getExistingDirectory(d, "Choose a folder containing Session.json", str(self.out))
@@ -2364,11 +2546,13 @@ class Studio(QMainWindow):
 
         b.addLayout(row(button("Browse folders…", browse, "ghost"), None, button("Cancel", d.reject, "quiet"), open_btn))
         lst.itemActivated.connect(d.accept)
+        lst.currentRowChanged.connect(selection)
+        ui.search_navigation(search, lst)
         search.textChanged.connect(filter_projects)
         filter_projects("")
         search.setFocus()
-        if d.exec() and lst.currentRow() >= 0:
-            self.restore(self.history[lst.currentRow()])
+        if d.exec() and lst.currentItem() and not lst.currentItem().isHidden():
+            self.restore(lst.currentItem().data(Qt.ItemDataRole.UserRole))
         d.deleteLater()
 
     def locateOriginal(self, parent=None, *, comparison=False):
@@ -2439,15 +2623,31 @@ class Studio(QMainWindow):
         self.message("Original linked   ·   " + found.name)
         return found
 
-    def restore(self, folder):
+    def restore(self, folder, *, from_job=False):
         if self.job:
-            return
-        folder = Path(folder)
+            return False
+        folder = Path(folder).absolute()
+        if folder.is_file() and folder.name.casefold() == "session.json":
+            folder = folder.parent
         try:
-            data = json.loads((folder / "Session.json").read_text())
-            o = data["options"]
-            if o["mode"] not in MODES:
-                raise ValueError("Unknown workflow")
+            data, o = project_files.read_session(folder, MODES)
+            for name, (_, widget, _) in self.fields.items():
+                if name in o and isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+                    project_files.check_number(name, o[name], isinstance(widget, QSpinBox))
+            if self.queue and not from_job and QMessageBox.question(
+                self, "Open a project?", "Clear the waiting files and open this project? "
+                "The recordings on disk stay unchanged.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            ) != QMessageBox.StandardButton.Yes:
+                return False
+            if not self.sheet.ensure_saved():
+                return False
+            if self.result != folder:
+                self.sheet.discard_view()
+            if not from_job and self.queue:
+                self.queue.clear()
+                self.countQueue()
             self.resetOptions()
             self.source = Path(o["source"])
             self.last = data
@@ -2479,7 +2679,7 @@ class Studio(QMainWindow):
                 "Session unavailable",
                 "Choose a folder containing a Scorework Session.json file.\n" + str(e),
             )
-            return
+            return False
         self.history = [str(folder)] + [p for p in self.history if p != str(folder)]
         self.refresh()
         tracks = (
@@ -2622,6 +2822,9 @@ class Studio(QMainWindow):
         if report:
             source = report.get("lyrics_source", "Automatic")
             details.append(source if source in ("Audio only","Instrumental") else source+" lyrics")
+            takes = report.get("vocal_takes")
+            if isinstance(takes, dict) and takes.get("checked"):
+                details.append(f'{takes["checked"]} sung lines checked · {takes.get("alternate", 0)} retaken')
         if stereo:
             details.append("Full stereo")
             gaps = (report.get("cue_recovery") or {}).get("review_ranges", [])
@@ -2633,6 +2836,7 @@ class Studio(QMainWindow):
         self.message("Saved   ·   " + str(folder.name))
         if data.get("warnings"):
             self.message("Partial export   ·   " + "  ".join(data["warnings"]))
+        return True
 
     def openMixReport(self):
         take = stem_audio.generated(self.result) if self.result else None
@@ -2784,8 +2988,13 @@ class Studio(QMainWindow):
         dialog = QDialog(editor or self)
         dialog.setWindowTitle("Generate music")
         dialog.setMinimumWidth(504)
-        dialog.resize(546, min(535, self.screen().availableGeometry().height() - 55))
-        layout = box(dialog, pad=20, gap=9)
+        dialog.resize(576, min(661, self.screen().availableGeometry().height() - 55))
+        dialog.setProperty("scrollableBody", True)
+        shell = box(dialog, gap=0)
+        form = QWidget()
+        scroll = ui.scroll(form)
+        shell.addWidget(scroll, 1)
+        layout = box(form, pad=18, gap=8)
         if not for_vocals:
             layout.addWidget(label("Generate music", "head"))
         layout.addWidget(label(
@@ -2819,7 +3028,7 @@ class Studio(QMainWindow):
                 explain()
 
         supply = button("Provide lyrics…", provide, "small",
-                        "Correct recognized words from pasted lyrics or TXT or LRC before rendering")
+                        "Correct recognized words from pasted lyrics, text or subtitles before rendering")
         layout.addLayout(row(lyrics_title, None, supply))
         choice = combo([])
         choice.setAccessibleName("English lyrics")
@@ -2855,6 +3064,9 @@ class Studio(QMainWindow):
         self.conversionOptions(singer)
         self.restoreHybrid(singer,previous)
         layout.addWidget(singer)
+        compare = QCheckBox("Try a second take for unclear words")
+        compare.setToolTip("The local lyric reader checks each lead line. A second take keeps the same notes and timing. Uses extra time and disk space.")
+        layout.addWidget(compare)
         keep = QCheckBox("Save the six separated tracks for vocal editing")
         keep.setChecked(for_vocals)
         keep.setEnabled(not for_vocals)
@@ -2862,11 +3074,14 @@ class Studio(QMainWindow):
         layout.addWidget(keep)
         note = label("", "callout", True)
         layout.addWidget(note)
-        needs = label("", "purple", True)
-        layout.addWidget(needs)
         layout.addStretch()
+        shell.addWidget(ui.rule())
+        footer = box(pad=14, gap=8)
+        shell.addLayout(footer)
+        needs = label("", "purple", True)
+        footer.addWidget(needs)
         submit = button("Generate", lambda: submit_request(), "primary")
-        layout.addLayout(row(None,button("Cancel",dialog.reject,"quiet"),submit))
+        footer.addLayout(row(None,button("Cancel",dialog.reject,"quiet"),submit))
         self.setupInfo["models"] = model_store.inventory(APP)
 
         def options():
@@ -2882,6 +3097,7 @@ class Studio(QMainWindow):
                          choice.currentData() in ("fresh", "automatic", "latest") else {})
             return dict(mode="Generate", session=str(self.result),
                         **reference,
+                        compare_takes=compare.isChecked() and not compare.isHidden(),
                         source=str(self.source), lyrics=choice.currentData()!="off",
                         fresh_lyrics=choice.currentData()=="fresh", automatic_words=choice.currentData()=="automatic",
                         saved_words=choice.currentData()=="saved",
@@ -2912,6 +3128,7 @@ class Studio(QMainWindow):
             singing = single or (mode=="notes" and choice.currentData()!="off")
             for widget in (singer, singer_title):
                 widget.setVisible(singing)
+            compare.setVisible(mode == "notes" and singing and singer.currentData() in vocal_takes.SINGERS)
             request = options()
             required = setup_check.needs(request, self.setupInfo, has_stems=stem_audio.complete(self.result))
             recommended = setup_check.recommended(request, self.setupInfo)
@@ -2949,6 +3166,8 @@ class Studio(QMainWindow):
                 "studio":"Use the studio singer without a voice reference."
             }
             text = messages[singer.currentData()] if singing else "Render the instruments without singing."
+            if request.get("compare_takes"):
+                text += " The lyric reader checks the singing and retries unclear lines. This takes longer."
             if single:
                 text = "Keep the latest lyrics and band. " + text
             if prepare_tracks:
@@ -2969,6 +3188,7 @@ class Studio(QMainWindow):
 
         for field in (plan, singer, choice):
             field.currentIndexChanged.connect(explain)
+        compare.toggled.connect(explain)
         explain()
         plan.setFocus()
         if ui.present(dialog, "Generate music") and hasattr(dialog, "request"):
@@ -3064,6 +3284,68 @@ class Studio(QMainWindow):
             return latest/"Lyrics.lrc"
         return self.result/"Lyrics.lrc"
 
+    def playbackCues(self):
+        current = Path(self.player.track.currentData() or "")
+        if current.name.startswith("Lyric edit ") and current.with_suffix(".lrc").is_file():
+            return current.with_suffix(".lrc")
+        return self.cueSource()
+
+    def refreshLyricGuide(self):
+        sheet = self.sheet
+        if (not self.result or sheet.session != self.result or not sheet.canvas
+                or not self.config.value("sheet/lyricGuide", False, type=bool)):
+            sheet.guide.reset()
+            return
+        path = self.playbackCues()
+        details = lyric_guide.timings(path)
+        sheet.guide.set_lines(mixer_cues(path, details=details), details)
+        sheet.play_tick()
+
+    def line_sources(self, latest, *, automatic=True, paths_only=False):
+        track = self.player.track.currentData()
+        paths = (
+            Path(self.source) if self.source else None, self.result/"vocals.flac",
+            latest/"Singing.flac" if latest else None,
+            latest/stem_audio.GENERATED_MIX if latest else None,
+            Path(track) if track else None,
+        )
+        return list(LineAudio.sources(*paths)) if paths_only else LineAudio(*paths, automatic=automatic)
+
+    def syncSheetLyrics(self, text):
+        """Refresh only this project's working lead sheets, never a previous take."""
+        if self.result and self.sheet.session == self.result and self.cueSource().is_file():
+            self.sheet.review_btn.setText("Lyrics")
+            self.sheet.review_btn.show()
+            self.refreshLyricGuide()
+        synced = []
+        problems = []
+        protected = 0
+        current = sheet_editor.sm.origin(self.doc)
+        for source in sheet_editor.sheet_lyrics.sources(self.result):
+            try:
+                _, skipped = self.sheet.sync_lyrics(self.result, source, text)
+                protected += skipped
+                synced.append(source)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError) as exc:
+                problems.append(f"{source.stem} could not sync. {exc}")
+        if current in synced and self.viewer.currentWidget() == self.scroll:
+            # Original PDF is a fixed transcription. Show the new words now,
+            # without changing the user's preferred view for other projects.
+            self.changeDoc(showDraft=True)
+        if problems:
+            return "   ·   " + " ".join(problems)
+        if not synced:
+            return ""
+        if protected:
+            return "   ·   Sheet updated. Kept manual edits on " + str(protected) + (" note." if protected == 1 else " notes.")
+        return "   ·   " + ("Lead sheets updated" if len(synced) > 1 else "Lead sheet updated")
+
+    def syncRenderedLyrics(self, path):
+        try:
+            return self.syncSheetLyrics(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            return "   ·   Could not read the lyrics for the sheet. " + str(exc)
+
     def sheetToVocals(self, include_pitch=False,include_timing=False):
         if not self.result or self.job or not self.sheet.canvas or not self.sheet.source:return
         latest=stem_audio.generated(self.result)
@@ -3148,7 +3430,7 @@ class Studio(QMainWindow):
         layout.addLayout(top)
         subtitle = label("", "sub" if can_mix else "callout", True)
         if can_mix:
-            subtitle.setText("Select a word in Edit line to change its pronunciation. Select several lines to merge them.")
+            subtitle.setText("Select a word in Edit line to change its pronunciation. Select several lines to move or merge them.")
         elif can_render:
             subtitle.setText("This performance needs the separated tracks for vocal editing. "
                              "Prepare tracks saves missing parts from the original recording and keeps existing files.")
@@ -3160,9 +3442,12 @@ class Studio(QMainWindow):
         editor.setAccessibleName("Timed lyric lines")
         editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         path=self.result/"Vocal cues.lrc"
+        has_sheet = (self.result/"Lead sheet.abc").is_file() or bool(latest and (latest/"Vocal lead sheet.abc").is_file())
+        save_hint = "Save lyrics updates the timed words and the editable lead sheet." if has_sheet else "Save lyrics keeps the timed words."
         source=self.cueSource()
-        if source.is_file():editor.setPlainText(source.read_text(errors="replace"))
-        reference = (latest/"Lyrics.lrc").read_text(errors="replace") if can_render else editor.toPlainText()
+        if source.is_file():
+            editor.setPlainText(source.read_text(encoding="utf-8-sig", errors="replace"))
+        reference = (latest/"Lyrics.lrc").read_text(encoding="utf-8-sig", errors="replace") if can_render else editor.toPlainText()
         lines = dialog.lines = LyricLines(editor, reference)
         if at is not None:
             lines.select_time(at)
@@ -3177,8 +3462,8 @@ class Studio(QMainWindow):
             confirm = QMessageBox(dialog)
             confirm.setWindowTitle("Unsaved lyrics")
             confirm.setText("Save your lyric changes before closing?")
-            confirm.setInformativeText("Save lyrics keeps the timed words. To change the audio, keep editing and choose Render changes."
-                                       if can_mix and not new_timing() else "You can save the timed words without changing the audio.")
+            confirm.setInformativeText(save_hint + (" To change the audio, keep editing and choose Render changes."
+                                       if can_mix and not new_timing() else " Audio stays unchanged."))
             discard = confirm.addButton("Discard changes", QMessageBox.ButtonRole.DestructiveRole)
             keep = confirm.addButton("Keep editing", QMessageBox.ButtonRole.RejectRole)
             save_text = confirm.addButton("Save lyrics", QMessageBox.ButtonRole.AcceptRole)
@@ -3242,13 +3527,13 @@ class Studio(QMainWindow):
             if merge and first == last:
                 first, last = draft.neighboring_pair(first)
             session = PhraseEditor(dialog, draft, first, last, merge=merge, player=self.player,
-                                   voice=self.result/"vocals.flac", review=False)
+                                   voice=self.result/"vocals.flac", review=False, selected=selected)
             try:
                 if session.exec() != QDialog.DialogCode.Accepted:
                     return
                 after, count, index = draft.result()
                 if count:
-                    updateWords(after, index)
+                    updateWords(after, session.index if len(session.moving) > 1 else index)
                     notice.setText("Updated lyrics. Ctrl+Z to undo.")
             finally:
                 session.deleteLater()
@@ -3260,7 +3545,7 @@ class Studio(QMainWindow):
                 return
             stopLine()
             diff=word_dialog.compare(dialog,editor.toPlainText(),backend=self.backend.currentData(),voice=self.result/"vocals.flac",
-                interpreter=PY,app=APP,player=self.player)
+                interpreter=PY,app=APP,player=self.player,tracks=self.line_sources(latest,paths_only=True))
             self.lastReference = dialog.lyricReference
             self.lastLyricChoices = dialog.lyricChoices
             if diff:
@@ -3269,7 +3554,7 @@ class Studio(QMainWindow):
                 if n and new_timing():
                     notice.setText("Updated lyrics and timing. Ctrl+Z to undo.")
                 elif n:
-                    notice.setText(f"Applied {n} lyric correction{'s' if n!=1 else ''}. Ctrl+Z undoes the batch. Save lyrics keeps the text without changing audio.")
+                    notice.setText(f"Applied {n} lyric correction{'s' if n!=1 else ''}. Ctrl+Z to undo. " + save_hint)
                 else:
                     notice.setText(f"Line {index+1} selected. Use Play line to listen.")
         toolbar = row()
@@ -3280,59 +3565,79 @@ class Studio(QMainWindow):
         layout.addWidget(lines.stack, 1)
         notice=label("","green",True)
         notice.setAccessibleName("Vocal edit status")
+        notice.setTextFormat(Qt.TextFormat.PlainText)
         def loadFile():
-            raw,_=QFileDialog.getOpenFileName(dialog,"Import timed lyrics",str(self.result),"Timed lyrics (*.lrc)")
+            raw,_=QFileDialog.getOpenFileName(
+                dialog, "Import timed lyrics", str(self.result),
+                "Timed lyrics (*.lrc *.srt *.vtt *.LRC *.SRT *.VTT);;All files (*)"
+            )
             if raw:
                 try:
-                    lines.change_document(Path(raw).read_text(encoding="utf-8-sig",errors="replace"))
-                    notice.setText("Imported timed lyrics. Save lyrics to use them for a new performance.")
+                    imported = load_timed(raw)
+                    stopLine()
+                    lines.change_document(imported)
+                    notice.setText("Imported words and times. Ctrl+Z to undo. Save lyrics to update the sheet.")
                     return True
-                except OSError as exc:
+                except (OSError, ValueError) as exc:
                     notice.setText("Could not read the file. " + str(exc))
-        menu.addAction("Import timed lyrics (.lrc)…", loadFile)
+        menu.addAction("Import timed lyrics…", loadFile).setToolTip(
+            "Use the words and timestamps from LRC, SRT or WebVTT"
+        )
+        def exportFile():
+            title = self.source.stem if self.source else self.result.name
+            message = export_copy(
+                dialog, editor.toPlainText(), self.result / (title + " - lyrics"), self.player.length,
+                (source, path, self.result / "Lyrics.lrc", latest / "Lyrics.lrc" if latest else None),
+            )
+            if message:
+                notice.setText(message)
+        menu.addAction("Export lyrics…", exportFile).setToolTip(
+            "Save the current words as a separate LRC, SRT, WebVTT or plain text file"
+        )
         menu.addAction("Match lyrics…", compareWords)
+        lineAudio = self.line_sources(latest)
         lineTimer = QTimer(dialog)
-        lineTimer.setInterval(55)
+        lineTimer.setInterval(70)
         def stopLine():
             lineTimer.stop()
             self.player.pause()
             playLine.setText("Play line")
         def stopAtEnd():
-            if not self.player.run or self.player.pos >= lineTimer.property("stopAt"):
+            if not self.player.run:
                 stopLine()
         lineTimer.timeout.connect(stopAtEnd)
+        def audition(start, end):
+            stopLine()
+            if not self.player.playRange(lineAudio.currentData(), start, end):
+                notice.setText("Choose a timed line with audio to play.")
+                return
+            lineTimer.setProperty("range", [start, end])
+            lineTimer.start()
+            playLine.setText("Stop line")
+        def replaySource():
+            if lineTimer.isActive():
+                audition(*lineTimer.property("range"))
+        lineAudio.activated.connect(replaySource)
         def listen():
             if lineTimer.isActive():
                 stopLine()
                 return
-            cue=editor.textCursor().block().text()
-            m=re.match(r"^\[(\d+):(\d+(?:\.\d+)?)\]",cue.strip())
-            if not m or not self.player.length:
+            span = word_edits.audition_span(editor.toPlainText(), editor.textCursor().blockNumber())
+            if span is None:
                 notice.setText("Choose a timed line first.")
                 return
-            self.player.seek(min(1,max(0,int(m[1])*60+float(m[2])-.18)/self.player.length))
-            if not self.player.run:self.player.toggle()
-            block = editor.textCursor().block().next()
-            end = self.player.length
-            while block.isValid():
-                stamp = re.match(r"^\[(\d+):(\d+(?:\.\d+)?)\]", block.text().strip())
-                if stamp:
-                    end = 60*int(stamp[1]) + float(stamp[2])
-                    break
-                block = block.next()
-            lineTimer.setProperty("stopAt", end)
-            lineTimer.start()
-            playLine.setText("Stop line")
+            audition(span[0], sum(span))
         playLine = ui.decorate(button("Play line", listen, "ghost",
-                                     "Hear the selected line on the current playback track"), "play")
+                                     "Hear the selected line on the chosen track"), "play")
         toolbar.addWidget(playLine)
+        toolbar.addWidget(lineAudio)
         toolbar.addWidget(findButton)
         matchButton = button("Match lyrics…", compareWords, "ghost",
-                             "Paste known lyrics or open TXT or LRC to correct the lead words automatically")
+                             "Paste known lyrics or open TXT, LRC, SRT or WebVTT to correct lead words")
         toolbar.addWidget(matchButton)
         toolbar.addStretch()
         dialog.finished.connect(stopLine)
-        defaultNotice = "Save lyrics updates text only. Render changes creates a new mix." if can_mix else ""
+        defaultNotice = save_hint + (" Render changes creates a new mix." if can_mix else "")
         notice.setText(defaultNotice)
         editor.textChanged.connect(lambda:notice.setText(defaultNotice))
         def save(close=True):
@@ -3352,7 +3657,7 @@ class Studio(QMainWindow):
                     notice.setText(f"Check the time and order on line {i}.")
                     return
                 last=t
-                count+=bool(re.search("[a-zA-Z]",match[3]))
+                count+=bool(re.search(r"[a-zA-Z]|(?<!\d)\d{1,12}(?!\d)",match[3]))
             if not count:
                 notice.setText("Add at least one timed English line.")
                 return
@@ -3362,42 +3667,19 @@ class Studio(QMainWindow):
                 notice.setText("Could not save the vocal cues.")
                 return
             self.song_options["lyrics"].setChecked(True)
-            self.message("Lyrics saved   ·   Audio is unchanged. Choose Generate music to sing them.")
+            self.message("Lyrics saved" + self.syncSheetLyrics(text) + "   ·   Audio unchanged")
             editor.document().setModified(False)
             if close:
                 dialog.accept()
             return True
-        latest=stem_audio.generated(self.result)
-        if latest:
-            try:
-                info=json.loads((latest/"Performance.json").read_text())
-                stats=info.get("cue_recovery",{})
-                checks=[(a,b,"Possible gap") for a,b in stats.get("review_ranges",[])]
-                checks.extend((a,b,"Recovered words") for a,b in stats.get("estimated_ranges",[]))
-                checks.extend((a,b,"Second transcript") for a,b in stats.get("second_reader_ranges",[]))
-                checks.extend((a,b,"Possible held note") for a,b in stats.get("sustained_ranges",[]))
-                if checks:
-                    row_gaps=QComboBox()
-                    row_gaps.setAccessibleName("Review suggested lyric intervals")
-                    row_gaps.addItem("Check flagged lines", None)
-                    def timestamp(t):
-                        return f"{int(t)//60}:{int(t)%60:02}"
-                    for a,b,reason in sorted(checks):
-                        row_gaps.addItem(f"{timestamp(a)} – {timestamp(b)}  ·  {reason}", a)
-                    def seek_gap():
-                        pos=row_gaps.currentData()
-                        if pos is not None and self.player.length:
-                            self.player.seek(min(1,max(0,pos-.3)/self.player.length))
-                            if not self.player.run:self.player.toggle()
-                    row_gaps.activated.connect(seek_gap)
-                    row_gaps.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-                    row_gaps.setMinimumContentsLength(15)
-                    row_gaps.setMaximumWidth(245)
-                    instructions.addWidget(row_gaps)
-            except (OSError, ValueError, TypeError, AttributeError):
-                pass
+        checks = LyricChecks(dialog.editorPage, lines, self.result, latest)
+        instructions.addWidget(checks)
+        def replay_check(start, end):
+            lineAudio.automatic(sung=checks.checks_singing(), check=True)
+            audition(max(0, start - 0.35), end + 0.4)
+        checks.audition.connect(replay_check)
         if can_mix:
-            base=(latest/"Lyrics.lrc").read_text()
+            base=(latest/"Lyrics.lrc").read_text(encoding="utf-8-sig")
             keepSource=None
             explicitEdit=False
             pitchChanges=[]
@@ -3440,7 +3722,7 @@ class Studio(QMainWindow):
                         path=word_edits.by_name(self.result,name)
                         meta=json.loads(path.with_suffix(".json").read_text())
                         if meta.get("base")!=latest.name:continue
-                        text=meta.get("editor_text") or path.with_suffix(".lrc").read_text()
+                        text=meta.get("editor_text") or path.with_suffix(".lrc").read_text(encoding="utf-8-sig")
                         canKeep=meta.get("lead_mode")=="word_studio" and not meta.get("original_recording",True)
                         loaded=[p for p in meta.get("changes",[]) if not p.get("pitch_only")]
                         reviewed.clear()
@@ -3693,7 +3975,7 @@ class Studio(QMainWindow):
                     punchBtn.setToolTip("Use the new timing in a separate performance. Review the settings before generating.")
                 else:
                     punchBtn.setText("Render changes")
-                    punchBtn.setToolTip("Save a separate mix. The original recording stays unchanged.")
+                    punchBtn.setToolTip("Save a separate mix and update the editable lead sheet." if has_sheet else "Save a separate mix. The original recording stays unchanged.")
                 for control in (recordings, reviewBtn):
                     control.setEnabled(not changed)
                 if changed:
@@ -3750,7 +4032,7 @@ class Studio(QMainWindow):
             layout.addWidget(voicePanel)
             layout.addWidget(helpText)
         saveBtn = button("Save lyrics", save, "ghost",
-                         "Save a timed text file and close the editor. Audio stays unchanged.   ·   Ctrl+S")
+                         save_hint + " Audio stays unchanged.   ·   Ctrl+S")
         shortcut = QShortcut(QKeySequence("Ctrl+S"), dialog.main,
                              activated=lambda: saveBtn.click() if saveBtn.isVisible() else None)
         shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -3823,6 +4105,8 @@ class Studio(QMainWindow):
             guide.addStretch()
             layout.addWidget(welcome, 1)
             hidden = (subtitle, lines.toggle, tools, findButton, matchButton, playLine, lines.stack, saveBtn)
+            if not lineAudio.isHidden():
+                hidden += (lineAudio,)
             for control in hidden:
                 control.hide()
             searchRow.setEnabled(False)
@@ -3860,7 +4144,7 @@ class Studio(QMainWindow):
             else:
                 notice.setText(f"{n} lead word{'s' if n!=1 else ''} from the sheet.{warning} Timing and preview before rendering. The singer follows the recorded melody.")
         if text_only:
-            notice.setText("Text only. Audio tools will ask before installing models." if lines.lines else
+            notice.setText((save_hint if has_sheet else "Text only. Audio tools will ask before installing models.") if lines.lines else
                            "Import timed lyrics from More tools or enter a line like [00:01.00]Hello.")
         if match:
             QTimer.singleShot(0,lambda:compareWords() if dialog.isVisible() else None)
@@ -3875,52 +4159,121 @@ class Studio(QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
+    def findInProject(self):
+        if self.view.currentIndex() == 1 and self.viewer.currentIndex() == 1:
+            self.fileFilter.setFocus()
+            self.fileFilter.selectAll()
+        elif self.result and self.cueSource().is_file():
+            self.showLyrics()
+        elif not self.job:
+            self.openHistory()
+
+    def lyricSheetIndex(self):
+        sources = sheet_editor.sheet_lyrics.sources(self.result)
+        current = sheet_editor.sm.origin(self.doc)
+        if current in sources:
+            return self.docBox.currentIndex()
+        for path in reversed(sources):
+            index = self.docBox.findData(str(path.with_suffix(".pdf")))
+            if index >= 0:
+                return index
+        return -1
+
+    def showLyricOnSheet(self, start, end):
+        index = self.lyricSheetIndex()
+        if index < 0 or not self.sheet.ensure_saved():
+            return
+        self.view.setCurrentIndex(1)
+        with QSignalBlocker(self.docBox):
+            self.docBox.setCurrentIndex(index)
+        self.changeDoc(showDraft=True)
+        if self.viewer.currentWidget() == self.sheet:
+            self.sheet.show_lyric(start, end)
+        self.workspaceLayout()
+
     def showLyrics(self):
         if not self.result:
             return
+        project = self.result
         dialog = QDialog(self)
         dialog.setWindowTitle("Listen to lyrics")
         dialog.resize(640, min(520, self.screen().availableGeometry().height() - 55))
         layout = box(dialog, pad=18)
         layout.addLayout(row(label("Listen to lyrics", "head"), None, playback.VolumeControl()))
-        layout.addWidget(label(
-            "Select a line and press Enter to play from there. Recognition and timing are estimates.",
-            "sub", True))
+        follow = QCheckBox("Follow playback")
+        follow.setChecked(True)
+        follow.setToolTip("Keep the current lyric in view. Selecting another line pauses following.")
+        repeat = QCheckBox("Repeat line")
+        repeat.setToolTip("Press Play to repeat the selected line until you pause or close this window.")
+        layout.addLayout(row(label("↑ ↓  Choose a line   ·   Enter  Play", "sub"),
+                             None, follow, repeat))
         search = ui.search_field("Find a lyric…")
-        layout.addWidget(search)
-        lines = QListWidget()
-        lines.setAccessibleName("Lyrics by playback time")
-        lines.setTextElideMode(Qt.TextElideMode.ElideRight)
+        show_sheet = button("Show on sheet", lambda: dialog.done(3), "ghost",
+                            "Go to this line and select its lyric notes on the lead sheet")
+        show_sheet.setVisible(self.lyricSheetIndex() >= 0)
+        layout.addLayout(row((search, 1), show_sheet))
+        source = self.playbackCues()
+        cues = mixer_cues(source)
+        lines = ListeningLines(cues, lambda seconds: time_text(round(seconds * 1000)))
         layout.addWidget(lines, 1)
-        current = Path(self.player.track.currentData() or "")
-        if current.name.startswith("Lyric edit ") and current.with_suffix(".lrc").is_file():
-            source = current.with_suffix(".lrc")
-        else:
-            source = self.cueSource()
-        for seconds, words in mixer_cues(source):
-            if not words.strip():
-                continue
-            item = QListWidgetItem(clock(seconds) + "     " + words)
-            item.setData(Qt.ItemDataRole.UserRole, seconds)
-            item.setToolTip(words)
-            lines.addItem(item)
 
         status = label("", "sub", True)
-        layout.addWidget(status)
+        audio = self.line_sources(stem_audio.generated(project), automatic=False)
+        # A lead-sheet render can have its own score clock. Its loop stays
+        # on that track so the player always shows the correct time.
+        compare = (self.sheet.clock_for_track() == "audio"
+                   and audio.currentIndex() >= 0 and audio.count() > 1)
+        audio.hide()
+        repeat_label = label("Repeat using", "sub")
+        repeat_label.setBuddy(audio)
+        repeat_label.hide()
+        save_line = button("Save clip…", lambda: save_audio(), "small",
+                           "Save one pass of this line as WAV at normal speed (Ctrl+S)")
+        save_line.hide()
+        layout.addLayout(row((status, 1), repeat_label, audio, save_line))
 
-        def selected_time():
-            item = lines.currentItem()
-            if item and not item.isHidden():
-                return item.data(Qt.ItemDataRole.UserRole)
+        def playhead():
+            return self.sheet.reclock(self.player.pos, self.sheet.clock_for_track(), "audio")
+
+        def stop_repeat():
+            if self.player.run and self.player.run.property("rangeOwner") == "lyrics":
+                self.player.pause()
+
+        def line_clip(seconds):
+            use_other = repeat.isChecked() and compare
+            track = audio.currentData() if use_other else self.player.track.currentData()
+            mode = self.sheet.clock_for_track(track)
+            end = lines.next_time(seconds)
+            position = self.sheet.reclock(seconds, "audio", mode)
+            stop = self.sheet.reclock(end if end is not None else seconds + 5.0, "audio", mode)
+            return track, max(0, position - .12), min(self.player.length, stop)
+
+        def save_audio():
+            seconds = lines.selected_time()
+            if seconds is None:
+                return
+            stamp = time_text(round(seconds * 1000)).replace(":", "-")
+            saved = playback.save_excerpt(dialog, *line_clip(seconds), project, f"Line {stamp}")
+            if saved:
+                status.setText(saved)
 
         def listen():
-            seconds = selected_time()
+            seconds = lines.selected_time()
             if seconds is None:
                 return
             if not self.player.length:
                 status.setText("Choose a playable audio track in the project first.")
                 return
-            self.player.seek(min(1, max(0, seconds - .25) / self.player.length))
+            mode = self.sheet.clock_for_track()
+            position = self.sheet.reclock(seconds, "audio", mode)
+            if position >= self.player.length:
+                status.setText("This line is outside the selected track.")
+                return
+            if repeat.isChecked():
+                if not self.player.playRange(*line_clip(seconds), repeat=True, owner="lyrics"):
+                    status.setText("This line is outside the selected track.")
+                return
+            self.player.seek(min(1, max(0, position - .25) / self.player.length))
             if not self.player.run:
                 self.player.toggle()
 
@@ -3928,31 +4281,90 @@ class Studio(QMainWindow):
         edit = ui.decorate(button("Edit vocals", dialog.accept, "ghost"), "mic")
         edit.setVisible(self.vocalsAvailable())
         match = button("Match lyrics…", lambda: dialog.done(2), "ghost",
-                       "Compare the project lyrics with a text or LRC file")
+                           "Compare the project lyrics with TXT, LRC, SRT or WebVTT")
         match.setVisible(self.vocalsAvailable() and self.cueSource().is_file())
         layout.addLayout(row(play, button("Pause", self.player.pause, "ghost"),
                              None, match, edit, button("Close", dialog.reject, "quiet")))
 
-        def search_lines(text):
-            available = ui.filter_list(lines, text)
+        def update_status():
+            available = lines.selected_time() is not None
             play.setEnabled(available)
+            show_sheet.setEnabled(available)
+            save_line.setEnabled(available and bool(self.player.length))
             if available:
-                caption = "Saved lyrics  ·  " if source.name == "Vocal cues.lrc" else ""
-                status.setText(caption + "Playback track  ·  " + (self.player.track.currentText() or "None selected"))
+                if lines.query:
+                    hits = lines.hits
+                    caption = f"Match {hits.index(lines.currentRow()) + 1} of {len(hits)}   ·   "
+                else:
+                    caption = "Saved lyrics  ·  " if source.name == "Vocal cues.lrc" else ""
+                if compare and repeat.isChecked():
+                    status.setText(caption.rstrip(" ·") or time_text(round(lines.selected_time() * 1000)))
+                else:
+                    status.setText(caption + "Playback track  ·  " + (self.player.track.currentText() or "None selected"))
             elif lines.count():
                 status.setText("No matching lyrics. Try a shorter search.")
             else:
                 status.setText("No timed lyrics found. Use Edit vocals to import a timed lyric file.")
 
+        def search_lines(text):
+            stop_repeat()
+            lines.find(text, playhead())
+            follow.setEnabled(not lines.query and not repeat.isChecked())
+            update_status()
+
+        def manual():
+            stop_repeat()
+            if follow.isEnabled():
+                follow.setChecked(False)
+            update_status()
+
+        def sync(force=False):
+            if self.player.run or force:
+                if lines.sync(playhead(), follow.isEnabled() and follow.isChecked(), force=force):
+                    update_status()
+
+        def change_repeat(enabled):
+            stop_repeat()
+            play.setText("Play line" if enabled else "Play from line")
+            follow.setEnabled(not enabled and not lines.query)
+            audio.setVisible(enabled and compare)
+            repeat_label.setVisible(enabled and compare)
+            save_line.setVisible(enabled)
+            update_status()
+
+        def replay():
+            if self.player.run and self.player.run.property("rangeOwner") == "lyrics":
+                listen()
+
+        audio.activated.connect(replay)
+        ui.search_navigation(search, lines)
+        search.setToolTip("Find a line with Ctrl+F. F3 goes to the next match and Shift+F3 goes back.")
+        QShortcut(QKeySequence("Ctrl+F"), dialog,
+                  activated=lambda: (search.setFocus(), search.selectAll()))
+        QShortcut(QKeySequence("Ctrl+S"), dialog, activated=save_audio)
+        QShortcut(QKeySequence("F3"), dialog, activated=lambda: lines.advance(1))
+        QShortcut(QKeySequence("Shift+F3"), dialog, activated=lambda: lines.advance(-1))
+        timer = QTimer(dialog)
+        timer.timeout.connect(sync)
+        timer.start(85)
+        follow.toggled.connect(lambda enabled: sync(True) if enabled else None)
+        repeat.toggled.connect(change_repeat)
         search.textChanged.connect(search_lines)
+        lines.currentRowChanged.connect(manual)
         search.returnPressed.connect(listen)
         lines.itemActivated.connect(listen)
         search_lines("")
         search.setFocus()
         action = dialog.exec()
-        if action and self.vocalsAvailable():
+        timer.stop()
+        stop_repeat()
+        if action == 3 and project == self.result and lines.selected_time() is not None:
             self.player.pause()
-            self.editVocals(at=selected_time(), match=action == 2)
+            start = lines.selected_time()
+            self.showLyricOnSheet(start, lines.next_time(start))
+        elif action and project == self.result and self.vocalsAvailable():
+            self.player.pause()
+            self.editVocals(at=lines.selected_time(), match=action == 2)
         dialog.deleteLater()
 
     def review(self):
@@ -4049,6 +4461,8 @@ class Studio(QMainWindow):
         self.workspaceLayout()
 
     def toggleSheet(self):
+        if not self.sheet.ensure_saved():
+            return
         self.preferEdit = self.viewer.currentWidget() != self.sheet
         self.config.setValue("sheet/editable",self.preferEdit)
         self.changeDoc()
@@ -4125,7 +4539,11 @@ class Studio(QMainWindow):
                 self.showFiles()
             self.message("Could not open the sheet. " + reason)
 
-    def changeDoc(self,*_,forcePDF=False):
+    def changeDoc(self,*_,forcePDF=False,showDraft=False):
+        if not self.sheet.ensure_saved():
+            with QSignalBlocker(self.docBox):
+                self.docBox.setCurrentIndex(self.docBox.findData(self.doc))
+            return
         self.doc = self.docBox.currentData()
         timed = bool(self.result and self.cueSource().is_file())
         self.reviewBtn.setText("Lyrics" if timed else f"Review ({len(self.flags)})")
@@ -4141,7 +4559,7 @@ class Studio(QMainWindow):
         editable = sheet_editor.available(self.doc)
         has_pdf = Path(self.doc).suffix.lower()==".pdf" and Path(self.doc).is_file()
         self.sheetBtn.setVisible(editable and has_pdf)
-        if editable and (self.preferEdit or not has_pdf) and not forcePDF:
+        if editable and (showDraft or self.preferEdit or not has_pdf) and not forcePDF:
             self.viewer.setCurrentWidget(self.sheet)
             self.sheetBtn.setText("Original PDF")
             self.tools.hide()
@@ -4230,8 +4648,8 @@ class Studio(QMainWindow):
         self.render()
 
     def openModels(self, key=None):
-        if self.job:
-            self.message("Finish or cancel the current job before changing model packs.")
+        if self.job or any(work["action"] != "read" for work in self.sheet.work.values()):
+            self.message("Finish the current job or sheet export before changing model packs.")
             return
         dialog = setup_dialog.ModelDialog(self, APP, key if isinstance(key, str) else None)
         dialog.exec()
@@ -4412,18 +4830,29 @@ class Studio(QMainWindow):
             self.message("Cancelled")
             return
         if not code and self.reply.get("result"):
-            self.restore(self.reply["result"])
+            if not self.restore(self.reply["result"], from_job=True):
+                self.message("Result saved. Open it from Projects after checking your sheet edits.")
+                return
             self.lastReference = reference
             if self.reply.get("edit"):
                 self.player.pos=self.reply["start"]
                 self.player.track.setCurrentIndex(self.player.track.findData(self.reply["edit"]))
-                self.message("Lyric edit ready  ·  Choose Compare audio to listen to each change")
+                synced = self.syncRenderedLyrics(Path(self.reply["edit"]).with_suffix(".lrc"))
+                self.message("Lyric edit ready" + synced + "   ·   Choose Compare audio to listen to each change")
             if self.reply.get("generated"):
+                take = Path(self.reply["generated"])
+                synced = ""
+                if (take/"Lyrics.lrc").is_file():
+                    try:
+                        if json.loads((take/"Performance.json").read_bytes()).get("lyrics_source") in ("Reviewed", "Matched"):
+                            synced = self.syncRenderedLyrics(take/"Lyrics.lrc")
+                    except (OSError, ValueError, AttributeError):
+                        pass
                 self.player.track.setCurrentIndex(self.player.track.findData(
                     str(Path(self.reply["generated"]) / stem_audio.GENERATED_MIX)))
                 self.message(("Full stereo ready   ·   FLAC and MP3" if
                     (Path(self.reply["generated"]) / stem_audio.GENERATED_MIX).with_suffix(".mp3").is_file()
-                    else "Performance ready") + "   ·   Choose Compare audio to listen against the original")
+                    else "Performance ready") + synced + "   ·   Choose Compare audio to listen against the original")
             if self.reply.get("warnings"):
                 self.errors.extend(self.reply["warnings"])
         else:
@@ -4433,7 +4862,9 @@ class Studio(QMainWindow):
                 + self.reply.get("error", self.log[-600:] or "Worker exited unexpectedly.")
             )
         if self.queue:
-            self.ready(self.queue.pop(0))
+            if not self.ready(self.queue[0]):
+                return
+            self.queue.pop(0)
             self.countQueue()
             o = dict(self.batch, source=str(self.source), **self.computeOptions())
             o.pop("reuse", None)
@@ -4469,6 +4900,8 @@ class Studio(QMainWindow):
     def prepareUpdate(self):
         if self.job or self.queue:
             return False
+        # The updater has its own blocking message. Keep the restart disabled
+        # until the project draft is safe, without stacking another dialog.
         if self.sheet.unsaved:
             self.sheet.save("Save edits")
         return not self.sheet.unsaved
@@ -4580,6 +5013,7 @@ class Studio(QMainWindow):
             ("Find a tool", "Press Ctrl+K and type a task such as pronunciation, export or mixer. "
              "Choose a result with the arrow keys and press Enter. Unavailable tools explain what to open first."),
             ("Start a project", "Choose Open music (Ctrl+O) or drop audio or piano MIDI onto the window. "
+             "Click the queued count to reorder waiting recordings. Drop a project folder or its Session.json to reopen it. "
              "Choose a task and press Ctrl+Enter to start. Additional files wait in the queue. "
              "Open saved work from Projects (Ctrl+H). Transcribe again creates a separate project."),
             ("Create a piano score", "Choose Piano score and Full mix for solo piano. For a band recording, try the piano track. "
@@ -4593,7 +5027,8 @@ class Studio(QMainWindow):
              "Vulkan separator. Switch it off to use the usual vocal track and keep GPU recognition."),
             ("Change a word", "Open Edit vocals. Select a line and type in Edit line, or use Ctrl+F to find and replace. "
              "Press Enter in the search field to go to the next match or Shift+Enter to go back. "
-             "Play line checks the current audio. Save lyrics writes timed text. Render changes makes a new audio mix. "
+             "Play line checks the current audio. Save lyrics updates the timed text and editable lead sheets. "
+             "Use Sheet music → Export for a new PDF. Render changes makes a new audio mix. "
              "To edit the singing, first generate a take with lyrics and keep all six tracks."),
             ("Choose a pronunciation source", "In Edit vocals, choose Pronunciation. Select the word and keep Auto, record your voice, "
              "import an audio file, choose from the song or generate speech. Ctrl-click two unchanged words to swap them. "
@@ -4612,6 +5047,7 @@ class Studio(QMainWindow):
              "and choose Merge lines. Check the words and time before merging. Split phrase restores the lines in Review. "
              "Use Save and generate to hear a new performance with the new timing."),
             ("Edit sheet music", "Right-click empty space to add a note. Click a blank beat to seek. Select a note and drag to move it. "
+             "Use Sheet tools → Drafts to save or restore a copy. Ctrl+F finds timed lyrics. Show on sheet selects that occurrence. "
              "Drag from empty space to select a group. Right-click for types, lyrics or connections. Hover a note and press Delete to remove it."),
             ("Sheet keyboard controls", "F6 toggles focus mode. On the sheet, press Insert to add a note. "
              "Ctrl+Left or Ctrl+Right selects notes. Add Shift to extend. Enter opens note actions. "
@@ -4626,7 +5062,8 @@ class Studio(QMainWindow):
              "Open folder shows the project on disk. A sheet export saves a separate copy. Review automatic lyrics, rhythms and note assignments by ear."),
             ("Models and installation", "Models checks your system and lists local packs. When a tool needs a pack, review the size and terms, then "
              "choose Install and continue. Clear Include optional models for just the essentials. "
-             "Cancelling leaves your edits in place. SheetSage2 and DuET weights require attribution and noncommercial use."),
+             "Select On disk to find a pack and Remove to free space. Move aside keeps a copy for later. "
+             "SheetSage2 and DuET weights require attribution and noncommercial use."),
             ("Accessibility and startup", "Press Ctrl+, for larger text, higher contrast or startup preferences. "
              "Tab and Shift+Tab move between controls. Use the arrow keys on waveforms to seek, Enter to activate list items and Esc to go back."),
         ]:
@@ -4729,12 +5166,6 @@ class Studio(QMainWindow):
         dialog.exec()
 
     def closeEvent(self, e):
-        if self.sheet.unsaved:
-            self.sheet.save("Save edits")
-            if self.sheet.unsaved and QMessageBox.question(self,"Close Scorework?",
-                    "The sheet draft could not be saved. Discard these changes?",defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
-                e.ignore()
-                return
         if self.job:
             if (
                 QMessageBox.question(
@@ -4744,6 +5175,10 @@ class Studio(QMainWindow):
             ):
                 e.ignore()
                 return
+        if not self.sheet.ensure_saved(closing=True):
+            e.ignore()
+            return
+        if self.job:
             self.stopJob()
             if self.job and not self.job.waitForFinished(4000) and self.job:
                 self.job.kill()
@@ -4802,13 +5237,9 @@ def runStudio(app):
     elif w.history:
         w.restore(w.history[0])
     elif w.out.exists():
-        sessions = sorted(
-            (f for f in w.out.glob("*/Session.json") if not f.parent.name.startswith(".")),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
+        sessions = project_files.discover(w.out)
         if sessions:
-            w.history = [str(f.parent) for f in sessions[:40]]
+            w.history = [str(f) for f in sessions[:40]]
             w.restore(w.history[0])
     return app.exec()
 

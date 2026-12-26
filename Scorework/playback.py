@@ -1,20 +1,81 @@
 """Shared listening volume and local track playback for the Qt desktop."""
 
+import array
 import json
+import math
+import shutil
+import sys
+import wave
 from pathlib import Path
 
 from PyQt6.QtCore import (
-    QEventLoop, QIODevice, QObject, QProcess, QSaveFile, QSettings, QSignalBlocker, Qt, QThread,
-    QTimer, pyqtSignal,
+    QEventLoop, QFile, QIODevice, QObject, QProcess, QSaveFile, QSettings, QSignalBlocker,
+    QTemporaryDir, Qt, QThread, QTimer, pyqtSignal, pyqtSlot,
 )
 from PyQt6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QPushButton, QSlider, QStyle,
+    QApplication, QFileDialog, QHBoxLayout, QLabel, QProgressDialog, QPushButton, QSlider, QStyle,
     QStyleOptionSlider, QWidget,
 )
 
 import platform_support as host
 import studio_ui as ui
 from audio_output import BLOCK, FRAME, Device
+
+
+def waveform_key(path):
+    """A replaced sheet preview can reuse its filename and duration."""
+    decoder = shutil.which(host.media("ffmpeg"))
+    if not decoder:
+        return None  # The waveform cache must not mask missing playback tools.
+    try:
+        info = Path(path).stat()
+    except OSError:
+        return None
+    return (path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, decoder)
+
+
+class WavePeaks:
+    """Summarize streaming mono PCM without retaining a recording in GUI memory."""
+
+    rate = 2000
+    limit = 6400
+
+    def __init__(self):
+        self.bins = []
+        self.pending = b""
+        self.bytes = 0
+        self.span = 2
+
+    def feed(self, chunk):
+        self.bytes += len(chunk)
+        raw = self.pending + chunk
+        offset = 0
+        while len(raw) - offset >= self.span:
+            if len(self.bins) == self.limit:
+                it = iter(self.bins)
+                self.bins = [max(a, b) for a, b in zip(it, it)]
+                self.span *= 2
+            count = min((len(raw) - offset) // self.span, self.limit - len(self.bins))
+            stop = offset + count * self.span
+            values = array.array("h", raw[offset:stop])
+            if sys.byteorder == "big":
+                values.byteswap()
+            step = self.span // 2
+            self.bins.extend(max(map(abs, values[i:i + step])) for i in range(0, len(values), step))
+            offset = stop
+        self.pending = raw[offset:]
+
+    def result(self):
+        if not self.bytes or self.bytes % 2:
+            return None
+        peaks = self.bins.copy()
+        if self.pending:
+            tail = array.array("h", self.pending)
+            if sys.byteorder == "big":
+                tail.byteswap()
+            peaks.append(max(map(abs, tail)))
+        maximum = max(peaks) or 1
+        return self.bytes / (2 * self.rate), tuple((p / maximum) ** 0.65 for p in peaks)
 
 
 def check_original(path, midi):
@@ -82,6 +143,84 @@ def link_original(folder, original, replacement):
     if saved.write(payload) != len(payload) or not saved.commit():
         raise OSError(saved.errorString())
     return data
+
+
+def save_excerpt(parent, source, start, end, folder, label):
+    """Save one pass at source level and tempo, without modifying a project file."""
+    if not source or not Path(source).is_file():
+        return "Choose an available audio track first."
+    if not (0 <= start < end and math.isfinite(end)):
+        return "Choose a passage inside the track."
+    source = Path(source).absolute()
+    stem = f"{label} - {source.stem[:80]}"
+    initial = Path(folder) / (stem + ".wav")
+    i = 1
+    while initial.exists():
+        i += 1
+        initial = Path(folder) / f"{stem} ({i}).wav"
+    picked, _ = QFileDialog.getSaveFileName(
+        parent, "Save audio clip", str(initial), "WAV audio (*.wav)",
+        options=QFileDialog.Option.DontConfirmOverwrite,
+    )
+    if not picked:
+        return ""
+    target = Path(picked)
+    if not target.suffix:
+        target = target.with_suffix(".wav")
+    if target.suffix.lower() != ".wav":
+        return "Choose a WAV filename for the audio clip."
+    if target.exists() or target.is_symlink():
+        return "Choose a new name to keep the existing audio."
+    # Encode on the destination volume. Even a failed or cancelled encode
+    # leaves no partial file at the chosen path. QFile refuses clobbering.
+    temp = QTemporaryDir(str(target.parent / ".scorework-clip-XXXXXX"))
+    if not temp.isValid():
+        return "Cannot create a clip in this folder. Choose a writable location."
+    output = str(Path(temp.path()) / "clip.wav")
+    progress = QProgressDialog("Saving audio clip…", "Cancel", 0, 0, parent)
+    progress.setWindowTitle("Scorework")
+    progress.setWindowModality(Qt.WindowModality.WindowModal)
+    progress.setMinimumDuration(350)
+    progress.setValue(0)
+    loop = QEventLoop()
+    decoder = QProcess()
+    limit = QTimer(loop)
+    limit.setSingleShot(True)
+    limit.timeout.connect(loop.quit)
+    progress.canceled.connect(loop.quit)
+    decoder.finished.connect(loop.quit)
+    decoder.errorOccurred.connect(loop.quit)
+    decoder.start(host.media("ffmpeg"), [
+        "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
+        "-ss", str(start), "-i", str(source), "-t", str(end - start), "-vn", "-sn", "-dn",
+        "-map_metadata", "-1", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", "-n", output,
+    ])
+    if decoder.state() != QProcess.ProcessState.NotRunning:
+        limit.start(120000)
+        loop.exec()
+    cancelled = progress.wasCanceled()
+    progress.hide()
+    progress.deleteLater()
+    if decoder.state() != QProcess.ProcessState.NotRunning:
+        decoder.kill()
+        decoder.waitForFinished(2000)
+        return "" if cancelled else "The selected track took too long to decode."
+    if cancelled:
+        return ""
+    if decoder.error() == QProcess.ProcessError.FailedToStart:
+        return "Check FFmpeg in Models → This computer → Run checks."
+    if decoder.exitCode() or decoder.exitStatus() != QProcess.ExitStatus.NormalExit:
+        return "Could not save this audio clip. Check the recording and the free disk space."
+    try:
+        with wave.open(output, "rb") as wav:
+            length = wav.getnframes() / wav.getframerate()
+    except (OSError, EOFError, wave.Error):
+        length = 0
+    if not length:
+        return "No audio at this position. Choose a passage inside the track."
+    if not QFile(output).rename(str(target)):
+        return "Could not save the audio clip. Choose a different name or folder."
+    return f"Saved {length:.2f} s as {target.name}"
 
 
 def settings():
@@ -201,9 +340,12 @@ class Playback(QThread):
     """Decode locally, pacing the decoder from SDL instead of buffering a whole song."""
 
     RATE = 48000
+    completed = pyqtSignal(object)
 
     def __init__(self, parent, path=None, *, audio=None, start=0, duration=None, speed=1):
         super().__init__(parent)
+        self._stopped = False
+        self.finished.connect(self._deliver)
         self.audio = audio
         self.position = self.offset = start
         self.speed = speed
@@ -220,7 +362,16 @@ class Playback(QThread):
             "-ac", "2", "-ar", str(self.RATE), "-f", "f32le", "pipe:1",
         ]
 
+    @pyqtSlot()
+    def _deliver(self):
+        # QThread.finished comes from the audio thread. Queue it to a real
+        # QObject slot so Qt drops the event when a page closes. A Python
+        # callback queued directly to a deleted preview can crash on Windows.
+        if not self._stopped:
+            self.completed.emit(self)
+
     def stop(self):
+        self._stopped = True
         self.requestInterruption()
         self.wait()
         self.deleteLater()

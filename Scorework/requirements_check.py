@@ -10,6 +10,7 @@ import sys
 
 import gpu_audio
 import model_store as store
+import vocal_takes
 import worker_setup
 import platform_support as host
 
@@ -304,6 +305,10 @@ def needs(opts, data, *, has_stems=False):
         if opts.get("lyrics") and (not opts.get("full_stereo") or opts.get("for_vocals")):
             # Even saved words are aligned with the acoustic model in this pack.
             packs.append("lyrics")
+        if vocal_takes.enabled(opts):
+            packs.append("reader")
+            if opts.get("backend") == "vulkan":
+                packs.append("song")
     if mode in ("Generate", "Resing", "LyricEdit") and not (
         mode == "Generate" and (opts.get("full_stereo") or not opts.get("lyrics"))
     ):

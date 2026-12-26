@@ -31,6 +31,10 @@ def check_input(folder):
     timed = ("[ar:Someone]\n[00:02.30][00:14.55]Round we go\n"
              "[00:05.00]<00:05.00>Around <00:05.45>again\n[00:18.00]\n")
     assert ref.prepare(timed) == "Round we go\nAround again\nRound we go"
+    path = folder / "Repeat.lrc"
+    path.write_text(timed, encoding="utf-8")
+    assert ref.load_timed(path) == ("[ar:Someone]\n[00:02.30]Round we go\n[00:05.00]Around again\n"
+                                    "[00:14.55]Round we go\n[00:18.00]")
     page = "Search\nArtist\n" + supplied.replace(
         "[Chorus]", "You might also like\nSong A\nArtist A\n[Chorus]") + "\nEmbed\nAbout\nCredits\n"
     assert ref.prepare(page) == ref.prepare(supplied)
@@ -46,6 +50,67 @@ def check_input(folder):
         path.write_bytes(data)
         rejects(lambda: ref.load(path))
     rejects(lambda: ref.compare("hello world", "[00:01](answer)\n[00:03.00]"))
+
+
+def check_subtitles(folder):
+    song = "[00:00.20]Round we go\n[00:02.17]The sun is rising"
+    srt = ("1\r\n00:00:01,345 --> 00:00:02,005\r\n<i>Round</i> we go\r\n\r\n"
+           "2\r\n00:00:03,450 --> 00:00:05,000\r\nThe sun is rising\r\n")
+    path = folder / "Night.SRT"
+    for encoding in ("utf-8-sig", "utf-16"):
+        path.write_bytes(srt.encode(encoding))
+        assert ref.load_timed(path) == ("[00:01.345]Round we go\n[00:02.005]\n"
+                                        "[00:03.45]The sun is rising\n[00:05.00]")
+        assert vocal_cues.lines(ref.load_timed(path))[-1] == (5, "", False)
+        assert ref.prepare(srt) == ref.prepare(ref.load(path)) == "Round we go\nThe sun is rising"
+        assert ref.compare(srt, song.replace("sun", "son"))["text"] == song
+
+    vtt = ("WEBVTT\nKind: captions\nLanguage: en\n\nNOTE Taken from a local video\n\n"
+           "STYLE\n::cue {color: red}\n\nc0\n00:01.000 --> 00:02.000 align:start position:25%\n"
+           "<v Jane><c.gold>Rain</c> <00:01.330>&amp; sun</v>\n\n"
+           "00:02.000 --> 00:03.000\nRain &amp; sun\n♪ Hear us ♪\n\n"
+           "00:03.000 --> 00:04.000\nHear us\n\n"
+           "00:04.000 --> 00:04.800\n[Applause]\n\n"
+           "01:00:04.000 --> 01:00:05.000\n<ruby>海<rt>うみ</rt></ruby> again")
+    path = folder / "Day.vtt"
+    path.write_text(vtt, encoding="utf-8")
+    assert ref.load_timed(path) == ("[00:01.00]Rain & sun\n[00:02.00]Hear us\n[00:03.00]Hear us\n"
+                                    "[00:04.00]\n[60:04.00]海 again\n[60:05.00]")
+    assert ref.supplied("Go --> home") == "Go --> home"
+    for bad in ("A verse", "WEBVTT\n", "1\n00:00:01,000 --> 00:00:02,000\n[Music]",
+                srt.replace("03,450", "01,300"), srt.replace("05,000", "03,450"),
+                srt.replace("01,345", "01,3456"), srt.replace("\r\n\r\n", "\n")):
+        path.write_text(bad, encoding="utf-8")
+        rejects(lambda: ref.load_timed(path))
+        rejects(lambda: ref.load(path))
+    path = folder / "Invalid.lrc"
+    for bad in ("lyrics", "[99:67]Hi", "[02:02]Hi\nA missing stamp", "[ar:Only a tag]\n[00:01.00]",
+                "[00:01]" * 500 + "a" * 1000):
+        path.write_text(bad, encoding="utf-8")
+        rejects(lambda: ref.load_timed(path))
+
+
+def check_exports(folder):
+    song = ("[ar:Someone]\n[00:00.005]Rain & <shine>\n[00:00.005](Sing along)\n"
+            "[00:02.30]Back again\n[00:03.00]\n[60:01.00]Exhale\n[60:03.00]\n")
+    assert ref.export_lyrics(song, ".LRC") == song
+    assert ref.export_lyrics(song, ".txt") == "Rain & <shine>\n(Sing along)\nBack again\nExhale\n"
+    for extension, separator in ((".srt", ","), (".vtt", ".")):
+        text = ref.export_lyrics(song, extension)
+        assert text.startswith("WEBVTT\n\n") == (extension == ".vtt")
+        assert text.count(" --> ") == 3
+        assert "Rain &amp; &lt;shine&gt;\n(Sing along)\n" in text
+        assert f"00:00:00{separator}005 --> 00:00:02{separator}300" in text
+        assert f"01:00:01{separator}000 --> 01:00:03{separator}000" in text
+        path = folder / ("Draft" + extension)
+        path.write_text(text, encoding="utf-8")
+        assert ref.load_timed(path) == song.split("\n", 1)[1].strip()
+    assert ref.export_lyrics("[00:05]Fine", ".srt", 6).endswith(" --> 00:00:06,000\nFine\n")
+    assert ref.export_lyrics("[00:05]Fine", ".srt").endswith(" --> 00:00:09,500\nFine\n")
+    for invalid in ("[00:01]", "[00:88]Here", "[00:04]One\n[00:02]Two", "bad", "[ar:Only]"):
+        rejects(lambda: ref.export_lyrics(invalid, ".vtt", 5))
+    rejects(lambda: ref.export_lyrics(song, ".json"))
+    rejects(lambda: ref.export_lyrics(song, ".srt", 15))
 
 
 def check_edits():
@@ -222,6 +287,39 @@ def check_timing():
     assert last.result() == (last.source, 0, None)
 
 
+def check_shifts():
+    original = ("[ar:Someone]\r\n[00:02.00]We\r\n[00:03.5]go\r\n[00:05]home.\r\n"
+                "[00:06](Sing)\r\n[00:07](again)\r\n[00:08.00]\r\n")
+    draft = ref.TimedDraft(original)
+    all_lines = draft.cues()
+    assert draft.shift_bounds(2, all_lines, 10) == (1500, 5500)
+    assert draft.shift_bounds(2, [2, 4], 10) == (2500, 4500)
+    for anchor, group, new in ((1, [1, 2], "3.501"), (2, [2, 4], "2.499"),
+                               (1, [2], "3"), (2, all_lines, "1.499"), (2, all_lines, "5.501")):
+        rejects(lambda: draft.shift(anchor, group, new, 10))
+        assert not draft.changed and draft.result() == (original, 0, None)
+    draft.shift(2, all_lines, "3,001", 10)
+    assert draft.result() == ("[ar:Someone]\r\n[00:01.501]We\r\n[00:03.001]go\r\n[00:04.501]home.\r\n"
+                              "[00:05.501](Sing)\r\n[00:06.501](again)\r\n[00:07.501]\r\n", 6, 1)
+    draft.shift(2, all_lines, "3.500", 10)
+    assert not draft.changed and draft.result()[0] == original
+    draft.set_phrase(2, 3, "03.55", "go home.")
+    draft.set_phrase(1, 2, "02.10", "We go home!")
+    snapshot = draft.merges.copy()
+    draft.shift(1, draft.cues(), "01.100", 10)
+    assert draft.result()[0].startswith("[ar:Someone]\r\n[00:01.10]We go home!\r\n[00:05.00](Sing)")
+    draft.split(1)
+    assert draft.stamp(2) == "00:02.55"
+    draft.split(2)
+    assert [draft.stamp(i) for i in draft.cues()] == [
+        "00:01.00", "00:02.50", "00:04.00", "00:05.00", "00:06.00", "00:07.00"
+    ]
+    assert snapshot[1].old_start == "00:02.00"
+    shifted = ref.TimedDraft("[00:01]a\n[00:01](b)\n[00:02]c")
+    shifted.shift(0, [0, 1], "0.5")
+    assert shifted.result()[0] == "[00:00.50]a\n[00:00.50](b)\n[00:02]c"
+
+
 def check_responses():
     lead = "We chase the morning light"
     misheard = "We hear a melody"
@@ -288,10 +386,13 @@ def check_worker(folder):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as root:
         check_input(Path(root))
+        check_subtitles(Path(root))
+        check_exports(Path(root))
         check_edits()
         check_choices()
         check_draft()
         check_timing()
+        check_shifts()
         check_responses()
         check_worker(Path(root))
     print("Reference import, lead matching, repeats, uncertain edits and cue timing passed")

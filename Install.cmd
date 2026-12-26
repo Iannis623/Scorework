@@ -50,6 +50,8 @@ goto :done
 :options
 if "%~1"=="" exit /b 0
 if /i "%~1"=="--offline" set "SWOFFLINE=1"
+if /i "%~1"=="--remove" set "SWOFFLINE=1"
+if /i "%~1"=="--remove-saved" set "SWOFFLINE=1"
 if /i "%~1"=="--app-only" set "SWOFFLINE=1"
 if /i "%~1"=="--rebuild-worker" set "SWREBUILD=1"
 if /i "%~1"=="--release" set "SWREBUILD=1"

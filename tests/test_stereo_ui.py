@@ -12,14 +12,19 @@ from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["SDL_AUDIODRIVER"] = "dummy"
+if os.name == "nt":
+    os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
 from PyQt6.QtCore import QTimer
-from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
+    QLabel,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
 )
+from PyQt6.QtTest import QTest
 
 
 def test(directory):
@@ -60,7 +65,7 @@ def test(directory):
     source = directory / "short song.flac"
     subprocess.run(
         [
-            "ffmpeg",
+            ui["host"].media("ffmpeg"),
             "-v",
             "error",
             "-nostdin",
@@ -105,8 +110,30 @@ def test(directory):
             plan = next(c for c in combos if c.accessibleName() == "What to generate")
             assert plan.currentData() == "notes" and plan.findData("stereo") >= 0
             assert plan.findData("lead") == plan.findData("quick") == -1
-            plan.setCurrentIndex(plan.findData("stereo"))
+            singer = next(c for c in combos if c.accessibleName() == "Lead singer")
             choices = next(c for c in combos if c.findData("automatic") >= 0)
+            choices.setCurrentIndex(choices.findData("automatic"))
+            compare = next(c for c in dialog.findChildren(QCheckBox) if "second take" in c.text())
+            assert compare.isVisible() and not compare.isChecked()
+            compare.click()
+            dialog.resize(510, 400)
+            QTest.qWait(20)
+            area = dialog.findChild(QScrollArea)
+            help_text = dialog.findChild(QLabel, "callout")
+            assert help_text.height() >= help_text.heightForWidth(help_text.width())
+            assert area.verticalScrollBar().maximum() > 0
+            assert not area.horizontalScrollBar().maximum()
+            submit = next(b for b in dialog.findChildren(QPushButton) if b.text() == "Generate")
+            assert not area.isAncestorOf(submit) and submit.isVisible()
+            singer.setCurrentIndex(singer.findData("hybrid"))
+            assert compare.isHidden()
+            singer.setCurrentIndex(singer.findData("chiaki"))
+            assert compare.isVisible()
+            choices.setCurrentIndex(choices.findData("off"))
+            assert compare.isHidden()
+            choices.setCurrentIndex(choices.findData("automatic"))
+            plan.setCurrentIndex(plan.findData("stereo"))
+            assert compare.isHidden()
             choices.setCurrentIndex(choices.findData("off"))
             assert "Audio only" in choices.currentText()
             assert all(c.isHidden() for c in combos if c not in (choices, plan))
@@ -133,6 +160,26 @@ def test(directory):
         and calls[0]["automatic_words"]
     )
     assert calls[0]["singer"] == "rvc_ref" and calls[0]["guitar"] == "partials"
+    assert not calls[0].get("compare_takes")
+
+    def check_lead():
+        dialog = app.activeModalWidget()
+        try:
+            for name, value in [("What to generate", "notes"), ("English lyrics", "automatic"),
+                                ("Lead singer", "chiaki")]:
+                box = next(c for c in dialog.findChildren(QComboBox) if c.accessibleName() == name)
+                box.setCurrentIndex(box.findData(value))
+            next(c for c in dialog.findChildren(QCheckBox) if "second take" in c.text()).click()
+            next(b for b in dialog.findChildren(QPushButton) if b.text()=="Generate").click()
+        except Exception:
+            traceback.print_exc()
+            dialog.reject()
+
+    QTimer.singleShot(60, check_lead)
+    with (patch.object(ui["setup_check"], "report", return_value=installed),
+          patch.object(ui["model_store"], "inventory", return_value=installed["models"])):
+        w.generate.click()
+    assert calls[-1]["singer"] == "chiaki" and calls[-1]["compare_takes"]
 
     take = directory / "Generated"
     take.mkdir()

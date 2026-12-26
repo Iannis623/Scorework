@@ -30,7 +30,11 @@ ROWS = {
     ),
     "brightness": (
         "Brightness",
-        "Lift the high sounds for clearer consonants or lower them for softer edges.",
+        "Brighten or darken the whole word, including its vowels.",
+    ),
+    "consonants": (
+        "Consonants",
+        "Lift short bursts and sounds like S, SH and T. Turn down to soften sharp edges.",
     ),
     "width": (
         "Stereo width",
@@ -45,7 +49,7 @@ class Adjust(QDialog):
         self.setWindowTitle("Scorework  ·  Fine-tune the voice")
         self.setObjectName("voiceAdjust")
         self.setMinimumWidth(530)
-        self.resize(576, 366)
+        self.resize(576, 412)
         self.loaded = self.playing = self.closed = False
         master().changed.connect(self.change_volume)
         self.values = word_edits.fine(clip.get("check", {}))
@@ -139,7 +143,7 @@ class Adjust(QDialog):
         self.solo.setToolTip("V switches between the mix and vocals.")
         self.bypass = QCheckBox("Bypass")
         self.bypass.setToolTip(
-            "B switches off the four sliders. The automatic mix stays in place."
+            "B switches off the sliders. The automatic mix stays in place."
         )
         for check in self.solo, self.bypass:
             check.toggled.connect(self.change)

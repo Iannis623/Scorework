@@ -19,6 +19,7 @@ FINE_LIMITS = {
     "level": (-120, 60),
     "body": (-60, 60),
     "brightness": (-60, 60),
+    "consonants": (-90, 60),
     "width": (-100, 60),
 }
 VOICINGS = {
@@ -725,7 +726,7 @@ def captions(root, base, lyrics):
             if info.get("base") != base or not info.get("reviewed_captions"):
                 continue
             prior = info["editor_text"]
-            visible = path.with_suffix(".lrc").read_text()
+            visible = path.with_suffix(".lrc").read_text(encoding="utf-8-sig")
             if not isinstance(prior, str) or not visible.strip():
                 continue
             if lyrics.strip() == prior.strip():
@@ -762,10 +763,12 @@ def comparison_tokens(text):
     return list(TOKEN.finditer(masked))
 
 
-def audition_span(text, line):
-    """Bound a cue audition by its next timestamp, even with untimed headings."""
+def audition_span(text, line, last=None):
+    """Include the selected cues and a little context on both sides."""
     lines = text.splitlines()
-    if type(line) is not int or not 0 <= line < len(lines):
+    if last is None:
+        last = line
+    if type(line) is not int or type(last) is not int or not 0 <= line <= last < len(lines):
         return None
 
     def stamp(row):
@@ -776,18 +779,19 @@ def audition_span(text, line):
         return 60 * int(m) + float(s)
 
     start = stamp(lines[line])
-    if start is None or start > 86400:
+    tail = stamp(lines[last])
+    if start is None or tail is None or not 0 <= start <= tail <= 86400:
         return None
     end = next(
         (
             x
-            for x in map(stamp, lines[line + 1 :])
-            if x is not None and x > start + 0.12
+            for x in map(stamp, lines[last + 1 :])
+            if x is not None and x > tail + 0.12
         ),
-        start + 5,
+        tail + 5,
     )
     left = max(0.0, start - 0.34)
-    return left, min(10.0, max(1.0, end + 0.29 - left))
+    return left, min(tail - start + 10.0, max(1.0, end + 0.29 - left))
 
 
 def comparison(reference, text, *, boundaries=()):

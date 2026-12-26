@@ -40,15 +40,40 @@ def handle(job):
                     ),
                 )
         return {"preview": str(result)}
-    if action != "export":
+    if action not in ("export", "notation"):
         raise ValueError("Unknown sheet operation.")
     original = sheet_read.read(source, session)
     with tempfile.TemporaryDirectory(dir=folder, prefix=".export-") as tmp:
         stage = Path(tmp) / "data"
         stage.mkdir()
-        sheet_export.render(score, stage, original)
         played = None
-        if sm.band_source(session, source):
+        if action == "notation":
+            import band_reading
+
+            # Restrict the notation copy only. A reduced arrangement sent to
+            # the audio editor would be interpreted as a request for silence.
+            printed = score
+            condense = False
+            if original.get("band") or score.get("band"):
+                if not original.get("band") or not score.get("band") or original["staffs"] != score["staffs"]:
+                    raise ValueError("Reopen the band arrangement to export its visible parts.")
+                view = band_reading.Reading(original).view(
+                    score, job.get("detail", job.get("simple", band_reading.ALL)), job.get("part"),
+                    expanded=job.get("expanded"), split=job.get("split_keys", False),
+                )
+                printed = view.notation(score)
+                condense = view.simplified
+            if "bars" in job:
+                printed = sheet_export.excerpt(printed, job["bars"])
+            sheet_export.musicxml(printed, stage / "Score.musicxml")
+            engine.pdf(
+                stage / "Score.musicxml", stage / "Score.pdf",
+                pedals=printed.get("show_pedal", False),
+                band=bool(printed.get("band")), condense=condense,
+            )
+        else:
+            sheet_export.render(score, stage, original)
+        if action == "export" and sm.band_source(session, source):
             import sheet_band_audio
 
             output = Path(tmp) / "band"
@@ -70,7 +95,7 @@ def handle(job):
             else:
                 for part in output.iterdir():
                     part.rename(stage / part.name)
-        elif sm.has_performance(session, source):
+        elif action == "export" and sm.has_performance(session, source):
             import sheet_performance
 
             # Keep partial audio and MIDI out of an otherwise valid export

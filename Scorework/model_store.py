@@ -1,5 +1,6 @@
 """Offline inventory and explicit, verified downloads for local Scorework models."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -209,13 +210,16 @@ def check_files(base, key, *, hashes=False):
 def inspect_pack(root, key, *, hashes=False):
     base = location(root, key)
     found, errors = check_files(base, key, hashes=hashes)
-    state = "ready" if not errors else ("incomplete" if found else "missing")
+    managed = base == root / "models" and (root / "receipts" / (key + ".json")).is_file()
+    # A leftover receipt can still own private libraries or prevent a restore.
+    # Keep cleanup reachable even if the last weight file has gone missing.
+    state = "ready" if not errors else ("incomplete" if found or managed else "missing")
     return {
         "state": state,
         "issues": errors,
         "size": installed_size(key),
         "external": base != root / "models",
-        "managed": (root / "receipts" / (key + ".json")).is_file(),
+        "managed": managed,
     }
 
 
@@ -309,6 +313,72 @@ def roots(key):
         else:
             targets.add(Path(*path.parts[:2]).as_posix())
     return sorted(targets)
+
+
+def library_folder(key):
+    """Only these pack-private directories contain files outside the catalog."""
+    if key == "studio":
+        return "performance/SoulX/lib"
+    if key in EXTRA:
+        return CATALOG[key]["directory"] + "/packages"
+    return None
+
+
+def library_files(base, key):
+    """Enumerate regular helper files only, never descend through a link or junction."""
+    folder = library_folder(key)
+    if not folder:
+        return []
+    start = safe(base, folder)
+    if not start.exists():
+        return []
+    files, pending = [], [start]
+    while pending:
+        for path in pending.pop().iterdir():
+            status = path.lstat()
+            if stat.S_ISLNK(status.st_mode) or (
+                host.WINDOWS and status.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                raise ValueError(f"Unexpected link in the model libraries: {path}")
+            if stat.S_ISDIR(status.st_mode):
+                pending.append(path)
+            elif stat.S_ISREG(status.st_mode):
+                if path.relative_to(base).as_posix() not in CATALOG[key]["files"]:
+                    files.append(path)
+            else:
+                raise ValueError(f"Unexpected file in the model libraries: {path}")
+    return sorted(files, key=lambda p: p.relative_to(base).as_posix())
+
+
+def library_stamp(base, files):
+    """Bind the receipt to the exact bundled libraries, without trusting a deletion list."""
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.relative_to(base).as_posix().encode("utf-8") + b"\0")
+        digest.update(worker.digest(path).encode("ascii"))
+    return digest.hexdigest()
+
+
+def read_receipt(path, key):
+    """Validate both the original receipt and the optional library fingerprint."""
+    if not path.is_file() or path.stat().st_size > 65536:
+        raise ValueError("Missing or unreadable model receipt.")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    expected = {"pack": key, "paths": roots(key)}
+    if isinstance(data, dict) and library_folder(key) and "libraries" in data:
+        stamp = data["libraries"]
+        if isinstance(stamp, str) and len(stamp) == 64 and all(c in "0123456789abcdef" for c in stamp):
+            expected["libraries"] = stamp
+    if data != expected:
+        raise ValueError("The pack layout has changed. Check its folder manually.")
+    return data
+
+
+def dependents(key, items):
+    return [
+        k for k, pack in CATALOG.items()
+        if key in pack["requires"] and items[k]["state"] != "missing"
+    ]
 
 
 def _place(source, dest, names):
@@ -407,7 +477,11 @@ def install(root, key, *, offline=False, cache=None, log=print):
         receipt = safe(root, "receipts/" + key + ".json")
         receipt.parent.mkdir(parents=True, exist_ok=True)
         temp_receipt = Path(tmp) / "receipt.json"
-        temp_receipt.write_text(json.dumps({"pack": key, "paths": targets}, indent=2))
+        record = {"pack": key, "paths": targets}
+        libraries = library_files(stage, key)
+        if libraries:
+            record["libraries"] = library_stamp(stage, libraries)
+        temp_receipt.write_text(json.dumps(record, indent=2), encoding="utf-8")
         _place(stage, model_root, targets)
         try:
             temp_receipt.replace(receipt)
@@ -422,14 +496,8 @@ def retire(root, key):
     receipt = safe(root, "receipts/" + key + ".json")
     if not receipt.is_file() or location(root, key) != root / "models":
         raise RuntimeError("Only packs installed by this manager can be moved.")
-    if json.loads(receipt.read_text()) != {"pack": key, "paths": roots(key)}:
-        raise RuntimeError("The pack layout has changed. Check its folder manually.")
-    items = inventory(root)
-    used = [
-        v["title"]
-        for k, v in CATALOG.items()
-        if key in v["requires"] and items[k]["state"] != "missing"
-    ]
+    read_receipt(receipt, key)
+    used = [CATALOG[k]["title"] for k in dependents(key, inventory(root))]
     if used:
         raise RuntimeError("Needed by " + ", ".join(used))
     archive = safe(root, "retired")
@@ -448,20 +516,20 @@ def retire(root, key):
 
 def saved_pack(root, key):
     """Find the newest matching local receipt. Never follow links out of retired."""
-    folder = root / "retired"
-    if folder.is_symlink() or not folder.is_dir():
+    try:
+        folder = safe(root, "retired")
+    except (ValueError, OSError):
         return None
-    expected = {"pack": key, "paths": roots(key)}
+    if not folder.is_dir():
+        return None
     matches = []
     for candidate in folder.glob(key + "-*"):
         try:
-            if candidate.is_symlink() or not candidate.is_dir():
+            if not safe(folder, candidate.name).is_dir():
                 continue
             receipt = safe(candidate, "receipt.json")
-            if not receipt.is_file() or receipt.stat().st_size > 65536:
-                continue
-            if json.loads(receipt.read_text()) == expected:
-                matches.append((candidate.stat().st_mtime_ns, candidate))
+            read_receipt(receipt, key)
+            matches.append((candidate.stat().st_mtime_ns, candidate))
         except (ValueError, OSError):
             continue
     return max(matches)[1] if matches else None
@@ -482,6 +550,9 @@ def restore(root, key):
     _, issues = check_files(source, key, hashes=True)
     if issues:
         raise ValueError("Saved copy failed verification. " + "; ".join(issues[:3]))
+    record = read_receipt(safe(source, "receipt.json"), key)
+    if "libraries" in record and library_stamp(source, library_files(source, key)) != record["libraries"]:
+        raise ValueError("The supporting libraries in this copy changed. Check the saved folder.")
     base.mkdir(exist_ok=True, parents=True)
     receipt.parent.mkdir(exist_ok=True, parents=True)
     _place(source, base, targets)

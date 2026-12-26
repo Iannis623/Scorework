@@ -48,6 +48,61 @@ def notes(seq):
     return Counter((n["at"], n["step"], n["alter"], n["staff"], n["dur"]) for n in seq)
 
 
+def check_excerpt(folder, source, score):
+    import sheet_worker
+
+    before = copy.deepcopy(score)
+    bars = score["bars"]
+    start = bars[4]["at"]
+    stop = bars[6]["at"]
+    part = copy.deepcopy(score)
+    part["notes"] = [
+        dict(score["notes"][0], at=start - 120, dur=240, marks=["accent"]),
+        dict(score["notes"][1], at=start + 240, dur=0),
+        dict(score["notes"][2], at=stop - 240, dur=480),
+        dict(score["notes"][3], at=stop, dur=240),
+    ]
+    part.update(ties=[], beams=[], slurs=[[part["notes"][i]["id"] for i in [2, 3]]])
+    part["marks"] += [
+        dict(kind="tempo", text="107", staff=0, at=start - 1000),
+        dict(kind="dynamics", text="p", staff=0, at=start - 120),
+        dict(kind="pedal", text="start", staff=0, at=start - 120),
+        dict(kind="pedal", text="stop", staff=0, at=start + 450),
+        dict(kind="wedge", text="crescendo", staff=0, at=start + 720),
+        dict(kind="wedge", text="stop", staff=0, at=stop + 30),
+        dict(kind="lyric", text="cue", staff=0, at=stop - 120),
+    ]
+    excerpt = ex.excerpt(part, [4, 5])
+    assert [b["number"] for b in excerpt["bars"]] == [bars[4]["number"], bars[5]["number"]]
+    assert [n["dur"] for n in excerpt["notes"]] == [120, 0, 240]
+    assert "lyric" not in excerpt["notes"][0] and "marks" not in excerpt["notes"][0]
+    assert excerpt["notes"][2]["lyric"] == "tune" and not excerpt["slurs"]
+    assert excerpt["bars"][1]["key_changes"][0]["at"] == bars[5]["at"] + 480 - start
+    active = {(m["kind"], m["at"], m["text"]) for m in excerpt["marks"]}
+    assert {("pedal", 0, "start"), ("pedal", 450, "stop"), ("tempo", 0, "107"),
+            ("dynamics", 0, "p"), ("wedge", stop - start, "stop"),
+            ("lyric", stop - start - 120, "cue")} <= active
+    for clock in ("audio", "score"):
+        assert excerpt["times"][clock][0] == [0, 0.0]
+        assert abs(sm.seconds(excerpt, stop - start, clock) -
+                   (sm.seconds(part, stop, clock) - sm.seconds(part, start, clock))) < 1e-6
+    for bad in ([2, 1], [1, 7], [True, 4], ["0", 5], [0], None, [-1, 1]):
+        try:
+            ex.excerpt(score, bad)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid bar range accepted")
+    # Exercise the actual notation-only worker, including a tie inside a bar.
+    result = sheet_worker.handle(dict(action="notation", source=str(source),
+                                     session=str(folder), score=score, bars=[1, 1]))
+    saved = Path(result["export"])
+    assert {f.name for f in saved.iterdir()} == {"Score.musicxml", "Score.pdf"}
+    one = rd.xml(saved / "Score.musicxml")
+    assert len(one["bars"]) == 1 and one["bars"][0]["number"] == bars[1]["number"]
+    assert len(one["ties"]) == 1 and one["notes"][0]["lyric"] == "now"
+    assert score == before
+
+
 def check_key_changes(base):
     """Interleaved voices can each change key at any tick, even during rests."""
     path = base / "Changes.abc"
@@ -81,6 +136,7 @@ V: Ins
     assert [n.get("lyric") for n in sung[:4]] == ["sing", "a", "tune", "now"]
     assert [m["text"] for m in score["marks"]] == ["Gm", "Gm"]
     assert sm.end_time(score) == 7 * 4 * sm.PPQ
+    check_excerpt(base, path, score)
     # Editing before and after the key change must offer different F pitches.
     model = sm.Score(copy.deepcopy(score))
     for offset, alter in [(0, 0), (480, 1)]:

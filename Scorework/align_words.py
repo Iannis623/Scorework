@@ -4,6 +4,7 @@ import numpy as np
 from scipy import signal
 import soundfile as sf
 import re
+import lyric_rhythm
 
 LABELS = "-|ETAONIHSRDLUMWCFGYPBVK'XJQZ"
 
@@ -52,9 +53,24 @@ def locate(words, sizes, probs, start, end, env, prior=None):
     weights = sizes.astype(float)
     weights[-1] += min(2, max(0.35, duration * 1.6 - 0.55 * sum(sizes)))
     ideal = start + duration * np.r_[0, np.cumsum(weights)] / weights.sum()
+    minimum = np.minimum(0.155 * sizes, 0.78 * duration * sizes / sum(sizes))
     if prior is not None:
-        good = np.r_[True, np.diff(prior) > 0.10] & np.r_[np.diff(prior) > 0.10, True]
-        ideal[1:-1] += np.where(good[1:], 0.45 * np.clip(prior[1:] - ideal[1:-1], -0.45, 0.45), 0)
+        # A long final vowel can otherwise pull an entire line a beat late.
+        # Only trust distinct onsets within this line, never duplicate stamps.
+        spans = np.diff(np.r_[prior, end])
+        gap = spans >= 0.075
+        # A run of rapid words before a held note needs a shorter floor.
+        # A single close timestamp is often just a clipped consonant.
+        crowded = np.count_nonzero(gap & (spans < minimum)) >= 2
+        if crowded:
+            floor = np.maximum(0.096, sizes * 0.075)
+            minimum = np.minimum(minimum, np.where(gap, np.maximum(spans, floor), minimum))
+        else:
+            gap = spans >= 0.085
+        good = np.r_[True, gap[:-1]] & gap & (prior >= start) & (prior < end)
+        weight = 0.94 if crowded else 0.8
+        ideal[1:-1] += np.where(good[1:], weight * (prior[1:] - ideal[1:-1]), 0)
+    ideal = lyric_rhythm.fit_onsets(ideal, minimum)
     a = max(0, round(start * 50) - 2)
     raw = probs[a : round(end * 50)]
     times = np.arange(len(raw)) * 0.02 + a * 0.02
@@ -91,9 +107,4 @@ def locate(words, sizes, probs, start, end, env, prior=None):
             t = 0.7 * t + 0.3 * (left + section.argmin() + 1) / 100
         choice.append(t)
     choice.append(end)
-    minimum = np.minimum(0.155 * sizes, 0.78 * duration * sizes / sum(sizes))
-    for k in range(len(words) - 1, 0, -1):
-        choice[k] = min(choice[k], choice[k + 1] - minimum[k])
-    for k in range(1, len(words)):
-        choice[k] = max(choice[k], choice[k - 1] + minimum[k - 1])
-    return choice
+    return lyric_rhythm.fit_onsets(choice, minimum)

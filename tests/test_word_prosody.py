@@ -51,6 +51,17 @@ def test_delivery():
 
     early = wp.syllable_gap(gap(0.305), gap(0.554), None, profile)
     assert early["early_or_late"] and early["offset_ms"] < -140
+    for pos in (0.305, 0.755):
+        x, y = gap(pos), gap(0.554)
+        original = x.copy()
+        measured = wp.syllable_gap(x, y, None, profile)
+        trial, new = wp.fit_syllable(x, y, None, profile, measured)
+        assert trial.shape == x.shape and np.array_equal(x, original)
+        assert np.allclose(trial[:640], x[:640]) and np.allclose(trial[-640:], x[-640:])
+        assert new["previous_ms"] == measured["offset_ms"]
+        assert 15 <= abs(measured["offset_ms"]) - abs(new["offset_ms"]) <= 115
+        assert np.isfinite(trial).all()
+    assert wp.fit_syllable(voice, voice, None, profile, None) is None
     assert not wp.syllable_gap(gap(0.546), gap(0.554), None, profile)["early_or_late"]
     assert wp.syllable_gap(voice, voice, None, profile) is None
     assert (
@@ -112,6 +123,22 @@ def test_keep():
         dict(voice_fit=None),
     ]:
         assert not wp.keep(old, dict(old, **bad))
+
+    reliable = dict(old, recognized=dict(mix=True, alone=True, vocal=True),
+                    melody_check=dict(old["melody_check"], median=0.25, register_within=20),
+                    delivery=dict(timing_ms=31), syllable_gap=dict(offset_ms=163))
+    closer = dict(reliable, syllable_gap=dict(offset_ms=108), delivery=dict(timing_ms=29))
+    assert wp.clear_take(reliable) and wp.keep_syllable(reliable, closer)
+    for bad in (
+        dict(melody_check=dict(reliable["melody_check"], register_within=10)),
+        dict(melody_check=dict(reliable["melody_check"], median=0.51)),
+        dict(voice_fit=0.891),
+        dict(recognized=dict(mix=True, vocal=True, alone=False)),
+        dict(syllable_gap=dict(offset_ms=170)),
+        dict(delivery=dict(timing_ms=39)),
+        dict(flow=dict(mean_absolute_db=0.51, low_db=-0.42)),
+    ):
+        assert not wp.keep_syllable(reliable, dict(closer, **bad))
 
 
 if __name__ == "__main__":

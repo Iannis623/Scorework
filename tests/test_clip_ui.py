@@ -94,10 +94,13 @@ def check(data, style=""):
         assert len(panel.traces) >= 5
         panel.audit.click()
         assert panel.checking is not None
+        assert panel.audit_clock.timer.isActive() and panel.audit_clock.isVisible()
         panel.audit.click()
         assert panel.checking is None and panel.audit.text() == "Check clip"
+        assert not panel.audit_clock.timer.isActive() and panel.audit_clock.isHidden()
         panel.audit.click()
         wait(lambda: panel.checking is None)
+        assert not panel.audit_clock.timer.isActive() and panel.audit_clock.isHidden()
         assert "audit" in data and data["audit"]["band"], panel.result.text()
         assert panel.audit.text() == "Checked"
         panel.reject()

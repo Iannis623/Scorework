@@ -277,7 +277,7 @@ def to_vocals(score, notes, take, *, include_pitch=False, include_timing=False):
 
     items = words(score)
     aligned = json.loads((take / "Words.json").read_text())
-    lines = (take / "Lyrics.lrc").read_text().splitlines(keepends=True)
+    lines = (take / "Lyrics.lrc").read_text(encoding="utf-8-sig").splitlines(keepends=True)
     by_line = {}
     for i, word in enumerate(aligned):
         by_line.setdefault(word["line"], []).append(i)

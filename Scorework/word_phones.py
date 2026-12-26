@@ -86,9 +86,39 @@ def unstressed(seq):
     return ["ax" if ph == "AH0" else ph.rstrip("012").lower() for ph in seq]
 
 
-def aliases(word, lex):
+def english(text, lex, *, singer=False, weak=None):
+    """Resolve the same spelling for the phrase singer and the guide singer.
+
+    The phrase model expects stressed CMU names. The guide's lexicon already
+    uses lower-case names without stress. Preserve any user-supplied aliases.
+    """
+    from lyric_rhythm import spoken
+
+    seq = []
+    weak = weak or {}
+    for word in re.findall("[a-z']+", spoken(text).lower().replace("’", "'")):
+        plain = word.strip("'")
+        if not plain:
+            continue
+        ph = weak.get(word) or lex.get(word) or lex.get(plain) or lex.get(word.replace("'", ""))
+        seq.extend(ph or aliases(plain, lex, singer=singer))
+    return seq or (["ah"] if singer else ["AH1"])
+
+
+def aliases(word, lex, *, singer=False):
     """Use regular inflections before approximating an unknown word."""
+    def convert(seq):
+        return unstressed(seq) if singer else list(seq)
+
     word = word.replace("'", "")
+    if not 2 <= len(word) <= 56:
+        return list(lex.get(word, ())) or convert(["AH1"])
+    # A stretched vowel in a lyric is still one vowel. Prefer a standard
+    # double-letter spelling, then try the single-letter spelling.
+    for count in (2, 1):
+        compact = re.sub(r"([a-z])\1{2,}", lambda m: m[1] * count, word)
+        if compact in lex:
+            return list(lex[compact])
     for ending, phones in (
         ("ing", ["IH0", "NG"]),
         ("ed", ["D"]),
@@ -101,7 +131,7 @@ def aliases(word, lex):
                 if test not in lex:
                     continue
                 base = lex[test]
-                tail = base[-1]
+                tail = base[-1].upper()
                 if ending == "ed":
                     if tail in ("D", "T"):
                         phones = ["IH0", "D"]
@@ -112,11 +142,11 @@ def aliases(word, lex):
                         phones = ["IH0", "Z"]
                     elif tail in ("P", "T", "K", "F", "TH"):
                         phones = ["S"]
-                return base + phones
+                return base + convert(phones)
     for i in sorted(range(3, len(word) - 2), key=lambda j: abs(j - len(word) / 2)):
         if word[:i] in lex and word[i:] in lex:
             return lex[word[:i]] + lex[word[i:]]
     proposed = predict(word)
     if proposed:
-        return list(proposed)
-    return sum((lex.get(c, []) for c in word), []) or ["AH1"]
+        return convert(proposed)
+    return sum((lex.get(c, []) for c in word), []) or convert(["AH1"])

@@ -38,6 +38,11 @@ def render(opts, engine):
     frames = score["frames"]
     voice = folder / "vocals.flac"
     mode = opts.get("singer", "clear")
+    # A pronunciation chosen for one singer was never checked on another.
+    reset_takes = report.get("lead_mode") != mode and any("vocal_take" in q for q in phrases)
+    if reset_takes:
+        for phrase in phrases:
+            phrase.pop("vocal_take", None)
     rebuild = mode == "rvc_ref"
     if rebuild:
         if not stem_audio.complete(folder):
@@ -77,6 +82,8 @@ def render(opts, engine):
         ]:
             if (src / name).is_file():
                 shutil.copyfile(src / name, out / name)
+        if reset_takes:
+            (out / "Arrangement.json").write_text(json.dumps(score, ensure_ascii=False))
         y = band_render.singing(
             phrases,
             frames,
@@ -128,6 +135,7 @@ def render(opts, engine):
         )
         # A new lead and mix invalidate master measurements from the old take.
         for key in (
+            "vocal_takes",
             "hybrid_sections",
             "reconstruction",
             "true_peak_dbtp",

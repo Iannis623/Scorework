@@ -35,6 +35,27 @@ phrases = [
 ]
 
 
+def source_choices():
+    rows = ws.slots(before, before, phrases)
+    target = rows[-1]
+    original = json.dumps(rows)
+    matches = ws.matching_takes(rows, [target], phrases, "LITTLE light…")
+    assert [ws.index(p) for p in matches] == [(0, 1, 3), (2, 1, 3)]
+    assert matches[0]["old"] == "little light"
+    assert matches[0]["end"] == rows[2]["end"]
+    assert not ws.matching_takes(rows, [target], phrases, "light try")
+    assert not ws.matching_takes(rows, [target], phrases, "Oh")
+    assert not ws.matching_takes(rows, [target], phrases, "")
+    # Identical rhythms in different registers. The nearer note comes first.
+    pitches = [dict(p, times=[0.6, 0.7], pitches=[n, n]) for p, n in zip(phrases, (52, 48, 65, 66))]
+    assert [p["phrase"] for p in ws.matching_takes(rows, [target], pitches, "light")] == [2, 0]
+    # When no pitch is available prefer the closest duration, also for a
+    # selection containing several targets. Do not change any original row.
+    slow = [dict(row, end=row["end"] + (0.7 if i == 2 else 0)) for i, row in enumerate(rows)]
+    assert ws.matching_takes(slow, rows[-2:], (), "light")[0]["phrase"] == 2
+    assert json.dumps(rows) == original
+
+
 def invalid(fn, *args, **kwargs):
     try:
         fn(*args, **kwargs)
@@ -344,6 +365,7 @@ def song(home, overrides):
 
 
 if __name__ == "__main__":
+    source_choices()
     with tempfile.TemporaryDirectory() as name:
         home = Path(name)
         value, long = store(home)

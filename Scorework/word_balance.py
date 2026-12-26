@@ -444,7 +444,7 @@ class Passage:
         self.onset = max(span.start, round(a * RATE) - self.start)
         self.end = min(span.stop, round(b * RATE) - self.start)
 
-    def make(self, mode, *, attack=None, amount=None, vowels=None):
+    def make(self, mode, *, attack=None, amount=None, vowels=None, center_mix=None):
         lo, hi, tracks = self.audio
         a, b = self.onset, self.end
         delta, report = shape(
@@ -484,6 +484,13 @@ class Passage:
             if amount != 1.0:
                 delta *= amount
                 report["amount"] = amount
+            if center_mix is None:
+                center_mix = guard.get("center_mix", 1.0)
+            if center_mix != 1.0:
+                # The lead carries most of the singer's identity. Ease its
+                # EQ independently of the width and stereo harmony changes.
+                delta -= (1.0 - center_mix) * delta.mean(1, keepdims=True)
+                report["center_mix"] = center_mix
         part = delta[self.span]
         # Keep the lead and harmonies independently usable in the mixer.
         # Send most of the side correction to the supporting voice.
@@ -526,8 +533,42 @@ class Passage:
         )
         return (lo, hi, parts), report
 
-    def protect_words(self, reader):
-        """Check heard English words once, while the local reader is loaded.
+    def _tone_check(self, model, a, b):
+        """Compare the actual adjusted stems against the isolated singer."""
+        before = self.cut.get("voice_fit")
+        if (
+            model is None or before is None or self.cut.get("sung_span")
+            or not 0.37 * RATE <= b - a <= 4 * RATE
+        ):
+            return None
+        ref = sf.read(
+            self.paths[0].parent.parent / "vocals.flac",
+            start=a, stop=b, dtype="float32", always_2d=True,
+        )[0]
+        if len(ref) != b - a:
+            return None
+        lo, hi, _ = self.audio
+        left, right = max(a, lo), min(b, hi)
+        if left >= right or a < self.start or b > self.start + len(self.voice):
+            return None
+        # Keep a close match close. For a weaker starting voice, limit
+        # further loss without asking the mix to invent a new singer.
+        floor = before - 0.016
+        if before >= 0.90:
+            floor = max(floor, min(0.901, before))
+
+        def check(tracks):
+            # The automatic crossfade often leaves a sample untouched at
+            # each edge. Include it, as in the final saved performance.
+            wet = self.voice[a - self.start : b - self.start].copy()
+            wet[left - a : right - a] = sum(t[left - lo : right - lo] for t in tracks[1:])
+            score = word_review.speaker(model, ref, wet)
+            return score, score is not None and score >= floor
+
+        return check
+
+    def protect_words(self, reader, model=None):
+        """Check words and singer after smoothing, while models are loaded.
 
         Save only the decision in the dry preview. Reopening or switching a
         clip must never call the singer or the reader again.
@@ -535,11 +576,13 @@ class Passage:
         cut = self.cut
         cut.pop("mix_guard", None)
         cut.pop("smooth_heard", None)
-        if reader is None:
-            return
+        cut.pop("smooth_fit", None)
         was_clear = (cut.get("recognized") or {}).get("mix")
         a, b = (round(t * RATE) for t in word_edits.audible_span(cut))
         if b - a > 8 * RATE:
+            return
+        check = self._tone_check(model, a, b)
+        if reader is None and check is None:
             return
         lo, hi, _ = self.audio
         start = max(0, a - round(1.30 * RATE))
@@ -561,26 +604,44 @@ class Passage:
             # also changed a recognizable vowel. Avoid a duplicate check.
             if "vowels" in attempt and not used_vowels:
                 break
-            adjusted, report = self.make("smooth", **attempt)
+            trial = attempt
+            score = None
+            for center_mix in (1.0, 0.62, 0.36, 0.18, 0.08):
+                if center_mix < 1:
+                    trial = dict(attempt, center_mix=center_mix)
+                adjusted, report = self.make("smooth", **trial)
+                if not report or check is None:
+                    break
+                score, matched = check(adjusted[2])
+                if matched:
+                    break
+            else:
+                # A very short or delicate word may need the untouched take.
+                # It already passed the same pre-mix check.
+                cut["mix_guard"] = {"amount": 0.0}
+                return
             if attempt == {"amount": 0.62}:
                 used_vowels = report.get("vowels", False)
             if not report:
                 if not attempt:
                     return
                 continue
+            if reader is None:
+                cut["smooth_fit"] = score
+                if trial:
+                    cut["mix_guard"] = trial
+                return
             mix = reference.copy()
             mix[left - start : right - start] = adjusted[2][0][left - lo : right - lo]
             # Match the audition WAV's PCM16 conversion.
             pcm = np.clip(np.floor(mix * 32768), -32768, 32767).astype("f") / 32768
-            if word_review.found(reader.decode(pcm), cut["new"]):
-                cut["smooth_heard"] = True
-                if attempt:
-                    cut["mix_guard"] = attempt
-                return
-            if not was_clear:
-                # This setting did not cause the miss. Keep the chosen
-                # adjustment and let the user compare another take.
-                cut["smooth_heard"] = False
+            heard = word_review.found(reader.decode(pcm), cut["new"])
+            if heard or not was_clear:
+                cut["smooth_heard"] = heard
+                if score is not None:
+                    cut["smooth_fit"] = score
+                if trial:
+                    cut["mix_guard"] = trial
                 return
         cut["mix_guard"] = {"amount": 0.0}
 
@@ -589,6 +650,7 @@ def finish(cut, profile, report):
     """Identify checks that preceded the fader and keep the final flow visible."""
     cut["mix_balance"] = profile
     heard = cut.pop("smooth_heard", None)
+    fit = cut.pop("smooth_fit", None)
     if not report:
         return
     cut["balance_fit"] = report
@@ -599,6 +661,8 @@ def finish(cut, profile, report):
     if profile == "smooth" and heard is not None:
         # Only the mix was tested. Don't claim a hit on either solo check.
         cut["recognized"] = {"mix": heard}
+    if profile == "smooth" and fit is not None:
+        cut["voice_fit"] = fit
 
 
 def verify(paths, cut, audio, model, checker):

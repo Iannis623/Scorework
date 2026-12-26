@@ -33,6 +33,19 @@ def exercise(folder):
     app = QApplication([])
     app.setStyle("Fusion")
     app.setStyleSheet(gui["STYLE"])
+    # Odd-sized reads and successive compactions retain every transient and
+    # the exact duration, without an unbounded PCM array in the player.
+    peaks = playback.WavePeaks()
+    pcm = array("h", ([0, 123, 1234, -32768] + [0] * 33) * 4300 + [16384])
+    raw = pcm.tobytes()
+    for offset in range(0, len(raw), 991):
+        peaks.feed(raw[offset:offset + 991])
+        assert len(peaks.bins) <= peaks.limit and len(peaks.pending) < peaks.span
+    length, bins = peaks.result()
+    assert length == len(pcm) / peaks.rate
+    step = peaks.span // 2
+    assert bins == tuple((max(map(abs, pcm[i:i+step])) / 32768) ** 0.65
+                         for i in range(0, len(pcm), step))
 
     def settings():
         return QSettings(str(folder / "volume.ini"), QSettings.Format.IniFormat)
@@ -60,6 +73,28 @@ def exercise(folder):
         track.setframerate(48000)
         track.writeframes(array("h", [16384, -8192] * (48000 * 6)).tobytes())
     original = song.read_bytes()
+    # A practice export takes one pass from the requested file, independent
+    # of the master fader, with no overwrite or output on an empty range.
+    clip = folder / "Practice 01.wav"
+    with patch.object(playback.QFileDialog, "getSaveFileName") as pick:
+        pick.return_value = ("", "")
+        assert not playback.save_excerpt(player, song, 1, 2, folder, "Bars 1-2")
+        pick.return_value = (str(song), "")
+        assert "new name" in playback.save_excerpt(player, song, 1, 2, folder, "Bar 1")
+        pick.return_value = (str(clip.with_suffix("")), "")
+        volume.set_level(0)
+        saved = playback.save_excerpt(player, song, 1.25, 2.0, folder, "Line")
+        assert "0.75 s" in saved and clip.is_file(), saved
+        volume.set_level(100)
+        with wave.open(str(clip), "rb") as track:
+            assert track.getparams()[:4] == (2, 2, 44100, 33075)
+            track.setpos(16000)
+            assert all(abs(n - expected) < 3 for n, expected in zip(
+                array("h", track.readframes(1)), (16384, -8192)))
+        pick.return_value = (str(folder / "Absent.wav"), "")
+        assert not playback.save_excerpt(player, song, 20, 21, folder, "Line").startswith("Saved")
+        assert not (folder / "Absent.wav").exists()
+        assert not list(folder.glob(".scorework-clip-*")) and song.read_bytes() == original
     player.setTracks(song.name, [("Original", song), ("Another track", song)])
     wait(lambda: player.length > 0)
     player.activateWindow()
@@ -179,18 +214,62 @@ def exercise(folder):
             assert not player.run and player.pos == player.length
             player.toggle()
             assert player.run and player.run.offset == 0
+            assert player.playRange(song, 1, 1.32, repeat=True, owner="sheet")
+            first = player.run
+            wait(lambda: player.run is not None and player.run is not first)
+            assert player.run.offset == 1 and player.run.property("clipEnd") == 1.32
+            assert player.run.property("repeatRange") == [str(song), 1]
+            assert player.run.property("rangeOwner") == "sheet"
+            player.speed.setCurrentIndex(1)
+            slowed = player.run
+            assert slowed.speed == 0.75
+            assert slowed.property("repeatRange") == [str(song), 1]
+            wait(lambda: player.run is not None and player.run is not slowed)
+            assert player.run.offset == 1 and player.run.property("rangeOwner") == "sheet"
+            player.track.setCurrentIndex(0)
+            assert player.probe and player.barRange() == (1, 1.32)
+            player.track.setCurrentIndex(1)
+            wait(lambda: player.run is not None)
+            assert player.barRange() == (1, 1.32) and player.run.speed == 0.75
+            player.track.setCurrentIndex(0)
+            player.play.click()
+            wait(lambda: player.probe is None)
+            assert player.run is None and player.barRange() is None
+            player.pause()
+            QTest.qWait(400)
+            assert player.run is None
+            assert player.playRange(song, 1, 1.32)
+            player.speed.setCurrentIndex(2)
+            assert player.run.property("clipEnd") == 1.32
+            assert player.run.property("clipSource") == str(song)
+            wait(lambda: player.run is None)
+            assert player.pos == 1.32
+            assert not player.playRange(song, player.length, player.length + 2, repeat=True)
+            assert player.run is None
         finally:
             player.pause()
 
         emitted.clear()
         clip = playback.Playback(player, audio=original, duration=0.25)
+        completed = []
+        clip.completed.connect(completed.append)
         clip.start()
         try:
-            wait(clip.isFinished)
+            wait(lambda: clip.isFinished() and completed)
+            assert completed == [clip]
             assert not clip.error and abs(clip.position - 0.25) < 0.01, clip.error
             assert (50, (0.25, -0.125)) in emitted
         finally:
             clip.stop()
+        # The worker may finish while another page is opening. Stopping a
+        # preview before processing that event must cancel its UI callback.
+        late = playback.Playback(player, audio=original, duration=0.06)
+        late.completed.connect(completed.append)
+        late.start()
+        assert late.wait(5000)
+        late.stop()
+        QTest.qWait(20)
+        assert completed == [clip]
     player.seek(.5)
     invalid = folder / "broken.wav"
     invalid.write_bytes(b"not audio")
@@ -225,6 +304,24 @@ def exercise(folder):
     player.setTracks("New project", [("Original", song)])
     wait(lambda: player.length)
     assert player.pos == 0 and not player.run
+    assert len(player.waveforms) == 1
+    player.load()
+    assert isinstance(player.probe, QTimer)
+    wait(lambda: player.length)
+    rebuilt = folder / "Preview.wav"
+    rebuilt.write_bytes(original)
+    player.setTracks("Updated preview", [("Sheet", rebuilt)])
+    wait(lambda: player.length)
+    assert player.length == 6
+    with wave.open(str(rebuilt), "wb") as track:
+        track.setnchannels(1)
+        track.setsampwidth(2)
+        track.setframerate(48000)
+        track.writeframes(b"\0" * (2 * 48000))
+    player.load()
+    assert not isinstance(player.probe, QTimer)
+    wait(lambda: player.length)
+    assert player.length == 1 and not any(player.wave.samples)
     volume.config.sync()
     assert playback.MasterVolume(settings()).level == 50
     assert song.read_bytes() == original

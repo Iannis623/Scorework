@@ -116,6 +116,7 @@ def vocal_pitch(x, notes, env):
 
 
 def vocal_score(x, notes, words, lexicon):
+    import lyric_rhythm
     from singing import FPS
 
     if not words:
@@ -135,8 +136,10 @@ def vocal_score(x, notes, words, lexicon):
         starts = np.rint(
             np.array([w["start"] - start for w in group] + [end - start]) * np.float64(FPS)
         ).astype(int)
-        if min(np.diff(starts)) < 1:
-            continue
+        # Consecutive attacks can land on the same synthesis frame. Borrow
+        # space from adjacent words instead of dropping the whole phrase.
+        floor = max(1, min(7, int(starts[-1]) // len(group)))
+        starts = lyric_rhythm.fit_onsets(starts.tolist(), [floor] * len(group))
         units = [[w["word"], int(d)] for w, d in zip(group, np.diff(starts))]
         t = np.arange(0, end - start + 0.02, 0.035)
         p = np.interp((t + start) * 100, np.arange(len(pitch)), pitch)

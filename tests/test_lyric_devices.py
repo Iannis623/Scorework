@@ -83,8 +83,13 @@ def cleanup_path(root):
         out = args[args.index("--out-dir") + 1]
         sf.write(out / "Vocals.wav", data, rate)
 
-    def read(path, recording, app, checked, tell, errors, backend):
+    def read(path, recording, app, checked, tell, errors, backend, *, retry_source):
         assert path.is_file() and recording == source
+        if path == voice:
+            assert retry_source is None
+        else:
+            assert retry_source == path.parent / "mix.wav" and retry_source.is_file()
+            assert sf.info(retry_source).samplerate == 44100
         voices.append(path)
         return []
 
@@ -132,9 +137,19 @@ def reader(root):
         assert listen.check(voice, root, updates.append, "cpu") == cpu_rows
         assert listen.check(voice, root, updates.append, "vulkan") == gpu_rows
         assert run.call_count == cpu.call_count == 1
+        # A targeted reread should neither load nor overwrite the complete
+        # isolated recording's cache, even when passed the same path.
+        original = listen.cache_file(voice, root, "cpu").read_bytes()
+        cpu.return_value.read.return_value = "Alternate."
+        out = listen.transcribe(voice, root, updates.append, "cpu", windows=[(0.0, 0.4), (0.8, 1.6)])
+        assert [(a["start"], a["end"], a["text"]) for a in out] == [
+            (0.0, 0.4, "Alternate."), (0.8, 1.6, "Alternate.")
+        ]
+        assert listen.cache_file(voice, root, "cpu").read_bytes() == original
+        cpu.return_value.read.return_value = "One voice."
         run.side_effect = RuntimeError("driver failure")
         assert listen.transcribe(voice, root, updates.append, "auto") == cpu_rows
-        assert cpu.call_count == 2 and run.call_count == 2
+        assert cpu.call_count == 3 and run.call_count == 2
         listen.cache_file(voice, root, "vulkan").unlink()
         try:
             listen.transcribe(voice, root, updates.append, "vulkan")
@@ -142,7 +157,20 @@ def reader(root):
             assert "driver failure" in str(exc)
         else:
             raise AssertionError("Explicit GPU requests must surface a failure.")
-        assert cpu.call_count == 2
+        assert cpu.call_count == 3
+        # A silent take still needs a result for each requested line. Keep
+        # the full transcription and reject unbounded lists of passages.
+        cpu.return_value.read.return_value = ""
+        spans = [(i / 12, (i + 1) / 12) for i in range(24)]
+        blank = listen.transcribe(voice, root, updates.append, "cpu", windows=spans)
+        assert len(blank) == 24 and not any(w["text"] for w in blank)
+        assert listen.cache_file(voice, root, "cpu").read_bytes() == original
+        try:
+            listen.transcribe(voice, root, updates.append, "cpu", windows=spans + spans[:1])
+        except ValueError as exc:
+            assert "passage times" in str(exc)
+        else:
+            raise AssertionError("Too many passages were accepted.")
 
 
 if __name__ == "__main__":

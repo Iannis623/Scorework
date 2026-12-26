@@ -68,6 +68,12 @@ def choice():
 
 
 def responses():
+    bits = heard([(s, i * .4) for i, s in enumerate(
+        ("T", "-T", "-t!", "O", "-O", "D", "-A", "-Y", "Sun", "-set", "A", "-B")
+    )] + [("T", 5.0), ("-T", 6.2)])
+    fixed = lyrics.clean(bits, [(0, 7)])
+    assert [w["word"] for w in fixed] == [w["word"] for w in bits[:1] + bits[3:]]
+    assert bits[1]["word"] == "-T"
     answer = [("lanterns", 6.0), ("home", 6.7)]
     probs = acoustic(CUES + answer, 10)
     section = [dict(start=0.0, end=10.0, text=TEXT)]
@@ -160,6 +166,37 @@ def loops():
     assert parts[-1][1] == 30 and list(lyrics.chunks([(0.0, 30.0)]))[0] == (0.0, 24.0)
 
 
+def stalled_reader():
+    check = lyrics._LoopCheck(2, 1000)
+    stuck = [1004, 99] + [10, 11] * 19 + [1, 2]
+    moving = [1004, 99] + list(range(40))
+    # One alternative is still advancing. Real repetitions on new beats
+    # also stay, even when the words themselves are identical.
+    check.apply(None, np.array([stuck, moving]))
+    check.apply(None, np.array([[1004, 99] + [10, 11, 12, 1005] * 10]))
+    check.apply(None, np.array([stuck[:30]]))
+    try:
+        check.apply(None, np.array([stuck, stuck[:-2] + [6, 8]]))
+    except lyrics._DecodeLoop:
+        pass
+    else:
+        raise AssertionError("All active beams are stuck")
+
+    class Stalling(Decoder):
+        def transcribe(self, clip, **opts):
+            if len(clip) > 16000 * 6:
+                self.sizes.append(len(clip) / 16000)
+                raise lyrics._DecodeLoop
+            return super().transcribe(clip, **opts)
+
+    clip = np.zeros(16000 * 8, "f")
+    reader = Stalling()
+    words = lyrics.decode(reader, clip, 0, 7.8)
+    assert len(reader.sizes) == 3 and len(words) == 2
+    assert words[0]["end"] < words[1]["start"]
+    assert lyrics.decode(reader, clip, 0, 7.8, depth=2) == []
+
+
 def flow():
     probs = acoustic(CUES, 8)
     first = heard([*CUES[:2], ("berry", 2.4)])
@@ -201,11 +238,22 @@ def flow():
                 patch.object(align_words, "emissions", return_value=probs),
                 patch.object(word_listen, "available", return_value=installed),
                 patch.object(word_listen, "check", read),
+                patch.object(fusion, "retry_sections", side_effect=ValueError("Busy")) as retry,
             ):
                 out = fusion.transcribe(
                     app / "vocals.flac", "", app, checked,
                     lambda part, text: progress.append(part), warnings,
                 )
+                retry.assert_not_called()
+                if installed and checked and not broken:
+                    prior = list(used)
+                    issues = []
+                    keep = fusion.read(app / "vocals.flac", "", app, True, lambda *_: None,
+                                       issues, "auto", retry_source=app / "mix.wav")
+                    assert keep == out and len(issues) == 1 and "Busy" in issues[0]
+                    assert retry.call_count == 1 and retry.call_args.args[3] == "vulkan"
+                    assert used == prior * 2
+                    used[:] = prior
             assert progress == sorted(progress) and 0 <= progress[0] <= progress[-1] <= 1
             if not checked:
                 assert used == ["medium.en.pt"] and len(out) == 3
@@ -244,6 +292,100 @@ def fallback_and_caps():
         assert words == timed and len(warnings) == 1 and "Turbo unavailable" in warnings[0]
 
 
+def short_and_fast():
+    hit = dict(word="Go!", start=0.16, end=0.43, confidence=0.91)
+    span = [(0.15, 0.5)]
+    assert lyrics.clean([hit], span)[0]["word"] == "Go!"
+    assert not lyrics.clean([dict(hit, confidence=0.4)], span)
+    assert not lyrics.clean([dict(hit, start=0.47, end=1.2)], span)
+    assert not lyrics.clean([hit], [(0.15, 0.34)])
+    probs = acoustic([("a", 0.50), ("i", 0.54), ("four", 0.80)], 2)
+    out = fusion.place(["A", "I", "4"], [], probs, 0.0, 2.0)
+    assert out[-1]["word"] == "4"
+    assert all(0 <= a["start"] < a["end"] <= b["start"] for a, b in zip(out, out[1:]))
+    with patch.object(fusion, "steer", side_effect=AssertionError):
+        assert fusion.place(["runaway"] * 300, [], probs, 0, 2) is None
+
+
+def recheck():
+    import soundfile as sf
+
+    reference = heard(CUES)
+    original = [dict(start=0.5, end=6.5, text="Silver lights carry lanterns home.")]
+    clean = acoustic(CUES, 8)
+    # Do not retry a well-supported line or one on which readers agree.
+    assert not list(fusion.uncertain(reference, [dict(original[0], text=TEXT)], clean))
+    assert not list(fusion.uncertain(reference, original, clean))
+    weak = np.full_like(clean, -3.4)
+    evidence, = fusion.uncertain(reference, original, weak)
+    assert not fusion.prefer_retry(dict(text="An unrelated sentence entirely"), evidence, weak)
+    assert not fusion.prefer_retry(dict(text="rain " * 45), evidence, weak)
+    # A retry can recover a strong word and lose another one. Keep the
+    # corrected middle and the original ending, timing and punctuation.
+    old = dict(start=0, end=8, text="Silver lights carry lanterns home tonight.")
+    timed = "silver rivers carry lanterns home tonight".split()
+    before = [fusion.key(w) for w in fusion.tokens_in(old)]
+    retry = dict(text="Silver rivers carry lanterns home alone")
+    evidence = (0, fusion.agreement(before, timed), timed, before, fusion.support(clean, before))
+    revised = fusion.local_corrections(old, retry, evidence, clean)
+    assert revised == dict(old, text="Silver rivers carry lanterns home tonight.")
+    assert "lights" in old["text"]
+    for bad in ("Silver lights now carry lanterns home tonight.",
+                "Silver lights carry home tonight.", "rivers " * 100,
+                "Silver lights carry lanterns home forever."):
+        assert fusion.local_corrections(old, dict(text=bad), evidence, clean) is old
+    # If two readers already support the word, a conflicting proposed
+    # replacement cannot win simply by earning more letter frames.
+    agreed = (0, 1, before, before, fusion.support(clean, before))
+    assert fusion.local_corrections(old, retry, agreed, clean) is old
+    missing = dict(original[0], text="Silver carry lanterns home tonight.")
+    short = [fusion.key(w) for w in fusion.tokens_in(missing)]
+    ev = (0, fusion.agreement(short, timed), timed, short, fusion.support(clean, short))
+    restored = fusion.local_corrections(missing, retry, ev, clean)
+    assert restored == dict(missing, text="Silver rivers carry lanterns home tonight.")
+    boundary = dict(missing, text="Silver. Carry lanterns home tonight.")
+    fixed = fusion.local_corrections(boundary, retry, ev, clean)
+    assert fixed["text"] == "Silver. Rivers Carry lanterns home tonight."
+    for bad in ("Silver silver carry lanterns home tonight.", "Silver carry carry lanterns home tonight.",
+                "Silver cloudy days carry lanterns home tonight."):
+        assert fusion.local_corrections(missing, dict(text=bad), ev, clean) is missing
+    empty = acoustic([], 8)
+    ev = (*ev[:4], fusion.support(empty, short))
+    assert fusion.local_corrections(missing, retry, ev, empty) is missing
+    clipped = dict(text="Silver rivers carry lanterns.")
+    assert fusion.keep_ending(original[0], clipped, clean) == TEXT
+    assert fusion.keep_ending(original[0], clipped, empty) == clipped["text"]
+    assert fusion.keep_ending(original[0], retry, clean) == retry["text"]
+    assert fusion.keep_ending(dict(text="Carry home home."), dict(text="Carry home."), clean) == "Carry home."
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        voice, song = root / "vocals.flac", root / "source.flac"
+        sf.write(voice, np.full((44100 * 8, 2), 0.2), 44100)
+        sf.write(song, np.full((44100 * 8, 2), 0.5), 44100)
+        saved = [f.read_bytes() for f in (voice, song)]
+        temporary = []
+
+        def listen(path, app, notify, backend, *, windows):
+            x, rate = sf.read(path)
+            temporary.append(path)
+            assert path != voice and rate == 44100 and windows == [(0.0, 6.0)]
+            assert len(x) == 6 * rate and np.allclose(x, 0.266, atol=1e-4)
+            return [dict(start=0, end=6, text=TEXT)]
+
+        def retry():
+            return fusion.retry_sections(
+                voice, song, root, "cpu", reference, original, weak, lambda *_: None
+            )
+
+        with patch.object(word_listen, "check", side_effect=listen):
+            assert retry() == [dict(original[0], text=TEXT)]
+            assert original[0]["text"] != TEXT
+            assert not temporary[0].exists()
+            assert [f.read_bytes() for f in (voice, song)] == saved
+            sf.write(song, np.ones(44100 * 3), 44100)
+            assert retry() is original and len(temporary) == 1
+
+
 if __name__ == "__main__":
     placement()
     choice()
@@ -253,6 +395,9 @@ if __name__ == "__main__":
     captions()
     held()
     loops()
+    stalled_reader()
     flow()
     fallback_and_caps()
+    short_and_fast()
+    recheck()
     print("Word placement, reader choice, responses, captions, loops and fallbacks passed")

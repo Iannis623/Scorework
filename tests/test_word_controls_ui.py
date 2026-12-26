@@ -101,6 +101,7 @@ def main():
             for key, v in (
                 ("level", -22),
                 ("brightness", -11),
+                ("consonants", 25),
                 ("body", 12),
                 ("width", -33),
             ):
@@ -108,6 +109,7 @@ def main():
             QTest.qWait(140)
             assert panel.boxes["width"].value() == 67
             assert panel.boxes["level"].value() == -2.2
+            assert panel.boxes["consonants"].value() == 2.5
             QTest.keyClick(panel, Qt.Key.Key_B)
             wait(lambda: "Bypassed" in panel.status.text())
             QTest.keyClick(panel, Qt.Key.Key_V)
@@ -115,7 +117,8 @@ def main():
             panel.reset.click()
             assert panel.values == {} and not panel.bypass.isChecked()
             panel.boxes["brightness"].setValue(-1.4)
-            assert panel.values == dict(brightness=-14)
+            panel.boxes["consonants"].setValue(1.7)
+            assert panel.values == dict(brightness=-14, consonants=17)
             if commit:
                 panel.apply.click()
             else:
@@ -144,7 +147,7 @@ def main():
             assert not failures, failures
             if not commit:
                 assert not player.closed and not player.take_action
-        assert player.take_action == ("adjust", ({"brightness": -14}, None, None))
+        assert player.take_action == ("adjust", ({"brightness": -14, "consonants": 17}, None, None))
         print(
             "Match levels, live sliders, clip loop, bypass, reset, cancel and apply passed"
         )

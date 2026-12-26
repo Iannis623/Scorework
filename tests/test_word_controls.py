@@ -40,6 +40,8 @@ def check():
         {"extra": 0},
         {"body": 72},
         {"brightness": -67},
+        {"consonants": -91},
+        {"consonants": 61},
     ):
         try:
             we.fine({"vocal_controls": value})
@@ -48,6 +50,7 @@ def check():
         else:
             raise AssertionError(value)
     assert not we.fine({"vocal_controls": {"level": 0}})
+    assert not np.any(wf.consonants(np.zeros((3, 2), dtype="f")))
     base = dict(start=1, end=2, phrase=0, first=0, last=1, old="day", new="night")
     mid = tone(347, 0.125) + tone(950, 0.07) + tone(3800, 0.025)
     wide = tone(684, 0.030)
@@ -110,6 +113,30 @@ def check():
     assert 0 < cut["control_fit"]["amount"] < 1
     assert np.max(abs(signal.resample_poly(hot, 4, 1, axis=0))) < 0.941
     assert np.array_equal(master, tracks[0]) and np.array_equal(backing, tracks[2])
+    # Keep a sustained vowel stable while raising or softening short
+    # unvoiced bursts. The same mask must work for different backing vocals.
+    burst = (t > 1.28) & (t < 1.36)
+    dry = np.repeat(tone(320, .09)[:, None], 2, axis=1).astype("f")
+    dry[burst] += tone(7700, .13)[burst, None]
+    dry_mix = bed + gain * (dry + backing)
+    ctrl = wf.Monitor([encode(dry_mix), encode(dry + backing)], [u, v], gain)
+    files = [sf.read(f, dtype="float32")[0] for f in ctrl.files]
+    for db in (-90, 60):
+        values = {"consonants": db}
+        cut = dict(base, vocal_controls=values)
+        _, _, (mix, lead_out, back_out) = wf.apply(
+            cut, gain, (0, len(dry_mix), [dry_mix, dry, backing])
+        )
+        change = lead_out - dry
+        assert np.max(abs(change[burst])) > .038
+        assert np.max(abs(change[(t > 1.46) & (t < 1.88)])) < 1e-6
+        assert (np.std(lead_out[burst]) > np.std(dry[burst])) == (db > 0)
+        assert np.max(abs(mix - gain * (lead_out + back_out) - bed)) < 1e-7
+        levels, amount = ctrl.trims(values)
+        assert amount == 1 and len(levels) == len(files)
+        actual = sum(f * k for f, k in zip(files, levels, strict=True))
+        assert np.max(abs(actual - mix)) < .000098
+        assert "Consonants" in we.fine_summary(cut)
     same = wb._match_body(voice, voice, bed, u, v)
     assert same is None
     dry = np.repeat(tone(330, 0.12)[:, None], 2, axis=1).astype("f")
@@ -118,7 +145,7 @@ def check():
     assert d is not None and np.max(abs(d)) > 0.01 and not np.any(d[[0, -1]])
     assert wb._match_body(voice, dry, bed, u, u + 1000) is None
     print(
-        "Vowel matching, reference levels, four live controls, reset, band integrity and peak protection passed"
+        "Vowel matching, reference levels, five live controls, reset, band integrity and peak protection passed"
     )
 
 

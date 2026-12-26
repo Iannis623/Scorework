@@ -11,6 +11,7 @@ import sys
 
 from PyQt6.QtCore import QProcess, QTimer, Qt
 from PyQt6.QtWidgets import (
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -181,19 +182,18 @@ class Player:
         if not pcm:
             return
         p = self.proc = Playback(self.parent, audio=ws.wav(pcm))
-
-        def done(*_):
-            if p is not self.proc:
-                return
-            self.proc = None
-            p.deleteLater()
-            self.playing(False)
-            if p.error:
-                self.failed("Can’t play this recording. Check the audio output.")
-
-        p.finished.connect(done)
+        p.completed.connect(self.done)
         self.playing(True)
         p.start()
+
+    def done(self, p):
+        if p is not self.proc:
+            return
+        self.proc = None
+        p.deleteLater()
+        self.playing(False)
+        if p.error:
+            self.failed("Can’t play this recording. Check the audio output.")
 
 
 def recorder():
@@ -301,7 +301,7 @@ def stamp(pos):
 def format_source(p, phrases=False):
     return (
         f"{stamp(p['start'])}   "
-        + ("" if phrases else f"{ws.spelling(p)}   ·   ")
+        + ("" if phrases else f"{ws.spelling(p)}   ·   ~{p['end'] - p['start']:.2f} s   ·   ")
         + p["line"][:110]
     )
 
@@ -312,6 +312,9 @@ class Capture(QDialog):
     def __init__(self, parent, root, base, op, targets, sources, file=None):
         super().__init__(parent)
         self.op, self.targets, self.sources, self.file = op, targets, sources, file
+        self.catalog = sources
+        self.phrases = getattr(parent, "phrases", ())
+        self.exact = []
         self.job = Job(self, root, base)
         self.player = Player(self, self.error, self.playing)
         self.mic = Microphone(self, self.level, self.mic_data, self.error)
@@ -344,6 +347,7 @@ class Capture(QDialog):
         layout = QVBoxLayout(self.controls)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(9)
+        self.pairs = []
         count = len(targets)
         title = (
             self.original[:52] + "  ·  " + stamp(targets[0]["start"])
@@ -360,7 +364,7 @@ class Capture(QDialog):
         self.replace.setToolTip(
             "Change the lyric at every selected position to the text in Word."
         )
-        layout.addLayout(row(label("Word", wrap=False), self.word, self.replace))
+        layout.addLayout(self.pair(row(label("Word", wrap=False), self.word), row(self.replace)))
         self.recButton = button("Start recording", self.toggle_mic)
         self.window = seconds("Start of audio window", 86400)
         self.window.setSingleStep(1.0)
@@ -380,16 +384,10 @@ class Capture(QDialog):
                 Path(file).name[:60] if file else "Choose local audio"
             )
             self.fileName.setToolTip(str(file or ""))
-            layout.addLayout(
-                row(
-                    self.fileName,
-                    button("Browse…", self.choose),
-                    None,
-                    label("Start", wrap=False),
-                    self.window,
-                    button("Load", self.fetch),
-                )
-            )
+            layout.addLayout(self.pair(
+                row(self.fileName, button("Browse…", self.choose), None),
+                row(label("Start", wrap=False), self.window, button("Load", self.fetch)),
+            ))
             self.help = label(
                 "Choose a clean voice. Use Start to move through a longer file in 12-second windows."
             )
@@ -416,21 +414,32 @@ class Capture(QDialog):
             self.find.textChanged.connect(self.filter)
             self.source.currentIndexChanged.connect(self.source_changed)
             if op == "song":
+                self.find.setPlaceholderText("Find a word or phrase…")
+                self.find.setToolTip(
+                    "Search the original words, a short phrase in one line or a time. "
+                    "Exact matches are ordered by length and pitch fit."
+                )
+                self.source.setAccessibleName("Matching song passage")
                 self.track = choice(
                     {"generated": "Generated vocals", "isolated": "Isolated singer"},
                     "Vocal source",
                 )
-                self.track.currentIndexChanged.connect(self.source_changed)
-                layout.addLayout(
+                # The native size hint can miss the padding and drop-down
+                # arrow in the desktop theme, truncating both track names.
+                self.track.ensurePolished()
+                metrics = self.track.fontMetrics()
+                self.track.setMinimumWidth(
+                    max(metrics.horizontalAdvance(self.track.itemText(i)) for i in range(self.track.count())) + 50
+                )
+                self.track.currentIndexChanged.connect(self.track_changed)
+                layout.addLayout(self.pair(
+                    row(self.track, button("Go to match", self.fetch), None),
                     row(
-                        self.track,
-                        button("Go to word", self.fetch),
-                        None,
-                        label("Start", wrap=False),
+                        label("Window start", wrap=False),
                         self.window,
                         button("Load", lambda: self.fetch(self.window.value())),
-                    )
-                )
+                    ),
+                ))
                 self.help = label()
             else:
                 self.method = choice(
@@ -456,9 +465,9 @@ class Capture(QDialog):
                 self.number.setPrefix("Take ")
                 self.number.setAccessibleName("Speech take")
                 self.generate = button("Generate speech", self.fetch)
-                layout.addLayout(
-                    row(self.method, self.lang, self.number, None, self.generate)
-                )
+                layout.addLayout(self.pair(
+                    row(self.method, self.lang), row(self.number, None, self.generate)
+                ))
                 self.help = label(
                     "Qwen3-TTS uses a short isolated line as a voice reference. Preview the speech before assigning it."
                 )
@@ -486,20 +495,23 @@ class Capture(QDialog):
             "Find a single English dictionary word in this audio window. Adjust either edge after locating it."
         )
         self.locate.setVisible(op in ("mic", "file", "tts"))
-        self.length = label("0.00 s", "time", False)
-        layout.addLayout(
+        self.context = QCheckBox("With context")
+        self.context.setToolTip(
+            "Hear up to 0.35 seconds on each side. Only the highlighted audio is saved."
+        )
+        self.context.toggled.connect(self.player.stop)
+        layout.addLayout(self.pair(
+            row(self.play, self.context, None),
             row(
-                self.play,
                 label("In", wrap=False),
                 self.left,
                 label("Out", wrap=False),
                 self.right,
-                self.length,
                 None,
                 self.locate,
                 button("Reset trim", self.reset_trim),
-            )
-        )
+            ),
+        ))
         self.mode = choice(ws.MODES, "Use recording as")
         self.mode.setCurrentIndex(
             self.mode.findData("voice" if op == "song" else "guide")
@@ -509,9 +521,7 @@ class Capture(QDialog):
         self.name.setAccessibleName("Recording name")
         self.name.setMaxLength(120)
         self.name.setMinimumWidth(130)
-        layout.addLayout(
-            row(label("Name", wrap=False), self.name, self.style, self.mode)
-        )
+        layout.addLayout(self.pair(row(label("Name", wrap=False), self.name), row(self.style, self.mode)))
         self.explain = label()
         layout.addWidget(self.explain)
         self.advanced = QWidget()
@@ -548,16 +558,45 @@ class Capture(QDialog):
         outer.addLayout(row(None, self.cancel, self.saveBtn))
         self.rename()
         self.enable_audio()
-        if op in ("song", "tts"):
+        if (
+            op == "song" and self.same and we.clean(self.original) != we.clean(targets[0]["old"])
+            and ws.matching_takes(self.catalog, targets, self.phrases, self.original)
+        ):
+            # Offer a re-sung occurrence of the requested lyric instead of
+            # silently filling Word with the old lyric at this position.
+            self.find.setText(self.original)
+            self.find.selectAll()
+        elif op in ("song", "tts"):
             self.filter("")
         if op == "file" and file:
             QTimer.singleShot(0, self.fetch)
+
+    def pair(self, left, right):
+        layout = QHBoxLayout()
+        layout.addLayout(left)
+        layout.addLayout(right)
+        self.pairs.append((layout, left, right))
+        return layout
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # A vertical scrollbar may appear as soon as the controls wrap.
+        room = self.contentsRect().width() - self.layout().contentsMargins().left()
+        room -= self.layout().contentsMargins().right() + 22
+        for layout, left, right in getattr(self, "pairs", ()):
+            needed = left.minimumSize().width() + right.minimumSize().width() + layout.spacing()
+            direction = QBoxLayout.Direction
+            layout.setDirection(direction.TopToBottom if needed > room else direction.LeftToRight)
 
     def filter(self, text):
         self.source.blockSignals(True)
         self.source.clear()
         hit = 0
         seen = set()
+        if self.op == "song":
+            self.exact = ws.matching_takes(self.catalog, self.targets, self.phrases, text)
+            matched = {ws.index(p) for p in self.exact}
+            self.sources = self.exact + [p for p in self.catalog if ws.index(p) not in matched]
         for i, p in enumerate(self.sources):
             if self.op == "tts" and p["phrase"] in seen:
                 continue
@@ -565,32 +604,65 @@ class Capture(QDialog):
             haystack = (
                 show if self.op == "tts" else ws.spelling(p) + " " + stamp(p["start"])
             )
-            if text.strip().casefold() not in haystack.casefold():
+            if i >= len(self.exact) and text.strip().casefold() not in haystack.casefold():
                 continue
-            if (
+            if not self.exact and ((
                 self.op == "tts" and p["phrase"] == self.targets[0]["phrase"]
-            ) or ws.index(p) == ws.index(self.targets[0]):
+            ) or ws.index(p)[:2] == ws.index(self.targets[0])[:2]):
                 hit = self.source.count()
             self.source.addItem(show, i)
+            self.source.setItemData(self.source.count() - 1, show, Qt.ItemDataRole.ToolTipRole)
             seen.add(p["phrase"])
         self.source.setCurrentIndex(hit if self.source.count() else -1)
         self.source.blockSignals(False)
         self.source_changed()
+
+    def show_song_match(self, stretch=False):
+        idx = self.source.currentData()
+        details = []
+        manual = self.pcm and (self.b <= self.matched[0] or self.a >= self.matched[1])
+        if manual:
+            details.append("Custom clip")
+        elif idx is not None and idx < len(self.exact):
+            details.append(f"Match {idx + 1} of {len(self.exact)}")
+        if self.pcm:
+            details.append(f"Selected {(self.b - self.a) / R:.2f} s")
+            if len(self.targets) == 1:
+                goal = self.targets[0]["end"] - self.targets[0]["start"]
+                details.append(f"Target {goal:.2f} s")
+            if stretch:
+                details.append("Large stretch")
+            elif not manual and idx == 0 and len(self.exact) > 1 and (self.a, self.b) == self.initial:
+                details.append("Closest fit")
+        fit = "  ·  ".join(details)
+        self.help.setText(
+            (fit + "\n" if fit else "")
+            + ("Outside the matching lyric. Check the word above or choose Go to match."
+               if manual else "Uses the isolated singer. Other sounds may be audible."
+               if self.track.currentData() == "isolated"
+               else "Uses generated vocals. Drag the edges to adjust what you hear.")
+        )
+
+    def track_changed(self):
+        if not self.pcm:
+            self.source_changed()
+            return
+        # A/B the same syllable. Keep manual edges, the search and any
+        # hand-edited spelling, even after moving to a custom window.
+        self.fetch(self.loaded_offset, keep=(self.a, self.b))
 
     def source_changed(self, *args):
         if self.op == "tts":
             self.invalidate_speech()
             return
         self.clear()
-        self.help.setText(
-            "This uses audio from the original isolated vocal. Other sounds may be audible."
-            if self.track.currentData() == "isolated"
-            else "This copies a word from the generated vocals. Drag its edges to fine-tune the selection."
-        )
         idx = self.source.currentData()
+        self.source.setToolTip(self.source.currentText())
         if idx is None:
+            if hasattr(self, "debounce"):
+                self.debounce.stop()
             self.status.setText(
-                "No matching word. Search for part of a word or clear the search."
+                "No match. Try part of a word or a phrase up to 8 seconds in a single line."
             )
             return
         self.word.setText(ws.spelling(self.sources[idx]))
@@ -651,6 +723,7 @@ class Capture(QDialog):
 
     def playing(self, on):
         self.play.setText("Stop" if on else "Preview")
+        self.wave.follow(self.player.proc, self.preview_start / R)
 
     def selection(self):
         return self.pcm[self.a * 4 : self.b * 4]
@@ -662,7 +735,9 @@ class Capture(QDialog):
 
     def preview(self):
         if not self.busy and not self.mic.proc and self.valid():
-            self.player.toggle(self.selection())
+            pad = round(R * 0.35) if self.context.isChecked() else 0
+            self.preview_start = max(0, self.a - pad)
+            self.player.toggle(self.pcm[self.preview_start * 4 : (self.b + pad) * 4])
 
     def busy_state(self, busy, message):
         self.busy = busy
@@ -676,6 +751,7 @@ class Capture(QDialog):
         for obj in (self.left, self.right, self.wave):
             obj.setEnabled(ready)
         ready = bool(ready and self.valid())
+        self.context.setEnabled(ready and (self.a > 0 or self.b < self.frames))
         for obj in (self.play, self.saveBtn, self.analyze):
             obj.setEnabled(ready)
 
@@ -699,6 +775,8 @@ class Capture(QDialog):
         self.wave.update()
         self.pcm = b""
         self.a = self.b = 0
+        if self.op == "song":
+            self.show_song_match()
         self.enable_audio()
         if hasattr(self, "debounce"):
             self.debounce.stop()
@@ -731,7 +809,7 @@ class Capture(QDialog):
         self.busy_state(True, "Trimming the recording…")
         self.job.start(dict(op="mic", mono=b64(data)), self.receive, self.error)
 
-    def fetch(self, offset=None):
+    def fetch(self, offset=None, *, keep=None):
         if self.busy or self.mic.proc:
             return
         if self.op == "tts" and not setup_dialog.require(self, "Generate speech", ["speech"]):
@@ -750,6 +828,7 @@ class Capture(QDialog):
             req.update(src=self.sources[idx])
             if self.op == "song":
                 self.origin = self.track.currentData()
+                self.loaded_offset = offset
                 req.update(origin=self.origin, dest=self.targets[0], offset=offset)
             else:
                 req.update(
@@ -766,14 +845,15 @@ class Capture(QDialog):
             if self.op == "tts"
             else "Reading a short audio window…",
         )
-        self.job.start(req, self.receive, self.error)
+        self.job.start(req, lambda result: self.receive(result, keep), self.error)
 
-    def receive(self, result):
+    def receive(self, result, keep=None):
         self.pcm = base64.b64decode(result["pcm"])
         self.offset = float(result["offset"])
         self.window.setValue(self.offset if self.op != "tts" else 0)
         self.frames = len(self.pcm) // 4
         self.initial = result["start"], result["end"]
+        self.matched = result.get("matched") or self.initial
         self.trim_note = (
             result.get("note")
             or "Drag either edge to trim. Press Space on the waveform to play."
@@ -783,7 +863,7 @@ class Capture(QDialog):
         self.wave.duration = self.frames / R
         self.wave.span = (0, self.frames / R)
         self.busy_state(False, self.trim_note)
-        self.reset_trim()
+        self.set_frames(*(keep or self.initial))
 
     def reset_trim(self):
         if self.pcm:
@@ -814,20 +894,23 @@ class Capture(QDialog):
             spin.setValue(t / R)
             spin.blockSignals(False)
         self.wave.set_cut(self.a / R, self.b / R, 0, self.frames / R, ws.MIN_SEC)
-        self.length.setText(f"{(self.b - self.a) / R:.3f} s")
+        stretch = False
         if not self.valid():
             self.status.setText("Trim this take to 8 seconds or less.")
         else:
             ratios = [
                 (p["end"] - p["start"]) * R / (self.b - self.a) for p in self.targets
             ]
-            if min(ratios) < 0.45 or max(ratios) > 2.25:
+            stretch = min(ratios) < 0.45 or max(ratios) > 2.25
+            if stretch:
                 self.status.setText(
                     "Large stretch for this lyric. Trim the take or try Pronunciation.  "
                     + self.trim_note
                 )
             else:
                 self.status.setText(self.trim_note)
+        if self.op == "song":
+            self.show_song_match(stretch)
         self.rename()
         self.enable_audio()
 

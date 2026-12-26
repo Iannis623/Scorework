@@ -1,9 +1,10 @@
 """Offline SoulX-Singer melody synthesis with a short, in-memory vocal prompt."""
 
-import hashlib, json, os, re, sys
+import hashlib, json, os, sys
 import numpy as np
 from scipy import signal
 import soundfile as sf
+import word_phones
 from singing import FPS, HOP, RATE
 
 
@@ -107,10 +108,7 @@ class ReferenceVoice:
 
     def units(self, phrase):
         for word, frames in phrase["units"]:
-            name = re.sub("[^a-z']", "", word.lower().replace("’", "'"))
-            ph = self.dictionary.get(name) or self.dictionary.get(name.strip("'"))
-            if not ph:
-                ph = sum((self.dictionary.get(c, []) for c in name), []) or ["AH1"]
+            ph = word_phones.english(word, self.dictionary)
             # Give sustained multisyllabic words separate consonant attacks.
             vowels = [i for i, p in enumerate(ph) if p[-1].isdigit()]
             duration = frames / FPS

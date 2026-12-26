@@ -7,6 +7,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import mido
+import band_reading
 import sheet_model as sm
 
 Q = sm.PPQ
@@ -33,7 +34,7 @@ def elem(parent, tag, text=None, **attributes):
     return result
 
 
-def lane_groups(notes):
+def lane_groups(notes, rhythms=None):
     """Allocate extra voices only where independent durations overlap."""
     lanes = collections.defaultdict(list)
     until = {}
@@ -41,7 +42,10 @@ def lane_groups(notes):
         choice = (n["voice"], 0)
         while choice in until and until[choice] > n["at"]:
             previous = lanes[choice][-1]
-            if n["dur"] and previous["at"] == n["at"] and previous["dur"] == n["dur"]:
+            if (
+                n["dur"] and previous["at"] == n["at"] and previous["dur"] == n["dur"]
+                and (rhythms is None or rhythms[n["id"]] == rhythms[previous["id"]])
+            ):
                 break
             choice = (choice[0], choice[1] + 1)
         lanes[choice].append(n)
@@ -223,7 +227,7 @@ def directions(measure, bar, marks):
         direct = elem(
             measure,
             "direction",
-            placement="below" if kind in ("dynamics", "pedal", "wedge") else "above",
+            placement="below" if kind in ("dynamics", "pedal", "wedge", "lyric") else "above",
         )
         typ = elem(direct, "direction-type")
         if kind == "dynamics" and label in LEVELS:
@@ -236,6 +240,9 @@ def directions(measure, bar, marks):
             ET.SubElement(typ, kind, mark.get("attrs", {"type": label}))
         elif kind == "section":
             elem(typ, "rehearsal", label)
+        elif kind == "lyric":
+            direct.set("id", f"lyric-{mark['staff']}-{mark['at']}")
+            elem(typ, "words", label, font_style="italic")
         else:
             elem(typ, "words", label)
         if start:
@@ -245,40 +252,90 @@ def directions(measure, bar, marks):
             elem(direct, "sound", tempo=label)
 
 
+def print_lyrics(root):
+    """Prepare a print-only copy. The MusicXML retains every word offset."""
+    for measure in root.findall(".//measure"):
+        # Verovio vertically stacks overlapping directions on rests. Print
+        # each measure's unpitched words in reading order as one short line.
+        cues = [
+            d for d in measure.findall("direction")
+            if d.get("id", "").startswith("lyric-")
+        ]
+        if cues:
+            words = cues[0].find("direction-type/words")
+            words.text = " ".join(d.findtext("direction-type/words") for d in cues)
+            words.set("font-size", "8")
+            offset = cues[0].find("offset")
+            if offset is not None and measure.find("note/rest[@measure='yes']") is not None:
+                cues[0].remove(offset)
+            for d in cues[1:]:
+                measure.remove(d)
+        # Both PDF backends lack Verovio's private-use font for chord
+        # accidentals. Use the same chord spelling as the editable sheet.
+        for chord in measure.findall("harmony"):
+            note = chord.findtext("root/root-step")
+            accidental = chord.findtext("root/root-alter", "0")
+            tail = chord.find("kind").get("text", "")
+            label = note + {"-1": "b", "1": "#"}.get(accidental, "") + tail
+            chord.tag = "direction"
+            chord.set("placement", "above")
+            chord.remove(chord.find("root"))
+            chord.remove(chord.find("kind"))
+            typ = ET.Element("direction-type")
+            elem(typ, "words", label, font_size=8)
+            chord.insert(0, typ)
+
+
+def band_voices(data):
+    """Reserve each note's voice across bar lines, including a split keyboard."""
+    # Assigning each measure independently can strand one end of a tie.
+    # A two-staff part also needs distinct voice numbers on the two staves.
+    notes = [dict(n, voice=1) for n in data["notes"]]
+    index = {n["id"]: n for n in notes}
+    following = dict(data["ties"])
+    joined = set(following.values())
+    chains, rhythms = {}, {}
+    by_staff = collections.defaultdict(list)
+    for n in notes:
+        uid = n["id"]
+        if uid in joined:
+            continue
+        chain = [uid]
+        while chain[-1] in following:
+            if following[chain[-1]] in chain:
+                raise ValueError("Check the loop in the tied notes.")
+            chain.append(following[chain[-1]])
+        chains[uid] = chain
+        # Chord tones with different internal attacks need separate voices,
+        # even if they start and end together.
+        rhythms[uid] = tuple(index[k]["dur"] for k in chain)
+        end = index[chain[-1]]
+        by_staff[n["staff"]].append(dict(n, dur=end["at"] + end["dur"] - n["at"]))
+    staffs = []
+    voice = 1
+    for i, staff in enumerate(data["staffs"]):
+        staffs.append(dict(staff, voice=voice))
+        lanes = list(lane_groups(by_staff[i], rhythms))
+        for offset, (_, members) in enumerate(lanes):
+            for n in members:
+                for uid in chains[n["id"]]:
+                    index[uid]["voice"] = voice + offset
+        voice += max(1, len(lanes))
+    return dict(data, notes=notes, staffs=staffs)
+
+
 def band_xml(data, path):
     """Write independent, named MusicXML parts with a playable drum kit."""
     doc = None
     for i, staff in enumerate(data["staffs"]):
         drum = staff["kit"]
         part_id = f"P{i + 1}"
-        notes = [dict(n, staff=0, voice=1) for n in data["notes"] if n["staff"] == i]
+        notes = [dict(n, staff=0) for n in data["notes"] if n["staff"] == i]
         ids = {n["id"] for n in notes}
         links = {
             k: [g for g in data[k] if ids.issuperset(g)]
             for k in ("slurs", "ties", "beams")
         }
-        # Reserve a voice until the end of each original event. Reassigning
-        # voices after splitting measures can strand one end of a tie.
-        following = dict(links["ties"])
-        joined = set(following.values())
-        index = {n["id"]: n for n in notes}
-        groups = {}
-        for n in notes:
-            uid = n["id"]
-            if uid in joined:
-                continue
-            chain = [uid]
-            while chain[-1] in following:
-                if following[chain[-1]] in chain:
-                    raise ValueError("Check the loop in the tied notes.")
-                chain.append(following[chain[-1]])
-            end = index[chain[-1]]
-            groups[uid] = (dict(n, dur=end["at"] + end["dur"] - n["at"]), chain)
-        lanes = lane_groups([group[0] for group in groups.values()])
-        for voice, (_, members) in enumerate(lanes, 1):
-            for n in members:
-                for uid in groups[n["id"]][1]:
-                    index[uid]["voice"] = voice
         bars = [
             dict(
                 b, clefs=["G2" if drum else b["clefs"][i]], key=0 if drum else b["key"]
@@ -287,7 +344,7 @@ def band_xml(data, path):
         ]
         sub = dict(
             data,
-            band=False,
+            band=False, band_part=True,
             staffs=[dict(staff, voice=1)],
             bars=bars,
             notes=notes,
@@ -356,13 +413,121 @@ def band_xml(data, path):
     ET.ElementTree(doc).write(path, encoding="utf-8", xml_declaration=True)
 
 
+def excerpt_marks(marks, start, stop):
+    """Keep the directions in force at the first note and close open spans."""
+    carried, opened, result = {}, {}, []
+    for item in sorted(marks, key=lambda mark: mark["at"]):
+        at, kind = item["at"], item["kind"]
+        if at > stop:
+            break
+        attrs = item.get("attrs", {})
+        key = kind, item["staff"], attrs.get("number", "1")
+        if kind in ("pedal", "wedge", "octave-shift"):
+            change = attrs.get("type", item["text"])
+            if change in ("stop", "discontinue"):
+                if key not in opened:
+                    continue
+                del opened[key]
+                if at <= start:
+                    carried.pop(key, None)
+                    continue
+            elif at >= stop:
+                continue
+            elif change not in ("change", "continue"):
+                opened[key] = item
+                if at < start:
+                    carried[key] = item
+                elif at == start:
+                    carried.pop(key, None)
+        elif at >= stop:
+            continue
+        elif kind in ("tempo", "dynamics"):
+            if at < start:
+                carried[key] = item
+            elif at == start:
+                carried.pop(key, None)
+        if at >= start:
+            result.append(dict(item, at=at - start))
+    for item in opened.values():
+        attrs = dict(item.get("attrs", {}), type="stop")
+        result.append(dict(item, at=stop - start, text="stop", attrs=attrs))
+    return [dict(item, at=0) for item in carried.values()] + result
+
+
+def excerpt(score, bounds):
+    """Create an independent notation copy of an inclusive range of bars."""
+    if (not isinstance(bounds, (tuple, list)) or len(bounds) != 2
+            or any(type(i) is not int for i in bounds)
+            or not 0 <= bounds[0] <= bounds[1] < len(score["bars"])):
+        raise ValueError("Choose a range of bars in this sheet.")
+    first, last = bounds
+    measures = score["bars"][first : last + 1]
+    start = measures[0]["at"]
+    stop = measures[-1]["at"] + measures[-1]["dur"]
+    bars = []
+    for measure in measures:
+        bar = dict(measure, at=measure["at"] - start)
+        if "key_changes" in bar:
+            bar["key_changes"] = [dict(k, at=k["at"] - start) for k in bar["key_changes"]]
+        bars.append(bar)
+    notes = []
+    for n in score["notes"]:
+        a = n["at"]
+        b = a + n["dur"]
+        if a >= stop or (a < start and b <= start):
+            continue
+        note = dict(n, at=max(a, start) - start, dur=min(b, stop) - max(a, start))
+        if a < start:
+            # The syllable and attack happened before the printed passage.
+            note.pop("lyric", None)
+            note.pop("marks", None)
+        notes.append(note)
+    ids = {n["id"] for n in notes}
+    links = {
+        kind: [group for group in score[kind] if ids.issuperset(group)]
+        for kind in ("ties", "slurs", "beams")
+    }
+    times = {}
+    for clock, grid in score["times"].items():
+        zero = sm.interpolate(grid, start)
+        times[clock] = ([[0, 0.0]]
+                        + [[t - start, sec - zero] for t, sec in grid if start < t < stop]
+                        + [[stop - start, sm.interpolate(grid, stop) - zero]])
+    span = f"Bar {bars[0]['number']}" if first == last else f"Bars {bars[0]['number']}–{bars[-1]['number']}"
+    return sm.validate(dict(
+        score, title=score["title"] + " · " + span, bars=bars, notes=notes,
+        marks=excerpt_marks(score["marks"], start, stop), times=times, **links,
+    ))
+
+
 def signature(data, bar):
     return bar["key"], bar.get("minor", data.get("minor", False))
+
+
+def label_instruments(entry, part, staffs):
+    """Keep the lead singer and accompaniment distinct in a multi-staff part."""
+    if not any(s.get("program", 0) for s in staffs):
+        return
+    for i, staff in enumerate(staffs, 1):
+        instrument = elem(entry, "score-instrument", id=f"P1-I{i}")
+        elem(instrument, "instrument-name", staff["name"])
+    for i, staff in enumerate(staffs, 1):
+        midi = elem(entry, "midi-instrument", id=f"P1-I{i}")
+        elem(midi, "midi-channel", i)
+        elem(midi, "midi-program", staff["program"] + 1)
+    if len(staffs) > 1:
+        for note in part.iter("note"):
+            if note.find("pitch") is not None:
+                # MusicXML places the instrument after ties, before voice.
+                idx = list(note).index(note.find("voice"))
+                note.insert(idx, ET.Element("instrument", id="P1-I" + note.findtext("staff", "1")))
 
 
 def musicxml(data, path):
     if data.get("band"):
         return band_xml(data, path)
+    if data.get("band_part"):
+        data = band_voices(data)
     root = ET.Element("score-partwise", version="4.0")
     elem(elem(root, "work"), "work-title", data["title"])
     idn = elem(root, "identification")
@@ -431,6 +596,12 @@ def musicxml(data, path):
                     for n in notes
                     if n["id"] in connections[3] and not n["inward"]
                 }
+                if data.get("band_part"):
+                    for group in band_reading.automatic_beams(notes, bar, connections[3]):
+                        for k, n in enumerate(group):
+                            beaming[n["at"], n["dur"]] = (
+                                "begin" if k == 0 else "end" if k + 1 == len(group) else "continue"
+                            )
                 for n in notes:
                     chord = bool(n["dur"] and n["at"] == last)
                     if not chord:
@@ -453,7 +624,9 @@ def musicxml(data, path):
             elem(elem(m, "barline", location="right"), "bar-style", "light-heavy")
         prev = bar
     if path is None:
+        # A band part gets its own unique instrument and channel in band_xml.
         return root
+    label_instruments(entry, part, data["staffs"])
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
 
@@ -531,7 +704,7 @@ def track(events):
 
 def midi(data, path, *, preview=False):
     """Use musical ticks for exchange. The audition follows the recording clock."""
-    file = mido.MidiFile(ticks_per_beat=Q)
+    file = mido.MidiFile(ticks_per_beat=Q, charset="utf-8")
     control = []
     total = sm.end_time(data)
     if preview:
@@ -603,6 +776,19 @@ def midi(data, path, *, preview=False):
                 ),
             ),
         ]
+        if not preview:
+            captions = [
+                (n["at"], n["lyric"]) for n in data["notes"]
+                if n["staff"] == staff and n.get("lyric")
+            ]
+            captions.extend(
+                (m["at"], m["text"]) for m in data["marks"]
+                if m["staff"] == staff and m["kind"] == "lyric"
+            )
+            events.extend(
+                (at, 0, mido.MetaMessage("lyrics", text=label))
+                for at, label in captions
+            )
         # Avoid stuck or prematurely released notes on a retrigger.
         next_at = {}
         for start, stop, value, level in sorted(by_staff[staff], reverse=True):
@@ -716,10 +902,14 @@ def render(data, folder, base=None):
     audition.unlink()
     if base is not None:
         midi(data, folder / "Score.mid")
-        musicxml(data, folder / "Score.musicxml")
+        # Use the same readable keyboard clefs as the full band viewer.
+        # The MIDI, playback and draft keep their original events and clocks.
+        printed = dict(data, bars=band_reading.keyboard_bars(base)) if data.get("band") else data
+        musicxml(printed, folder / "Score.musicxml")
         sm.atomic(folder / "Events.json", events(data, base))
         engine.pdf(
             folder / "Score.musicxml",
             folder / "Score.pdf",
             pedals=data.get("show_pedal", False),
+            band=data.get("band", False),
         )

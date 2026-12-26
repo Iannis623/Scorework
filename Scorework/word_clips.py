@@ -32,6 +32,7 @@ CHECKS = (
     "control_fit",
     "mix_guard",
     "smooth_heard",
+    "smooth_fit",
     "balance_fit",
     "dry_voice_fit",
     "dry_delivery",
@@ -52,6 +53,7 @@ CHECKS = (
     "variants",
     "applied_ms",
     "guide_used",
+    "guide_take",
     "sung_span",
     "direct_seconds",
     "repeat_guide",
@@ -122,6 +124,7 @@ def signature(home, latest, options, cuts, until):
             worker / name
             for name in (
                 "singing.py",
+                "lyric_rhythm.py",
                 "vocal_review.py",
                 "stem_audio.py",
                 "reference_voice.py",

@@ -87,10 +87,16 @@ def exercise(base):
     failures = []
     observed = []
 
-    def next_page(callback):
-        def run():
+    def next_page(callback, *, nested=False):
+        def run(retries=80):
             d = app.activeModalWidget()
             try:
+                # The shortcut opens a workspace, then posts its nested page
+                # on the event loop. On a cold start the outer window can
+                # take longer to construct than the initial timer delay.
+                if nested and retries and (d is None or d.currentPage() is d):
+                    QTimer.singleShot(40, lambda: run(retries - 1))
+                    return
                 assert d is not None, (callback.__name__, app.activeWindow())
                 callback(d)
             except Exception:
@@ -625,7 +631,7 @@ def exercise(base):
         assert (folder / "Vocal cues.lrc").read_text() == saved + "[00:05.87]\n"
 
     with patch.object(w, "requestModels", side_effect=AssertionError("Text matching needs no model")):
-        next_page(match_page)
+        next_page(match_page, nested=True)
         w.editVocals(match=True)
     assert not failures and observed[-1] == "match", failures
 
@@ -640,6 +646,16 @@ def exercise(base):
         d.start.setText("05.50")
         assert not d.apply.isEnabled() and "ends" in d.help.text()
         d.start.setText("2.90")
+        d.apply.click()
+
+    def move_section(d):
+        assert d.scope.currentText() == "Selected lines (2)"
+        assert d.text() == "Sing a note" and not d.apply.isEnabled()
+        d.start.setText("3.01")
+        assert not d.apply.isEnabled() and "03.00" in d.help.text()
+        d.start.setText("0.785")
+        assert d.apply.isEnabled() and "0.215 s earlier" in d.help.text()
+        assert "00:02.785" in d.help.text()
         d.apply.click()
 
     def join_lines(d):
@@ -677,9 +693,16 @@ def exercise(base):
         assert button(d, "Pronunciation").isEnabled() and button(d, "Render changes").isEnabled()
         lines.table.setCurrentCell(0, 2)
         QTest.keyClick(lines.table, Qt.Key.Key_Down, Qt.KeyboardModifier.ShiftModifier)
-        assert lines.selected_lines() == [0, 1] and not lines.time_button.isEnabled()
+        assert lines.selected_lines() == [0, 1] and lines.time_button.isEnabled()
         assert lines.range_caption.isVisible() and not lines.entry.isVisible()
         assert "2 lines selected" in lines.range_caption.text()
+        next_page(move_section)
+        lines.time_button.click()
+        assert lines.editor.toPlainText() == before.replace("01.00", "00.785").replace("03.00", "02.785")
+        lines.editor.undo()
+        assert lines.editor.toPlainText() == before
+        lines.table.setCurrentCell(0, 2)
+        QTest.keyClick(lines.table, Qt.Key.Key_Down, Qt.KeyboardModifier.ShiftModifier)
         next_page(join_lines)
         lines.merge_button.click()
         assert lines.table.rowCount() == 1 and lines.table.currentRow() == 0

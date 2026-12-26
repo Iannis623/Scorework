@@ -14,6 +14,33 @@ import tempfile
 
 MODEL = "Qwen3-ASR-1.7B-hf"
 VERSION = "isolated-en-v3"
+WORD = re.compile(r"[a-zA-Z]+(?:['’][a-zA-Z]+)*")
+
+
+def without_loop(text, seconds):
+    """Keep the text around an implausibly fast, exact decoder loop.
+
+    Real choruses repeat and a rap can be very fast. Require both a long
+    identical cycle and more repetitions than fit in the *whole* passage.
+    Punctuation and case alone do not count as a different word.
+    """
+    limit = max(24, round(5.2 * seconds) + 6)
+    if len(text) < limit:
+        return text
+    tokens = list(WORD.finditer(text))
+    if len(tokens) < limit:
+        return text
+    words = [token.group().lower() for token in tokens]
+    for period in range(1, 7):
+        begin = 0
+        for i in range(period, len(words) + 1):
+            if i < len(words) and words[i] == words[i - period]:
+                continue
+            if i - begin >= max(limit, 6 * period):
+                end = tokens[i].start() if i < len(words) else len(text)
+                return (text[:tokens[begin].start()] + text[end:]).strip()
+            begin = i - period + 1
+    return text
 
 
 def available(app):
@@ -57,12 +84,18 @@ def load(voice, app, backend="auto"):
         if not all(
             isinstance(row, dict)
             and isinstance(row.get("text"), str)
+            and len(row["text"]) <= 16000
             and 0 <= row["start"] < row["end"] < 86400
+            and row["end"] - row["start"] <= 66
             for row in rows
         ):
             return None
+        if any(a["start"] > b["start"] or a["end"] > b["end"] for a, b in zip(rows, rows[1:])):
+            return None
+        if any(without_loop(r["text"], r["end"] - r["start"]) != r["text"] for r in rows):
+            return None
         return rows
-    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
         return None
 
 
@@ -123,16 +156,18 @@ def sections(x, spans, limit=64):
 
 
 def read_section(reader, audio, start, end, voiced, notify):
-    """Retry a near-empty decoding once, in two shorter musical phrases."""
+    """Retry an empty or looping decode once, in two shorter musical phrases."""
     import numpy as np
 
     rate = 16000
     wave = audio[round(start * rate) : round(end * rate)]
-    text = reader.read(wave)
+    raw = reader.read(wave)
+    text = without_loop(raw, end - start)
+    loop = text != raw
     original = [dict(start=start, end=end, text=text)]
     busy = sum(max(0.0, min(end, b) - max(start, a)) for a, b in voiced)
-    count = len(re.findall(r"[a-zA-Z]+(?:['’][a-zA-Z]+)*", text))
-    if busy < 8.0 or count >= 0.4 * busy:
+    count = len(WORD.findall(text))
+    if busy < (4.0 if loop else 8.0) or (not loop and count >= 0.4 * busy):
         return original
     # A quiet valley near the middle avoids repeating the same pre-roll
     # that made the model lose its place. Do not retry instrumental rests.
@@ -149,12 +184,18 @@ def read_section(reader, audio, start, end, voiced, notify):
     for a, b in ((start, split), (split, end)):
         if not any(min(y, b) - max(a, x) > 0.25 for x, y in voiced):
             continue
-        value = reader.read(audio[round(a * rate) : round(b * rate)])
+        value = without_loop(reader.read(audio[round(a * rate) : round(b * rate)]), b - a)
         if value:
             halves.append(dict(start=a, end=b, text=value))
-    words = re.findall(r"[a-zA-Z]+(?:['’][a-zA-Z]+)*", as_text(halves).lower())
-    if len(set(words)) < 3 or not count + 2 <= len(words) <= 5.2 * busy + 6:
+    words = WORD.findall(as_text(halves).lower())
+    if (len(set(words)) < 3 and not loop) or not count + 2 <= len(words) <= 5.2 * busy + 6:
         return original
+    if loop and count:
+        # A long run of vowels can follow a perfectly good opening line.
+        # Keep the surviving words in order, even when the retry is longer.
+        newer = iter(words)
+        if not all(word in newer for word in WORD.findall(text.lower())):
+            return original
     return halves
 
 
@@ -200,7 +241,7 @@ class Reader:
         return " ".join(text.split()).strip()
 
 
-def transcribe(voice, app, notify, backend="auto"):
+def transcribe(voice, app, notify, backend="auto", *, windows=None):
     import gpu_audio
     import lyrics
     import numpy as np
@@ -213,7 +254,7 @@ def transcribe(voice, app, notify, backend="auto"):
     if not available(app):
         raise ValueError("The optional local lyric reader is unavailable.")
     dest = cache_file(path, app, backend)
-    known = load(path, app, backend)
+    known = load(path, app, backend) if windows is None else None
     if known is not None:
         return known
     notify("Finding sung phrases…")
@@ -229,14 +270,33 @@ def transcribe(voice, app, notify, backend="auto"):
         raise ValueError("The isolated voice is empty.")
     audio = signal.resample_poly(np.concatenate(blocks), 160, 441)
     del blocks
-    voiced = lyrics.regions(audio)
-    spans = list(sections(audio, voiced))
+    if windows is None:
+        voiced = lyrics.regions(audio)
+        spans = list(sections(audio, voiced))
+    else:
+        # A retry contains just the passages selected by the first pass.
+        # Never use it to answer a request for the isolated transcript.
+        # A take comparison may have more, shorter clips than a retry.
+        too_many = len(windows) > 24 or (
+            len(windows) > 8 and sum(b - a for a, b in windows) > 120
+        )
+        if too_many or not all(
+            0 <= a < b <= len(audio) / 16000 + 0.001 and b - a <= 66
+            for a, b in windows
+        ):
+            raise ValueError("Check the lyric passage times.")
+        spans = windows
     if not spans:
         raise ValueError("No clear vocal sections were found.")
 
     def listen(engine):
         rows = []
         for i, (l, r) in enumerate(spans, 1):
+            if windows is not None:
+                notify(f"Checking uncertain singing   ·   {i} of {len(spans)}")
+                text = engine.read(audio[round(l * 16000) : round(r * 16000)])
+                rows.append(dict(start=l, end=r, text=without_loop(text, r - l)))
+                continue
             notify(f"Listening to the isolated voice   ·   {i} of {len(spans)}")
             rows.extend(read_section(engine, audio, l, r, voiced, notify))
         return rows
@@ -262,21 +322,26 @@ def transcribe(voice, app, notify, backend="auto"):
         results = listen(Reader(app))
     if cache_file(path, app, backend) != dest:
         raise ValueError("The vocal track changed. Open the song and try again.")
-    if not as_text(results):
+    # A blank first take is a valid reason to try a clearer delivery.
+    # Whole-song transcription still needs at least one recognized line.
+    if windows is None and not as_text(results):
         raise ValueError("The reader could not make out the words.")
-    store(dest, results)
+    if windows is None:
+        store(dest, results)
     return results
 
 
-def check(voice, app, notify, backend="auto"):
+def check(voice, app, notify, backend="auto", *, windows=None):
     """Read in a separate worker to keep the two model libraries independent."""
     import subprocess
 
-    rows = load(voice, app, backend)
+    rows = load(voice, app, backend) if windows is None else None
     if rows is not None:
         return rows
     command = [sys.executable, "-B", "-u", str(Path(__file__).absolute()), str(voice),
                backend]
+    if windows is not None:
+        command.append(json.dumps(windows))
     with subprocess.Popen(
         command, stdout=subprocess.PIPE, text=True, encoding="utf-8"
     ) as worker:
@@ -316,7 +381,8 @@ def main():
 
     try:
         backend = sys.argv[2] if len(sys.argv) > 2 else "auto"
-        rows = transcribe(Path(sys.argv[1]), engine.APP, lambda x: send(status=x), backend)
+        windows = json.loads(sys.argv[3]) if len(sys.argv) > 3 else None
+        rows = transcribe(Path(sys.argv[1]), engine.APP, lambda x: send(status=x), backend, windows=windows)
         send(sections=rows)
     except KeyboardInterrupt:
         return 130

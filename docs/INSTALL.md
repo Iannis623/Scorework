@@ -110,6 +110,11 @@ Close Scorework before using the following source commands.
 | `./install --doctor` | Check required and optional tools, worker imports and pack availability. Missing optional packs are normal. |
 | `./install --retire piano` | Move a manager-installed pack to a recoverable folder. Dependent packs must be moved first. |
 | `./install --restore piano` | Verify and restore the last saved copy of that pack locally. You can also use **Restore** on the individual pack in Models. |
+| `./install --remove piano --dry-run` | Preview which installed pack would be removed and its model file size. |
+| `./install --remove piano --yes` | Permanently remove just the installed piano pack. Keeps saved copies and shared prerequisites. |
+| `./install --remove-saved piano --yes` | Permanently delete the most recent saved copy only. Replace `--yes` with `--dry-run` to preview it. |
+
+In the desktop, choose **Models → On disk** to see packs and sizes. Select a pack and click **Remove…**. If another installed pack requires it, remove that pack first. Older installations without receipts must match the shipped file checksums. Unrecognized private libraries stay under `retired`. Standalone SheetSage2 installations, the worker, download caches and music projects are separate. The installed `scorework-models` command accepts the same removal options.
 
 The app and private worker are in `~/.local/share/scorework/app` and `env`. The same parent contains `python`, `song-libs`, `models`, `receipts`, `backups` and `retired`. Downloads and test environments can occupy space under `~/.cache/scorework/setup` or your XDG cache location. Songs and their numbered takes live separately under `~/Music/Scorework` unless you change the output directory.
 

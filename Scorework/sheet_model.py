@@ -267,6 +267,36 @@ def edit_file(session, source, sha):
     return directory(session, source) / ("Draft " + sha[:12] + ".json")
 
 
+def draft_data(base, draft=None):
+    """Keep the original score and current take's clock separate from edits."""
+    data = copy.deepcopy(base)
+    if draft is not None:
+        if not isinstance(draft, dict) or draft.get("format", FORMAT) != FORMAT:
+            raise ValueError("Choose a compatible Scorework sheet draft.")
+        if draft["hash"] != base["hash"]:
+            raise ValueError("This draft belongs to another score.")
+        for key in ("notes", "ties", "slurs", "beams"):
+            if not isinstance(draft[key], list):
+                raise ValueError("Invalid notes or connections in the draft.")
+            data[key] = draft[key]
+        for n in data["notes"]:
+            if (not isinstance(n.get("id"), str) or not isinstance(n.get("lyric", ""), str)
+                    or not all(isinstance(n.get(k), int)
+                               for k in ("staff", "voice", "step", "alter", "at", "dur"))
+                    or not all(isinstance(mark, str) for mark in n.get("marks", []))):
+                raise ValueError("Invalid note in the draft.")
+        # A sung word may have a timestamp but no corresponding vocal note.
+        for mark in draft.get("marks", []):
+            if mark["kind"] != "lyric":
+                continue
+            if (not isinstance(mark["text"], str) or not isinstance(mark["at"], int)
+                    or not isinstance(mark["staff"], int) or not 0 <= mark["staff"] < len(data["staffs"])
+                    or not 0 <= mark["at"] < end_time(data)):
+                raise ValueError("Invalid lyric cue in the draft.")
+            data["marks"].append(mark)
+    return data
+
+
 @contextlib.contextmanager
 def locked(folder):
     """Keep simultaneous editor windows from winning the same name."""
@@ -305,14 +335,21 @@ def changed_bars(base, score):
     for kind in ("ties", "beams", "slurs"):
         for chain in set(map(tuple, base[kind])) ^ set(map(tuple, score[kind])):
             changed.update(chain)
-    return sorted(
-        {
-            bar_index(score, notes[k]["at"])
-            for k in changed
-            for notes in (earlier, later)
-            if k in notes
+    bars = {
+        bar_index(score, notes[k]["at"])
+        for k in changed
+        for notes in (earlier, later)
+        if k in notes
+    }
+
+    def cues(data):
+        return {
+            (m["at"], m["staff"], m["text"])
+            for m in data.get("marks", ()) if m["kind"] == "lyric"
         }
-    )
+
+    bars.update(bar_index(score, t) for t, _, _ in cues(base) ^ cues(score))
+    return sorted(bars)
 
 
 def atomic(path, value):
@@ -331,6 +368,17 @@ def atomic(path, value):
             os.replace(f.name, path)
         finally:
             Path(f.name).unlink(missing_ok=True)
+
+
+def keep_unreadable(folder, raw):
+    """Keep the original bytes intact before the user edits a recovered sheet."""
+    with tempfile.NamedTemporaryFile(
+        dir=folder, prefix="Unreadable draft ", suffix=".json", delete=False
+    ) as backup:
+        backup.write(raw)
+        backup.flush()
+        os.fsync(backup.fileno())
+    return Path(backup.name)
 
 
 def validate(score):
@@ -420,7 +468,7 @@ class Score:
         )
 
     def changes(self):
-        return {k: self.data[k] for k in ("ties", "slurs", "beams")}
+        return {k: self.data[k] for k in ("ties", "slurs", "beams", "marks")}
 
     def commit(self, label, updates, connections=None, select=None):
         prior = {k: self.notes.get(k) for k in updates}
@@ -722,16 +770,16 @@ class Score:
             {},
             {
                 k: [g for g in self.data[k] if not self.selection.intersection(g)]
-                for k in self.changes()
+                for k in ("ties", "slurs", "beams")
             },
         )
 
-    def reset(self, source):
+    def reset(self, source, label="Restore original"):
         original = copy.deepcopy(source)
         patch = dict.fromkeys(self.notes)
         patch.update({n["id"]: n for n in original["notes"]})
         return self.commit(
-            "Restore original", patch, {k: original[k] for k in self.changes()}, set()
+            label, patch, {k: original[k] for k in self.changes()}, set()
         )
 
 

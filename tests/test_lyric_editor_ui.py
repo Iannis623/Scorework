@@ -1,5 +1,6 @@
 """Exercise the reference text and the comparison in a real nested Qt page."""
 
+import json
 import os
 from pathlib import Path
 import runpy
@@ -17,7 +18,7 @@ if os.name == "nt":
 from PyQt6.QtCore import QMimeData, QPoint, Qt, QTimer
 from PyQt6.QtGui import QContextMenuEvent, QTextCursor
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QFileDialog, QMenu, QPushButton
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMenu, QPlainTextEdit, QPushButton, QWidget
 
 CTRL = Qt.KeyboardModifier.ControlModifier
 SHIFT = Qt.KeyboardModifier.ShiftModifier
@@ -89,6 +90,96 @@ def search(field, page):
     assert field.toPlainText() == lyrics
 
 
+def check_new_project(folder):
+    """Uncertain words can be reviewed before the first performance is generated."""
+    from vocal_workspace import LyricChecks, LyricLines
+
+    text = "[00:02.00]🎵Sing again\n[00:04.00](Echo)\n[00:05.00]Home"
+    words = [
+        dict(start=2, end=2.6, word="Sing", confidence=.92),
+        dict(start=2.6, end=3.1, word="again", confidence=.31),
+        dict(start=4, end=4.4, word="Echo", confidence=.3, backing=True),
+        dict(start=5, end=6, word="Home", confidence=.2, from_reference=True),
+        dict(start=6, end=7, word="Noise", confidence="bogus"),
+    ]
+    (folder / "Words.json").write_text(json.dumps(words), encoding="utf-8")
+    parent = QWidget()
+    editor = QPlainTextEdit(text)
+    lines = LyricLines(editor, text)
+    checks = LyricChecks(parent, lines, folder, None)
+    plays = []
+    checks.audition.connect(lambda a, b: plays.append((a, b)))
+    assert checks.count() == 2 and checks.shortcut.isEnabled()
+    checks.advance()
+    assert lines.entry.selectedText() == "again" and plays == [(2.6, 3.1)]
+    lines.flip()
+    checks.advance()
+    assert editor.textCursor().selectedText() == "again" and len(plays) == 2
+    lines.change_document(text.replace("again", "along"))
+    checks.advance()
+    assert checks.count() == 1 and not checks.shortcut.isEnabled() and len(plays) == 2
+    editor.undo()
+    checks.refresh()
+    assert checks.count() == 2 and checks.shortcut.isEnabled()
+
+    # Keep nearby doubts together, skip over confident words and resume
+    # at the next passage even if the previous fix changed the word count.
+    text = "[00:02.00]Fly so high with the wind today"
+    words = [dict(start=2+i*.4, end=2.3+i*.4, word=w, confidence=.9 if i in (1, 4, 5) else .3)
+             for i, w in enumerate("Fly so high with the wind today".split())]
+    words[2].update(reader="qwen3", confidence=.53)
+    words[5].update(confidence=.53)
+    (folder / "Words.json").write_text(json.dumps(words), encoding="utf-8")
+    editor = QPlainTextEdit(text)
+    lines = LyricLines(editor, text)
+    checks = LyricChecks(parent, lines, folder, None)
+    assert checks.count() == 4 and checks.previous.isEnabled()
+    checks.advance(-1)
+    assert lines.entry.selectedText() == "today"
+    checks.advance()
+    assert lines.entry.selectedText() == "Fly"
+    checks.advance()
+    assert lines.entry.selectedText() == "high with"
+    lines.change_document(text.replace("high with", "far above us"))
+    checks.advance(-1)
+    assert lines.entry.selectedText() == "Fly"
+    checks.advance()
+    assert checks.count() == 3 and lines.entry.selectedText() == "today"
+    checks.advance()
+    assert lines.entry.selectedText() == "Fly"
+    lines.change_document(text.replace("02.00", "12.00"))
+    checks.refresh()
+    assert not checks.shortcut.isEnabled() and not checks.previous.isEnabled()
+
+    # A generated pronunciation can need review even with confident input.
+    latest = folder / "test-generated"
+    latest.mkdir()
+    data = {"vocal_takes": {"review_ranges": [[12, 14.5], [14, 13], ["bad", 10]]}}
+    (latest / "Performance.json").write_text(json.dumps(data))
+    checks = LyricChecks(parent, lines, folder, latest)
+    assert checks.count() == 2 and "Check sung words" in checks.itemText(1)
+    checks.audition.connect(lambda a, b: plays.append((a, b)))
+    checks.advance()
+    assert plays[-1] == (12, 14.5) and checks.checks_singing()
+    from vocal_workspace import LineAudio
+
+    recording, voice, singing = (folder / name for name in ("mix", "voice", "singing"))
+    for path in (recording, voice, singing):
+        path.touch()
+    audio = LineAudio(recording, voice, singing, None, recording)
+    assert audio.count() == 4 and audio.currentData() == str(recording)
+    audio.automatic(check=True, sung=checks.checks_singing())
+    assert audio.currentData() == str(singing)
+    audio.automatic(check=True)
+    assert audio.currentData() == str(voice)
+    assert LineAudio(recording, None, None, None, recording).isHidden()
+    manual = LineAudio(recording, voice, singing, None, recording, automatic=False)
+    assert manual.count() == 3 and manual.currentData() == str(recording)
+    assert manual.itemText(0) == "Original vocals" and manual.itemText(2) == "Generated vocals"
+    manual.setCurrentIndex(0)
+    assert manual.currentData() == str(voice)
+
+
 def exercise(folder):
     os.environ.update(HOME=str(folder), USERPROFILE=str(folder), LOCALAPPDATA=str(folder / "local"),
                       APPDATA=str(folder / "roaming"), XDG_CONFIG_HOME=str(folder / "config"))
@@ -96,12 +187,13 @@ def exercise(folder):
     sys.path.insert(0, str(root))
     gui = runpy.run_path(str(root / "scorework"))
     from lyric_editor import DifferenceTable, LyricSplitter, ReferenceText
-    from lyric_review import LyricReview
+    from lyric_review import LyricReview, ReviewAudio
     from phrase_editor import PhraseEditor
 
     app = QApplication([])
     app.setStyle("Fusion")
     app.setStyleSheet(gui["STYLE"])
+    check_new_project(folder)
     workspace = gui["ui"].Workspace(None, "Edit vocals")
     workspace.resize(980, 740)
     workspace.show()
@@ -188,8 +280,33 @@ def exercise(folder):
         assert pair.current.toPlainText().count("see") == 2 and pair.result.toPlainText().count("hear") == 2
         assert grid.item(1, 3).text() == "Provided"
         assert button(page, "Apply 2 fixes").isEnabled()
+        # A previous explicit choice on another line is never swept up.
+        grid.focus_difference(0)
+        QTest.keyClick(grid, KEY.Key_D, CTRL)
+        assert len(grid.selected()) == 1
         button(page, "Reset choices").click()
         assert grid.item(1, 3).text() == "Auto"
+        grid.focus_difference(0)
+        QTest.keyClick(grid, KEY.Key_D, CTRL)
+        assert [r["order"] for r in grid.selected()] == [0, 1]
+        assert pair.result.toPlainText().count("hear") == 2
+        QTest.keyClick(grid, KEY.Key_1)
+        assert pair.result.toPlainText().count("see") == 2
+        history_button(page, "Undo").click()
+        assert pair.result.toPlainText().count("hear") == 2
+        grid.focus_difference(0)
+        grid.setFocus()
+        from PyQt6.QtGui import QContextMenuEvent
+        at = grid.visualItemRect(grid.item(0, 1)).center()
+        app.sendEvent(grid.viewport(), QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, at, grid.viewport().mapToGlobal(at)
+        ))
+        QTest.qWait(26)
+        pop = app.activePopupWidget()
+        assert pop and pop.actions()[0].text().startswith("Select matching changes (2)")
+        pop.actions()[0].trigger()
+        pop.close()
+        assert len(grid.selected()) == 2
         click_cell(grid, 0, 0)
         button(page, "Keep “see”").click()
         button(page, "Review next (1)").click()
@@ -479,6 +596,46 @@ def exercise(folder):
                "[00:05.00]Long ago this dream.\n[00:08.00]We will be home soon.")
     workspace.lyricReference = "A slow wind blows in the night\nHow can we sing again\nWe will be home soon"
 
+    def audition(page, field):
+        pair = page.findChild(LyricReview)
+        sound = page.findChild(ReviewAudio)
+        pair.rangePicked.emit(1, 2)
+        app.processEvents()
+        assert sound.isVisible() and sound.play.text() == "Play lines"
+        assert abs(sound.span[0] - 3.66) < 0.001 and abs(sum(sound.span) - 8.29) < 0.001
+        key = sound.play
+        with patch.object(gui["playback"].Playback, "start"):
+            sound.loop.trigger()
+            assert key.text() == "Loop lines"
+            key.click()
+            first = sound.clip
+            assert first and "test-voice.flac" in first.args
+            first.position += 0.4
+            first.finished.emit()
+            assert sound.clip is not first and sound.clip.offset == first.offset
+            sound.source.actions()[1].trigger()
+            replacement = sound.clip
+            assert "test-mix.flac" in replacement.args and "test-voice.flac" not in replacement.args
+            sound.ended(first)
+            assert sound.clip is replacement
+            sound.rate.actions()[-1].trigger()
+            assert sound.clip.speed == 0.7 and sound.clip.offset == first.offset
+            QTest.keyClick(pair.result, KEY.Key_Space, CTRL)
+            assert sound.clip is None and key.text() == "Loop lines"
+            key.click()
+            sound.clip.finished.emit()
+            assert sound.clip is None  # an empty file cannot start an infinite loop
+            key.click()
+            sound.offer(pair.draft, [0, 2])
+            assert sound.clip is None and not sound.isVisible()
+            sound.offer(pair.draft, [0])
+            key.click()
+            assert key.text() == "Stop line"
+            button(page, "Close").click()
+        assert sound.clip is None
+
+    assert run(audition, tracks=[("Original vocals", "test-voice.flac"), ("Original mix", "test-mix.flac")]) is None
+
     def phrases(page, field):
         pair = page.findChild(LyricReview)
         grid = page.findChild(DifferenceTable)
@@ -492,7 +649,7 @@ def exercise(folder):
         QTest.mouseMove(left.viewport(), left.cursorRect(end).center(), delay=26)
         QTest.mouseRelease(left.viewport(), LEFT, pos=left.cursorRect(end).center())
         assert len(grid.selected()) == 7 and left.textCursor().hasSelection()
-        assert not button(page, "Edit time…").isEnabled()
+        assert button(page, "Edit time…").isEnabled()
         button(page, "Use provided").click()
         words = pair.draft.words()
         together = words[1] + " " + words[2]
@@ -585,7 +742,22 @@ def exercise(folder):
         right.moveCursor(QTextCursor.MoveOperation.Start)
         QTest.keyClick(right, KEY.Key_Down, SHIFT)
         QTest.keyClick(right, KEY.Key_End, SHIFT)
-        assert not button(page, "Edit time…").isEnabled()
+        assert button(page, "Edit time…").isEnabled()
+
+        def move(dialog):
+            assert dialog.moving == (0, 1)
+            dialog.nudge(100)
+            assert "0.1 s later" in dialog.help.text()
+            dialog.apply.click()
+
+        open_tool(button(page, "Edit time…").click, move)
+        assert right.times[1] == "00:03.325" and left.times[1] == "00:03.00"
+        history_button(page, "Undo").click()
+        assert right.times[1] == "00:03.225"
+        right.setFocus()
+        right.moveCursor(QTextCursor.MoveOperation.Start)
+        QTest.keyClick(right, KEY.Key_Down, SHIFT)
+        QTest.keyClick(right, KEY.Key_End, SHIFT)
 
         def join(dialog):
             assert (dialog.index, dialog.end) == (0, 1)
@@ -750,6 +922,13 @@ def exercise(folder):
             assert field.count.text() == "2 of 2" and field.textCursor().blockNumber() == 1
             QTest.keyClick(field.find, KEY.Key_Escape)
             QTest.keyClick(field, KEY.Key_Z, CTRL)
+            assert field.toPlainText() == supplied
+            data = QMimeData()
+            data.setText("WEBVTT\n\n00:01.200 --> 00:02.600 align:left\n<i>Look up</i>\n")
+            field.selectAll()
+            field.insertFromMimeData(data)
+            assert field.toPlainText() == "[00:01.20]Look up\n[00:02.60]"
+            field.undo()
             assert field.toPlainText() == supplied
             button(page, "Use these lyrics").click()
         except Exception:

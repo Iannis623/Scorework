@@ -3,6 +3,7 @@
 import numpy as np
 from scipy import ndimage
 import singing
+import lyric_rhythm
 import word_phones
 from singing import FPS, RATE
 from word_edits import clean, TOKEN
@@ -50,12 +51,7 @@ class WordSinger(ReferenceVoice):
             yield from super().units(phrase)
             return
         for word, n in phrase["units"]:
-            name = clean(word)
-            seq = self.dictionary.get(name) or self.dictionary.get(
-                name.replace("'", "")
-            )
-            if not seq:
-                seq = approximate(name, self.dictionary)
+            seq = word_phones.english(word, self.dictionary)
             vowels = [i for i, p in enumerate(seq) if p[-1].isdigit()]
             duration = n / FPS
             if len(vowels) > 1 and duration >= 0.118 * len(vowels):
@@ -73,7 +69,7 @@ class WordSinger(ReferenceVoice):
 
 
 def approximate(word, lex):
-    return word_phones.aliases(word, lex)
+    return word_phones.english(word, lex)
 
 
 def register_pronunciations(singer, dictionary, edits):
@@ -158,9 +154,7 @@ def make_phrase(tracker, path, phrase, edit, dictionary, *, target_frames=None):
         offset = round((a - st) * FPS) / FPS
     dt = np.arange(0, n / FPS + 0.02, 0.01)
     f = np.interp(dt * (original_n / n) + offset, t, pitches)
-    dur = 6 + np.diff(
-        np.rint(np.r_[0, np.cumsum(sizes)] * (n - 6 * len(sizes)) / sum(sizes))
-    ).astype(int)
+    dur = lyric_rhythm.word_frames(phrase["units"][i:j], words, sizes, n)
     return dict(
         start=float(st + offset),
         units=[[w, int(d)] for w, d in zip(words, dur)],

@@ -152,3 +152,55 @@ def rank(summary):
         + 0.15 * hits.get("alone", False)
     )
     return score
+
+
+def retry_word(cut):
+    """Spend one extra take only on a short, missed automatic replacement."""
+    heard = cut.get("recognized") or {}
+    return bool(
+        heard.get("mix") is False
+        and not (heard.get("vocal") and heard.get("alone"))
+        and cut.get("voice_fit") is not None
+        and 0.37 <= cut["end"] - cut["start"] <= 1.6
+        and len(sound_key(cut["new"])) == 1
+        and cut.get("reference", "auto") == "auto"
+        and cut.get("guide", "auto") == "auto"
+        and cut.get("voicing", "auto") == "auto"
+        and cut.get("take", 1) == 1
+        and not cut.get("pronounce")
+        and not cut.get("pitch_steps")
+        and not cut.get("sung_span")
+        and not cut.get("sample_info")
+        and not cut.get("direct_seconds")
+    )
+
+
+def clearer_word(prior, revised):
+    """Require corroboration and guard the delivery of the original choice."""
+    hits = revised.get("recognized") or {}
+    mixed = hits.get("mix")
+    if not retry_word(prior) or sum(bool(hits.get(k)) for k in ("vocal", "alone", "mix")) < 2:
+        return False
+    # A solo-only improvement is useful for pronunciation, but does not
+    # justify any appreciable loss of voice similarity in the song.
+    loss = 0.015 if mixed else 0.004
+    if (revised.get("voice_fit") or 0) < max(0.90, prior["voice_fit"] - loss):
+        return False
+    before = prior.get("melody_check") or {}
+    pitch = revised.get("melody_check") or {}
+    if before and (not pitch or pitch["median"] > max(0.85, before["median"] + 0.18)):
+        return False
+    if pitch.get("median", 0) > 1.25 or revised.get("syllable_gap", {}).get("early_or_late"):
+        return False
+    old = prior.get("delivery") or {}
+    new = revised.get("delivery") or {}
+    if old and new.get("timing_ms", 999) > old["timing_ms"] + 8.0:
+        return False
+    flow = revised.get("flow") or {}
+    previous = prior.get("flow") or {}
+    return bool(
+        flow.get("mean_absolute_db", 999)
+        <= min(0.85, previous.get("mean_absolute_db", 0.7) + 0.15)
+        and flow.get("low_db", -999) >= min(-1.3, previous.get("low_db", 0) - 0.3)
+        and rank(revised) > rank(prior)
+    )

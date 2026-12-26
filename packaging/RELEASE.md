@@ -1,15 +1,18 @@
-Scorework @VERSION@ makes it easier to edit repeated lyrics, find a precise moment in a song and reconnect moved recordings.
+Scorework @VERSION@ keeps your lyrics in sync with the lead sheet and makes busy band arrangements easier to read.
 
-- In Edit vocals, press Ctrl+F and click a highlighted word to replace just that occurrence. F3 and Shift+F3 step through matches.
-- In Match lyrics, undo and redo word choices, typing, timing changes and phrase merges. Use Ctrl+Z and Ctrl+Shift+Z or the curved arrows.
-- Drag the waveform to preview a time and release to jump. Click the clock or press Ctrl+G to enter a timestamp. Switching tracks quickly keeps your place, and End stops playback.
-- If you moved an audio or MIDI file, choose Locate original to reconnect it without rebuilding your project. The mixer also offers Use once.
+- Choose Edit vocals → Save lyrics to update the words on editable lead sheets. Your note edits and the original PDF stay intact.
+- On the band sheet, choose Essentials for fewer notes, pick the instruments you want or click a purple bar number for full detail. Playback keeps the complete arrangement.
+- Right-click a bar number to loop a passage, save a WAV clip or export just those bars to PDF and MusicXML.
+- Press Ctrl+F to find repeated words, undo choices in Match lyrics, move several lines together or import and export SRT and WebVTT subtitles.
+- In Edit vocals → Pronunciation, swap two words, reuse a recording or let Auto sing a change. Preview the word with the surrounding music to check the timing and blend.
+- Drag the waveform to seek, press Ctrl+G to jump to a time or choose Locate original to reconnect a moved file.
+- Open Models and tick On disk to see pack sizes, remove unused models or move them aside for later.
 
 To update, open Help → Check for updates…, download the installer and choose Install and restart. Your projects, settings and installed models stay in place.
 
 <!-- downloads -->
 
-[Review lyrics](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#compare-and-correct-lyrics) · [Playback controls](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#listen-check-and-revise) · [Reconnect a file](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#files-and-shortcuts) · [Report a problem](https://github.com/Iannis623/Scorework/issues)
+[Lyrics on the sheet](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#lyrics-on-the-sheet) · [Band arrangements](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#change-the-generated-band) · [Edit vocals](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#change-a-sung-word) · [Manage models](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#free-space-or-keep-a-model-for-later) · [Report a problem](https://github.com/Iannis623/Scorework/issues)
 
 ## Install
 

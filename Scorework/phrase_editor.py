@@ -1,4 +1,4 @@
-"""Time a single lyric or combine consecutive timed lines in the review draft."""
+"""Time a lyric, move lines together or combine them into a single phrase."""
 
 from pathlib import Path
 
@@ -25,7 +25,7 @@ def _action(title, callback, style="small"):
 class PhraseEditor(QDialog):
     """Keep edits local until the user accepts the preview."""
 
-    def __init__(self, parent, draft, first, last, *, merge, player=None, voice=None, review=True):
+    def __init__(self, parent, draft, first, last, *, merge, player=None, voice=None, review=True, selected=None):
         super().__init__(parent)
         self.draft = draft
         self.player = player
@@ -39,8 +39,10 @@ class PhraseEditor(QDialog):
         self.clip = None
         self.merge = merge
         self.index = draft.owners[first]
-        self.end = draft.owners[last]
+        self.end = draft.owners[last] if merge else self.index
         self.cues = draft.cues()
+        self.scope = None
+        self.scopes = [(self.index,)]
         self.range_key = None
         self.typed_phrases = {}
         self.setWindowTitle("Merge lines" if merge else "Edit time")
@@ -74,6 +76,24 @@ class PhraseEditor(QDialog):
                 form.addRow(label, box)
             self.first.currentIndexChanged.connect(self.change_first)
             self.last.currentIndexChanged.connect(self.change_last)
+        elif len(self.cues) > 1:
+            self.scope = QComboBox()
+            self.scope.setAccessibleName("Lines to move")
+            self.scope.setToolTip("Change this start time and move the other chosen lines by the same amount.")
+            self.scope.addItem("This line only")
+            chosen = tuple(sorted({draft.owners[i] for i in selected or ()}))
+            for title, indices in (
+                ("Selected lines", chosen),
+                ("All lyrics", tuple(self.cues)),
+                ("This line and the rest of the song", tuple(i for i in self.cues if i >= self.index)),
+            ):
+                if len(indices) > 1 and indices not in self.scopes:
+                    self.scopes.append(indices)
+                    self.scope.addItem(f"{title} ({len(indices)})")
+            if len(chosen) > 1:
+                self.scope.setCurrentIndex(1)
+            form.addRow("Move", self.scope)
+            self.scope.currentIndexChanged.connect(self.validate)
         timing = QHBoxLayout()
         self.start = QLineEdit()
         self.start.setAccessibleName("Start time")
@@ -167,17 +187,29 @@ class PhraseEditor(QDialog):
     def text(self):
         return " ".join(self.words.toPlainText().splitlines())
 
+    @property
+    def moving(self):
+        return self.scopes[self.scope.currentIndex()] if self.scope else (self.index,)
+
     def validate(self):
         self.stop()
         text = self.text()
-        if self.count > 1:
+        moving = self.moving
+        if len(moving) > 1:
+            self.apply.setText(f"Move {len(moving)} lines")
+        elif self.count > 1:
             self.apply.setText(f"Merge {self.count} lines")
         else:
             self.apply.setText("Use phrase" if text != self.initial or self.merge else "Set time")
+        if not self.merge:
+            self.heading.setText("Move lyrics together" if len(moving) > 1 else "Edit this line")
         try:
             if self.problem:
                 raise ValueError(self.problem)
-            self.ms = self.draft.check_time(self.index, self.end, self.start.text(), self.duration)
+            if len(moving) > 1:
+                self.ms = self.draft.check_shift(self.index, moving, self.start.text(), self.duration)
+            else:
+                self.ms = self.draft.check_time(self.index, self.end, self.start.text(), self.duration)
             self.draft.validate_words(text)
             if self.count > 1 and not text.strip():
                 raise ValueError("Enter the words for the combined phrase.")
@@ -188,6 +220,18 @@ class PhraseEditor(QDialog):
             self.hear.setEnabled(False)
             return
         self.help.setStyleSheet("")
+        if len(moving) > 1:
+            delta = self.ms - time_ms(self.draft.stamp(self.index))
+            first, last = (time_text(time_ms(self.draft.stamp(i)) + delta) for i in (moving[0], moving[-1]))
+            if delta:
+                size = f"{abs(delta) / 1000:g}"
+                timing = f"{size} s " + ("later" if delta > 0 else "earlier")
+                self.help.setText(f"{len(moving)} lines will move {timing}. First at {first}, last at {last}.")
+            else:
+                self.help.setText("Set a new start for the phrase above. The other chosen lines will move with it.")
+            self.apply.setEnabled(bool(delta))
+            self.hear.setEnabled(True)
+            return
         if self.count > 1:
             undo = "Use Split phrase to undo." if self.review else "Press Ctrl+Z to undo."
             self.help.setText(f"{self.count} lines will become one phrase at {time_text(self.ms)}. {undo}")
@@ -200,7 +244,10 @@ class PhraseEditor(QDialog):
 
     def nudge(self, amount):
         try:
-            low, high = self.draft.bounds(self.index, self.end, self.duration)
+            if len(self.moving) > 1:
+                low, high = self.draft.shift_bounds(self.index, self.moving, self.duration)
+            else:
+                low, high = self.draft.bounds(self.index, self.end, self.duration)
         except ValueError:
             return
         try:
@@ -223,14 +270,24 @@ class PhraseEditor(QDialog):
             return
         if self.player:
             self.player.pause()
-        _, end = self.draft.bounds(self.index, self.end, self.duration)
+        if len(self.moving) > 1:
+            start = time_ms(self.draft.stamp(self.index))
+            length = next((ms - start for i in self.cues if i > self.index
+                           and (ms := time_ms(self.draft.stamp(i))) > start), 4000)
+            end = self.ms + min(length, 12000)
+        else:
+            _, end = self.draft.bounds(self.index, self.end, self.duration)
         if end is None:
             end = max(self.ms, time_ms(self.draft.stamp(self.end))) + 4000
         self.clip = Playback(self, self.voice, start=self.ms / 1000, duration=max(.5, (end - self.ms) / 1000))
-        self.clip.finished.connect(lambda clip=self.clip: self.stop() if self.clip is clip else None)
+        self.clip.completed.connect(self.heard)
         self.hear.setText("Stop")
         self.use_time.setEnabled(True)
         self.clip.start()
+
+    def heard(self, clip):
+        if self.clip is clip:
+            self.stop()
 
     def stop(self):
         if self.clip is not None:
@@ -245,7 +302,12 @@ class PhraseEditor(QDialog):
         if not self.apply.isEnabled():
             return
         try:
-            self.draft.set_phrase(self.index, self.end, self.start.text(), self.text(), self.duration)
+            if len(self.moving) > 1:
+                self.draft.shift(self.index, self.moving, self.start.text(), self.duration)
+                if self.text() != self.initial:
+                    self.draft.set_phrase(self.index, self.index, self.start.text(), self.text(), self.duration)
+            else:
+                self.draft.set_phrase(self.index, self.end, self.start.text(), self.text(), self.duration)
         except ValueError as exc:
             self.help.setText(str(exc))
             return

@@ -6,7 +6,7 @@ from array import array
 from unittest.mock import patch
 
 os.environ.update(QT_QPA_PLATFORM="offscreen", SDL_AUDIODRIVER="dummy")
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QScrollArea
 from PyQt6.QtTest import QTest
 
 package = Path(__file__).resolve().parents[1]
@@ -120,7 +120,17 @@ def samples(root):
         d.style.setCurrentIndex(d.style.findData("short"))
         d.name.setText("Moon · short")
         d.play.click()
+        assert d.wave.playback is d.player.proc and d.wave.cursor_timer.isActive()
+        assert d.wave.clip_offset == a / ws.RATE
+        assert d.player.proc.audio == ws.wav(d.selection())
         wait(lambda: d.player.proc is None)
+        assert d.wave.playback is None and not d.wave.cursor_timer.isActive()
+        d.context.setChecked(True)
+        d.play.click()
+        assert d.player.proc.audio == ws.wav(d.pcm)
+        assert d.wave.clip_offset == 0
+        d.play.click()
+        assert d.player.proc is None and d.wave.playback is None
         assert "Can’t play" not in d.status.text()
         d.saveBtn.click()
         wait(lambda: d.entry is not None or not d.busy)
@@ -154,9 +164,64 @@ def samples(root):
             and d.mode.currentData() == "voice"
             and d.origin == "generated"
         )
+        d.set_frames(d.a + 500, d.b - 300)
+        keep = d.a, d.b, d.offset
+        d.word.setText("snowing")
         d.track.setCurrentIndex(d.track.findData("isolated"))
         wait(lambda: not d.busy and d.valid())
         assert d.origin == "isolated"
+        assert d.word.text() == "snowing" and (d.a, d.b, d.offset) == keep
+        d.reset_trim()
+        assert (d.a, d.b) == d.initial
+        d.reject()
+        # A requested phrase that already exists should open directly on
+        # that phrase. The worker must receive and trim the complete span.
+        d = capture.Capture(
+            None, root, "Generated", "song", [dict(rows[8], new="see rain")], rows
+        )
+        d.show()
+        wait(lambda: not d.busy and d.valid())
+        assert d.find.text() == "see rain" and d.source.count() == 2
+        assert d.word.text() == "see rain" and "Closest fit" in d.help.text()
+        assert d.b - d.a > 0.72 * ws.RATE
+        d.resize(610, 490)
+        QTest.qWait(50)
+        assert not d.findChild(QScrollArea).horizontalScrollBar().isVisible()
+        assert d.track.width() >= d.track.fontMetrics().horizontalAdvance(d.track.currentText()) + 44
+        d.resize(790, 610)
+        QTest.qWait(50)
+        # A check box and a spin box can have odd/even pixel heights on
+        # Windows. Their integer centres can round in opposite directions.
+        check_y = d.context.mapTo(d, d.context.rect().center()).y()
+        trim_y = d.left.mapTo(d, d.left.rect().center()).y()
+        assert abs(check_y - trim_y) <= 1
+        assert "Target" in d.help.text() and "Selected" in d.help.text()
+        d.set_frames(d.a, d.a + round(ws.RATE * 0.16))
+        assert "Large stretch" in d.help.text() and "Closest fit" not in d.help.text()
+        assert "Selected 0.16 s" in d.help.text()
+        d.reset_trim()
+        assert "Closest fit" in d.help.text()
+        d.fetch(5.2)
+        wait(lambda: not d.busy and d.valid())
+        assert "Custom clip" in d.help.text() and "Closest fit" not in d.help.text()
+        d.set_frames(500, round(ws.RATE * 0.62))
+        keep = d.a, d.b, d.offset
+        d.track.setCurrentIndex(d.track.findData("isolated"))
+        wait(lambda: not d.busy and d.valid())
+        assert (d.a, d.b, d.offset) == keep and "Custom clip" in d.help.text()
+        d.fetch()
+        wait(lambda: not d.busy and d.valid())
+        assert "Closest fit" in d.help.text() and d.offset < 1
+        d.source.setCurrentIndex(1)
+        wait(lambda: not d.busy and d.valid())
+        assert d.offset > 2 and "Match 2 of 2" in d.help.text()
+        d.find.setText("rain")
+        d.find.setText("never sung")
+        QTest.qWait(240)
+        assert not d.busy and not d.valid() and not d.saveBtn.isEnabled()
+        assert "Selected" not in d.help.text() and not d.context.isEnabled()
+        d.find.clear()
+        assert d.source.count() == len(rows) and d.word.text() == "snow"
         d.reject()
         assert len(ws.library(root)) == 2
         d = make("tts")
@@ -213,11 +278,39 @@ def check(root, short, held):
         d.result() == 1 and len(d.assignments) == 1 and d.assignments[0]["phrase"] == 1
     )
     d = editor()
+    assert not d.swapOptions.isEnabled()
+    d.select([2, 5])
+    assert d.swapOptions.isEnabled() and not d.textSwap.isEnabled()
+    assert "Same word" in d.status.text()
     d.select([2, 8])
-    assert d.swapBtn.isEnabled()
+    assert d.swapBtn.isEnabled() and d.swapOptions.isEnabled() and d.textSwap.isEnabled()
+    assert "Lyrics only" in d.status.text() and "s and" in d.status.text()
+    assert "stretching" in wl.swap_hint(dict(start=4, end=4.2), dict(start=7, end=8.5), different=True)
+    d.textSwap.trigger()
+    assert not d.job.proc and not ws.mappings(d.rows)
+    assert d.rows[2]["new"] == "snow" and d.rows[8]["new"] == "rain"
+    assert ws.revise(d.text, d.rows) == "[00:01.00]I see snow.\n[00:03.00]I see rain!\n[00:05.00]We see rain.\n"
+    assert not d.swapOptions.isEnabled()
+    d.undoBtn.click()
+    assert d.indices() == [2, 8] and d.swapOptions.isEnabled()
+    d.isolatedSwap.trigger()
+    wait(lambda: not d.job.proc)
+    for i in [2, 8]:
+        entry = d.entries[d.rows[i]["sample"]["id"]]
+        assert entry["origin"] == "isolated" and entry["mode"] == "voice"
+    assert "background" in d.status.text() and not d.swapBtn.isEnabled()
+    assert "Reset to Auto" in d.status.text()
+    d.autoBtn.click()
+    assert "unchanged" in d.status.text() and not ws.mappings(d.rows)
+    assert d.rows[2]["new"] == "snow" and d.rows[8]["new"] == "rain"
+    d.undoBtn.click()
+    assert len(ws.mappings(d.rows)) == 2
+    d.undoBtn.click()
+    assert d.indices() == [2, 8] and not ws.mappings(d.rows)
     d.swapBtn.click()
     wait(lambda: not d.job.proc)
     assert d.rows[2]["new"] == "snow" and d.rows[8]["new"] == "rain", d.status.text()
+    assert all(d.entries[d.rows[i]["sample"]["id"]]["origin"] == "generated" for i in [2, 8])
     assert "window" in d.rows[2]["sample"] and "window" in d.rows[8]["sample"]
     d.filter.setCurrentIndex(d.filter.findData("assigned"))
     assert d.indices() == [2, 8]

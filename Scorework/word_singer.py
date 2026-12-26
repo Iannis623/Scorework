@@ -40,8 +40,7 @@ class English:
         )
 
     def word(self, w):
-        w = we.clean(w)
-        ph = self.lex.get(w) or word_phones.unstressed(word_phones.aliases(w, self.lex))
+        ph = word_phones.english(w, self.lex, singer=True)
         items = [self.ipa[x] for x in ph]
         seq = []
         for p in items:

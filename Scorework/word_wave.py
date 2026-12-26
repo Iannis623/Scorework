@@ -63,8 +63,23 @@ class CutWave(ui.Waveform):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.read)
+        self.playback = None
+        self.cursor_timer = QTimer(self)
+        self.cursor_timer.setInterval(30)
+        self.cursor_timer.timeout.connect(self.update)
+
+    def follow(self, playback=None, offset=0.0):
+        """A trimmed in-memory clip starts at zero on its own playback clock."""
+        self.playback = playback
+        self.clip_offset = offset
+        if playback is None:
+            self.cursor_timer.stop()
+        else:
+            self.cursor_timer.start()
+        self.update()
 
     def bind(self, path, a, b, duration):
+        self.follow()
         self.drag = None
         self.track = path
         self.duration = duration
@@ -286,6 +301,12 @@ class CutWave(ui.Waveform):
         if not self.interval:
             return
         lo, hi = self.span
+        if self.playback is not None:
+            t = self.clip_offset + self.playback.position
+            if lo <= t <= hi:
+                x = self.pos_at(t)
+                p.setPen(QPen(QColor("#ffffff"), 2))
+                p.drawLine(x, 23, x, h - 14)
         p.setPen(QColor("#aaaec3"))
         span = hi - lo
         step = next(

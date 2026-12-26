@@ -357,6 +357,7 @@ def check_words(temp):
     )
     assert en.encode("Seen, sits!") == [2, 3, 9, 1, 2, 5, 6]
     assert en.encode("singing") == [2, 5, 4, 5, 4]
+    assert en.encode("Seeeen!") == en.encode("seen")
 
 
 if __name__ == "__main__":

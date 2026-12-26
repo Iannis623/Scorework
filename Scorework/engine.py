@@ -143,10 +143,18 @@ def split(wav, target, out, shifts=0):
     return out / (target + ".flac")
 
 
-def pdf(xml, dest, pedals=False):
+def pdf(xml, dest, pedals=False, *, band=False, condense=False):
     import verovio
 
     root = ET.parse(xml).getroot()
+    lyric_sheet = root.findtext("identification/encoding/software") == "Scorework" and (
+        root.find(".//lyric") is not None
+        or any(d.get("id", "").startswith("lyric-") for d in root.iter("direction"))
+    )
+    if lyric_sheet:
+        import sheet_export
+
+        sheet_export.print_lyrics(root)
     # Do not depend on SMuFL text fonts in Cairo. Leave source MusicXML untouched.
     for measure in root.findall(".//measure"):
         for d in measure.findall("direction"):
@@ -181,21 +189,60 @@ def pdf(xml, dest, pedals=False):
             pageMarginBottom=120,
         )
     )
-    if not tk.loadData(ET.tostring(root, encoding="unicode")) or not tk.getPageCount():
+    if lyric_sheet:
+        tk.setOptions(dict(lyricSize=4.0, lyricWordSpace=2.2, spacingLinear=0.36,
+                           lyricTopMinMargin=3.0, spacingStaff=11))
+    if band:
+        tk.setOptions(dict(
+            spacingLinear=0.31, spacingStaff=11, spacingSystem=12,
+            leftMarginRest=1.5, rightMarginRest=0.55, rightMarginNote=0.55,
+            justifyVertically=True, condenseFirstPage=True, condenseTempoPages=True,
+        ))
+    notation = ET.tostring(root, encoding="unicode")
+    if not tk.loadData(notation) or not tk.getPageCount():
         raise ValueError("No engraved pages were returned.")
+    compact_band = band and condense and len(root.findall("part")) > 1
+    separate_barlines = lyric_sheet and root.findtext(".//attributes/staves", "1") != "1"
+    if compact_band or separate_barlines:
+        # Layout adjustments apply to the print copy only. A joined barline
+        # can otherwise run through the last syllable between two staves.
+        mei = tk.getMEI()
+        printed = mei
+        if compact_band:
+            tag = re.search(r"<scoreDef\b[^>]*>", mei)
+            if tag and "optimize=" not in tag[0]:
+                printed = mei[:tag.start()] + tag[0].replace(
+                    "<scoreDef", '<scoreDef optimize="true"', 1
+                ) + mei[tag.end():]
+        if separate_barlines:
+            printed = re.sub(r'(<staffGrp\b[^>]*\bbar\.thru=)"true"', r'\1"false"', printed)
+        if printed != mei:
+            if tk.loadData(printed) and tk.getPageCount():
+                notation = printed
+            elif not tk.loadData(notation) or not tk.getPageCount():
+                raise ValueError("Could not lay out the score for printing.")
     # Try a slightly smaller staff size when only a few measures spill over.
     pages = tk.getPageCount()
     if pages > 1 and tk.renderToSVG(pages).count('class="measure"') <= 6:
         for width in (2140, 2180, 2100):
             tk.setOptions(dict(pageWidth=width, pageHeight=round(width * 2970 / 2100)))
-            if tk.loadData(ET.tostring(root, encoding="unicode")) and 0 < tk.getPageCount() < pages:
+            if tk.loadData(notation) and 0 < tk.getPageCount() < pages:
                 break
         if not tk.getPageCount():
             raise ValueError("No engraved pages were returned.")
+    pages = tk.getPageCount()
+
+    def page_svg(number):
+        # Both PDF writers add a page count in the footer. Keep the title
+        # on the opening page and omit Verovio's duplicate running number.
+        if number == 2:
+            tk.setOptions(dict(header="none"))
+        return tk.renderToSVG(number)
+
     if host.WINDOWS:
         import windows_pdf
 
-        return windows_pdf.write(tk, dest, root.findtext(".//work-title", "Score"))
+        return windows_pdf.write(pages, page_svg, dest, root.findtext(".//work-title", "Score"))
     import cairocffi as cairo
     from cairosvg.parser import Tree
     from cairosvg.surface import PDFSurface
@@ -214,9 +261,8 @@ def pdf(xml, dest, pedals=False):
         try:
             doc.set_metadata(cairo.PDF_METADATA_TITLE, root.findtext(".//work-title", "Score"))
             doc.set_metadata(cairo.PDF_METADATA_CREATOR, "Scorework · Verovio")
-            pages = tk.getPageCount()
             for i in range(1, pages + 1):
-                tree = Tree(bytestring=tk.renderToSVG(i).encode())
+                tree = Tree(bytestring=page_svg(i).encode())
                 Page(tree, None, 96, output_width=width * 96 / 72, output_height=height * 96 / 72)
                 pen = cairo.Context(doc)
                 pen.set_source_rgb(0.32, 0.32, 0.32)

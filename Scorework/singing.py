@@ -8,6 +8,8 @@ import json, re
 import numpy as np
 from scipy import ndimage
 import onnxruntime as rt
+import lyric_rhythm
+import word_phones
 
 rt.disable_telemetry_events()
 RATE = 44100
@@ -68,12 +70,16 @@ def sung_units(phrase, d):
             if ideal[k] > sustain:
                 ideal[-1] += ideal[k] - sustain
                 ideal[k] = sustain
+        # A weak syllable with a consonant cluster can otherwise be assigned
+        # fewer frames than it has phones, silently dropping a consonant.
+        extra = min(2, (frames - len(seq)) // len(sub))
+        minimum = [len(part) + extra for part in sub]
+        ideal = np.diff(lyric_rhythm.fit_onsets(np.r_[0, np.cumsum(ideal)], minimum))
         for seq, t in zip(sub, ideal):
             yield seq, int(t)
 
 
 def phones(text, d):
-    seq = []
     weak = {
         "'cause": ["k", "ax", "z"],
         "the": ["dh", "ax"],
@@ -83,12 +89,7 @@ def phones(text, d):
         "we're": ["w", "ih", "r"],
         "your": ["y", "ao", "r"],
     }
-    for word in re.findall("[a-z']+", text.lower().replace("’", "'")):
-        ph = weak.get(word) or d.get(word) or d.get(word.strip("'")) or d.get(word.replace("'", ""))
-        if not ph:
-            ph = sum((d.get(c, []) for c in word if c.isalpha()), [])
-        seq += ph
-    return seq or ["ah"]
+    return word_phones.english(text, d, singer=True, weak=weak)
 
 
 def onnx(file):
@@ -219,7 +220,9 @@ class Singer:
             f0=f0,
             **dict(zip(vary, values)),
             gender=z,
-            velocity=np.ones_like(z),
+            # A second articulation changes consonant delivery while holding
+            # the pitch contour, phoneme lengths and note boundaries fixed.
+            velocity=np.full_like(z, 1.24 if phrase.get("vocal_take") == 2 else 1.0),
             spk_embed=self.speaker("dsmain", n),
             steps=np.asarray(22, np.int64),
         )[0]

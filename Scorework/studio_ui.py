@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QSize, Qt, QTimer
-from PyQt6.QtGui import QIcon, QPixmap
+from PyQt6.QtCore import QElapsedTimer, QEvent, QSize, Qt, QTimer
+from PyQt6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QDialog,
     QFrame,
@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -107,6 +108,7 @@ _PATHS = {
     "wave": "M2 10v4 M6 6v12 M10 3v18 M14 7v10 M18 5v14 M22 10v4",
     "again": "M4 10a8 8 0 1 1 0 5 M4 4v6h6",
     "next": "M9 6l6 6-6 6",
+    "previous": "M15 6l-6 6 6 6",
     "up": "M6 15l6-6 6 6",
     "down": "M6 9l6 6 6-6",
     "back": "M20 12H4 M10 5l-7 7 7 7",
@@ -144,6 +146,29 @@ def decorate(btn, key, *, size=18, dark=False):
     btn.setIcon(icon(key, "#27203a" if dark else "#cec4f4"))
     btn.setIconSize(QSize(size, size))
     return btn
+
+
+def split_options(row, button, label):
+    """Keep the one-click action and give its other choices a named arrow."""
+    row.setSpacing(0)
+    button.setStyleSheet("border-top-right-radius:0;border-bottom-right-radius:0;")
+    options = decorate(QPushButton(), "down", size=15)
+    options.setAccessibleName(label)
+    options.setToolTip(label)
+    options.setStyleSheet(
+        "QPushButton{border-top-left-radius:0;border-bottom-left-radius:0;padding:2px;}"
+        "QPushButton::menu-indicator{image:none;width:0;}"
+    )
+    options.setFixedWidth(27)
+    for item in (button, options):
+        item.setObjectName("small")
+        item.setAutoDefault(False)
+        item.setCursor(Qt.CursorShape.PointingHandCursor)
+        row.addWidget(item)
+    button.ensurePolished()
+    options.setFixedHeight(button.sizeHint().height())
+    options.setMenu(QMenu(options))
+    return options
 
 
 class Waveform(QWidget):
@@ -185,6 +210,34 @@ def scroll(widget):
     area.setFrameShape(QFrame.Shape.NoFrame)
     area.setWidget(widget)
     return area
+
+
+class Elapsed(QLabel):
+    """Local model jobs can pause between stages for a long time."""
+
+    def __init__(self, task):
+        super().__init__()
+        self.setObjectName("time")
+        self.setAccessibleName(task + " elapsed time")
+        self.setToolTip("Elapsed time for this " + task.lower())
+        self.clock = QElapsedTimer()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.hide()
+
+    def begin(self):
+        self.clock.start()
+        self.timer.start(1000)
+        self.tick()
+        self.show()
+
+    def tick(self):
+        minutes, seconds = divmod(self.clock.elapsed() // 1000, 60)
+        self.setText(f"{minutes}:{seconds:02}")
+
+    def end(self):
+        self.timer.stop()
+        self.hide()
 
 
 class PageStack(QStackedWidget):
@@ -239,17 +292,129 @@ def search_field(hint, name=None):
     return text
 
 
-def filter_list(items, text):
+def search_navigation(search, items):
+    """Arrow through visible matches while the user is still typing."""
+    def move(step):
+        i = items.currentRow() + step
+        while 0 <= i < items.count():
+            if not items.item(i).isHidden():
+                items.setCurrentRow(i)
+                break
+            i += step
+
+    for key, step in (("Down", 1), ("Up", -1)):
+        shortcut = QShortcut(QKeySequence(key), search, activated=lambda n=step: move(n))
+        shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+
+
+def filter_list(items, text, *, include_path=False):
     words = text.casefold().split()
     first = -1
     for i in range(items.count()):
         item = items.item(i)
-        hidden = not all(word in item.text().casefold() for word in words)
+        name = item.text() + (" " + item.toolTip() if include_path else "")
+        hidden = not all(word in name.casefold() for word in words)
         item.setHidden(hidden)
         if not hidden and first < 0:
             first = i
     items.setCurrentRow(first)
     return first >= 0
+
+
+class RecordingQueue(QDialog):
+    """Keep waiting recordings editable while a transcription can finish in the background."""
+
+    def __init__(self, studio):
+        super().__init__(studio)
+        self.studio = studio
+        self.setWindowTitle("Recording queue")
+        self.resize(600, 390)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 18, 18, 18)
+        self.title = QLabel()
+        self.title.setObjectName("head")
+        layout.addWidget(self.title)
+        layout.addWidget(QLabel("Files run from top to bottom. Removing a file leaves it on disk."))
+        self.items = QListWidget()
+        self.items.setAccessibleName("Waiting recordings")
+        self.items.currentRowChanged.connect(self.update_selection)
+        layout.addWidget(self.items, 1)
+        self.path = QLabel()
+        self.path.setTextFormat(Qt.TextFormat.PlainText)
+        self.path.setObjectName("sub")
+        self.path.setWordWrap(True)
+        layout.addWidget(self.path)
+        actions = QHBoxLayout()
+        layout.addLayout(actions)
+
+        def action(name, callback, key=None):
+            control = QPushButton(name)
+            control.setAutoDefault(False)
+            control.clicked.connect(callback)
+            actions.addWidget(control)
+            if key:
+                control.setToolTip(f"{name}   ·   {key}")
+                QShortcut(QKeySequence(key), self, activated=callback)
+            return control
+
+        self.up = action("Move up", lambda: self.move_item(-1), "Alt+Up")
+        self.down = action("Move down", lambda: self.move_item(1), "Alt+Down")
+        self.take_out = action("Remove", self.remove_item, "Delete")
+        self.clear = action("Clear queue", self.clear_queue)
+        actions.addStretch()
+        action("Done", self.accept).setObjectName("primary")
+        self.refresh()
+        self.items.setFocus()
+
+    def refresh(self):
+        previous = self.selected()
+        index = max(0, self.items.currentRow())
+        self.items.clear()
+        files = self.studio.queue
+        for i, path in enumerate(files):
+            item = QListWidgetItem(f"{i + 1}   ·   {path.name}")
+            item.setToolTip(str(path))
+            item.recording = path
+            self.items.addItem(item)
+            if path is previous:
+                index = i
+        self.items.setCurrentRow(min(index, len(files) - 1))
+        self.title.setText(f"{len(files)} waiting" if files else "No waiting files")
+        self.update_selection()
+
+    def selected(self):
+        item = self.items.currentItem()
+        return item.recording if item else None
+
+    def index(self):
+        path = self.selected()
+        return next((i for i, p in enumerate(self.studio.queue) if p is path), -1)
+
+    def update_selection(self):
+        i, count = self.index(), len(self.studio.queue)
+        self.up.setEnabled(i > 0)
+        self.down.setEnabled(0 <= i < count - 1)
+        self.take_out.setEnabled(i >= 0)
+        self.clear.setEnabled(count > 0)
+        self.path.setText(str(self.selected()) if i >= 0 else "")
+
+    def move_item(self, step):
+        files, i = self.studio.queue, self.index()
+        if i >= 0 and 0 <= i + step < len(files):
+            files.insert(i + step, files.pop(i))
+            self.refresh()
+            self.items.setFocus()
+
+    def remove_item(self):
+        i = self.index()
+        if i >= 0:
+            self.studio.queue.pop(i)
+            self.studio.countQueue()
+            self.items.setFocus()
+
+    def clear_queue(self):
+        self.studio.queue.clear()
+        self.studio.countQueue()
 
 
 def file_details(path, generated):
@@ -442,19 +607,31 @@ class Finder(QDialog):
 
     def filter(self, text):
         self.items.clear()
-        for i, (name, aliases, icon_key, callback, reason) in enumerate(self.actions):
-            if all(word in (name + " " + aliases).casefold() for word in text.casefold().split()):
-                item = QListWidgetItem(icon(icon_key), name)
-                item.setData(Qt.ItemDataRole.UserRole, i)
-                if reason:
-                    item.setForeground(
-                        self.palette().color(
-                            self.palette().ColorGroup.Disabled, self.palette().ColorRole.Text
-                        )
+        words = text.casefold().split()
+        phrase = " ".join(words)
+        matches = []
+        for i, (name, aliases, _, _, reason) in enumerate(self.actions):
+            title = name.casefold()
+            keys = title + " " + aliases.casefold()
+            if all(word in keys for word in words):
+                # Let Enter open a named tool even when a different tool
+                # mentions it in its aliases. Keep the usual order on ties.
+                rank = (title != phrase, not title.startswith(phrase),
+                        sum(word not in title for word in words), bool(reason)) if words else ()
+                matches.append((rank, i))
+        for _, i in sorted(matches):
+            name, _, icon_key, _, reason = self.actions[i]
+            item = QListWidgetItem(icon(icon_key), name)
+            item.setData(Qt.ItemDataRole.UserRole, i)
+            if reason:
+                item.setForeground(
+                    self.palette().color(
+                        self.palette().ColorGroup.Disabled, self.palette().ColorRole.Text
                     )
-                    item.setToolTip(reason)
-                    item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, reason)
-                self.items.addItem(item)
+                )
+                item.setToolTip(reason)
+                item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, reason)
+            self.items.addItem(item)
         self.items.setCurrentRow(0)
         self.hint()
 

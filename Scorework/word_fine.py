@@ -1,6 +1,6 @@
 """Non-destructive controls for one changed word.
 
-The monitor and the render use the same six components. Their coefficients
+The monitor and the render use the same components. Their coefficients
 can change on the playback clock without re-singing or filtering the band.
 """
 
@@ -21,11 +21,40 @@ def coefficients(knobs):
         [1.0, 10 ** (q.get("body", 0) / 200), 10 ** (q.get("brightness", 0) / 200)],
         dtype="f",
     )
-    return np.concatenate([center, center * (1 + q.get("width", 0) / 100)]) - 1
+    tone = np.concatenate([center, center * (1 + q.get("width", 0) / 100)]) - 1
+    air = center[2] * (10 ** (q.get("consonants", 0) / 200) - 1)
+    return np.append(tone, np.float32(air))
 
 
-def layers(x):
-    """Three broad bands in the center and sides, with the same edge fades."""
+def consonants(voice):
+    """Find airy and percussive sounds in the center of the vocal.
+
+    Compare short treble bursts against the local voice, including quiet
+    consonants on a loud vowel. Use one mask for the sum of lead and backing
+    so a solo preview and the separate rendered tracks have the same sound.
+    """
+    x = voice.mean(1, dtype="d")
+
+    def level(y, seconds):
+        size = min(len(y), max(1, round(seconds * RATE)))
+        return np.sqrt(np.maximum(0, ndimage.uniform_filter1d(y * y, size)))
+
+    high = x - ndimage.gaussian_filter1d(x, 0.133 * RATE / 2800)
+    short = level(high, 0.009)
+    loud = level(x, 0.012)
+    floor = max(1e-8, float(loud.max()) * 0.008)
+    ratio = short / np.maximum(loud, floor)
+    burst = short / np.maximum(level(high, 0.071), floor)
+    hiss = smoothstep(ratio, 0.30, 0.62)
+    stop = smoothstep(ratio, 0.12, 0.36) * smoothstep(burst, 1.15, 2.0)
+    strength = np.maximum(hiss, stop) * smoothstep(short, 0.5 * floor, 2 * floor)
+    for _ in range(2):
+        strength = ndimage.uniform_filter1d(strength, round(0.006 * RATE))
+    return np.clip(strength, 0.0, 1.0).astype("f")
+
+
+def layers(x, mask=None):
+    """Three broad bands in the center and sides plus the consonant layer."""
     n = len(x)
     if n < 3 or x.shape != (n, 2):
         raise ValueError("Choose a longer stereo vocal region.")
@@ -43,7 +72,9 @@ def layers(x):
     parts = np.array([bottom, middle - bottom, x - middle], dtype="f")
     parts *= gate.astype("f")[None, :, None]
     mid = np.repeat(parts.mean(2, keepdims=True), 2, axis=2)
-    return np.concatenate((mid, parts - mid))
+    if mask is None:
+        mask = consonants(x)
+    return np.concatenate((mid, parts - mid, mid[2:3] * mask[None, :, None]))
 
 
 def combine(tracks, weights):
@@ -63,10 +94,11 @@ def apply(cut, gain, audio):
     if b - a < 3:
         raise ValueError("Check the length of the edited word.")
     weights = coefficients(values)
+    mask = consonants(sum(t[a:b] for t in tracks[1:]))
     changes = []
     for track in tracks[1:]:
         delta = np.zeros_like(track)
-        delta[a:b] = combine(layers(track[a:b]), weights)
+        delta[a:b] = combine(layers(track[a:b], mask), weights)
         changes.append(delta)
     change = sum(changes)
     deltas = [gain * change, *changes]

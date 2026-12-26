@@ -24,7 +24,7 @@ See the [Windows guide](docs/WINDOWS.md) or [Linux guide](docs/INSTALL.md) for s
 
 Click **Try the 16-second demo** on the welcome screen, then **Transcribe**. Open the sheet, drag a note and choose **Preview**. You can also generate a fresh copy with `python3 examples/demo.py` from the source directory.
 
-Use **Open music** for your own recording and **Projects** to return to a saved project. **Find a tool** (Ctrl+K) lets you search for a task such as *pronunciation* or *export*. Press F1 for help and Ctrl+, for larger text, higher contrast and startup preferences.
+Use **Open music** for your own recording. To reopen saved work, drop a project folder onto Scorework or search **Projects** (Ctrl+H). **Find a tool** (Ctrl+K) lets you search for a task such as *pronunciation* or *export*. Press F1 for help and Ctrl+, for larger text, higher contrast and startup preferences.
 
 ## Choose a workflow
 
@@ -43,12 +43,25 @@ For English lyrics, **Cross-check lyrics** can use the optional Qwen3 **Lyric re
 
 Use **Models → This computer** to check the installation. **Quick setup** reuses installed files. **All models** downloads the whole set together. Allow 30 GiB or more for a full setup.
 
+To free space, open **Models → On disk**, choose an individual pack and click **Remove…**. Check the estimated size before confirming. Other packs that need this model are listed first. **Move aside** keeps a local copy for offline recovery. **Delete saved copy…** frees the space used by that copy. Your songs and projects stay in place.
+
 ![Quick setup showing the additional packs for stereo reconstruction](docs/images/models.png)
 
 ## Edit and listen
 
 - **Master volume** sits beside the playback time. Drag the slider or use its arrow keys. Click the speaker to mute and click again to restore the previous level. Scorework remembers this setting across songs, comparisons and previews. Recordings and exports keep their own levels.
 - **On the sheet**, right-click an empty position to add a note. Drag a note to change pitch or timing. Drag across several notes to select a group, then right-click for actions. Click an empty beat to seek.
+- **Band arrangement** starts with **Main notes**, which hides quiet details in busy passages. Choose **Essentials** for one line per pitched instrument and a simpler rhythm, or **All notes** for every detail. Scorework remembers the detail level. The draft and playback keep all notes.
+- Click a purple bar number or press **D** to expand one bar in the band sheet. Click again to return.
+- Under **All parts**, pick one instrument or use **Choose parts…** to read several together. Click a staff name to focus on it and click again to return. **Ctrl+A** selects only visible notes. **Export… → Visible sheet** prints the current view as PDF and MusicXML. **Full band** saves the entire arrangement with audio and MIDI.
+- Select **Keys** or **Piano** by itself, then **Sheet tools → Show on two staves** to separate the high and low notes. **Show lyrics above the sheet** follows the current line. Click a highlighted word to hear it from that position.
+- **Listen to lyrics** follows playback. Press **Ctrl+F** to search and **F3** or **Shift+F3** to cycle through matching lines. Choose **Repeat line** and press **Enter** to loop a passage. **Repeat using** compares vocals and mixes without switching the main track. **Show on sheet** selects the line’s notes.
+- In **Edit vocals**, press **F8** to hear the next flagged word or **Shift+F8** to go back. Switch between vocals and the mix beside **Play line** to hear the same passage again.
+- In **Match lyrics**, select one or more consecutive lines and press **Ctrl+Space** to hear them together. Use the arrow beside **Play line** for repeat, speed and track choices.
+- In **Pronunciation**, Ctrl-click two unchanged words. **Swap words** exchanges both lyrics and generated vocals. Its arrow lets you use the isolated singer or exchange only the text and leave the singing on Auto.
+- On the sheet, press **L** to repeat the current bar or all bars covered by selected notes. Change speed or switch playback tracks to compare the same bars. Press **L** again to stop.
+- Use **Sheet tools → Practice bars…** to print a passage or save a WAV from a selected track. **Save clip…** is also available for a repeated lyric line. **Ctrl+S** saves the selected line from **Listen to lyrics**.
+- In **Generate music → Play the transcribed notes**, use **Try a second take for unclear words** with a supported singer. The local lyric reader checks the first take and retries unclear lines on the same notes.
 - **In Compare audio**, press **A** for the original or **B** for the selected mix. Choose a generated take, separated tracks, MIDI or the current sheet when available. Open **Track levels, mute and solo** to adjust individual parts.
 
 ![The local mixer comparing Daybreak with its six separated tracks](docs/images/mixer.png)
@@ -64,7 +77,7 @@ To adjust timing without providing lyrics, go straight to **Edit vocals**. Choos
 ## Change a lyric
 
 1. Open a song and choose **Edit vocals**. If the editor offers **Generate music** or **Prepare tracks**, use that first to set up a vocal take.
-2. Select a line and type the new words. To change one repeat, use **Find and replace** (Ctrl+F), step through matches with Enter and choose **Replace**. **Save lyrics** updates the timed text. **Render changes** saves a separate audio mix.
+2. Select a line and type the new words. To change one repeat, use **Find and replace** (Ctrl+F), step through matches with Enter and choose **Replace**. **Save lyrics** updates the timed text and editable lead sheets. Choose **Sheet music → Export** for a new PDF or **Render changes** for a separate audio mix.
 3. Open **Pronunciation** to keep **Auto**, record your voice, import audio, select a word from this song or generate a spoken guide. Reuse a source for repeated words or give each occurrence a different delivery.
 4. Choose **Timing and preview → Compare clip** to hear a short passage. **Apply timing** keeps the settings for the render. **Back** and Esc return one page.
 

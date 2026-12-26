@@ -5,12 +5,13 @@ Shared by the desktop and transcription worker. No audio models or network.
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 import unicodedata
 
 import word_edits as edits
+import lyric_subtitles
 
 
 MAX_BYTES = 256 * 1024
@@ -57,7 +58,7 @@ def page_lyrics(text):
     return "\n".join(kept)
 
 
-def load(path):
+def _read(path):
     """Read ordinary desktop text files, including those saved by Windows."""
     with Path(path).open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
@@ -67,17 +68,89 @@ def load(path):
         encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
         text = raw.decode(encoding)
     except UnicodeError:
-        raise ValueError("Save the lyrics as UTF-8 text or LRC, then try again.") from None
-    text = page_lyrics(text)
+        raise ValueError("Save the lyrics as UTF-8 or UTF-16 text, then try again.") from None
+    if "\x00" in text:
+        raise ValueError("Choose a text lyric file.")
+    return text
+
+
+def supplied(text, *, subtitles=False):
+    if len(text) > MAX_BYTES:
+        raise ValueError("Choose a lyric file smaller than 256 KB.")
+    cues = lyric_subtitles.captions(text, required=subtitles)
+    return lyric_subtitles.as_lyrics(cues, time_text) if cues else page_lyrics(text)
+
+
+def load(path):
+    text = supplied(_read(path), subtitles=Path(path).suffix.lower() in (".srt", ".vtt"))
     prepare(text)
     return text
+
+
+def load_timed(path):
+    """Read subtitle times or expand each timestamp on a repeated LRC line."""
+    text = _read(path)
+    cues = lyric_subtitles.captions(text, required=Path(path).suffix.lower() in (".srt", ".vtt"))
+    if cues:
+        return lyric_subtitles.as_lyrics(cues, time_text)
+    rows, tags = [], []
+    length = 0
+    for i, raw in enumerate(text.splitlines(), 1):
+        row = raw.strip()
+        if not row:
+            continue
+        if re.match(r"^\[[a-z]+:", row, re.I):
+            tags.append(row)
+            continue
+        stamps = []
+        at = 0
+        while stamp := _STAMP.match(row, at):
+            stamps.append(time_ms(stamp[0][1:-1]))
+            at = stamp.end()
+        if not stamps:
+            raise ValueError(f"Check the timestamp on lyric line {i}. Use Match lyrics for plain text.")
+        body = re.sub(r"<\d+:\d+(?:[.,]\d+)?>", "", row[at:]).strip()
+        length += len(stamps) * (len(body) + 15)
+        if length > MAX_BYTES:
+            raise ValueError("The expanded lyrics are too long. Use a shorter passage.")
+        rows.extend((ms, body) for ms in stamps)
+    if not any(edits.TOKEN.search(body) for _, body in rows):
+        raise ValueError("Choose a timed file with at least one lyric.")
+    return "\n".join(tags + [f"[{time_text(t)}]{s}" for t, s in sorted(rows, key=lambda x: x[0])])
+
+
+def export_lyrics(text, suffix, duration=0):
+    """Make a copy of the current draft. Project saves and audio stay separate."""
+    suffix = suffix.lower()
+    if suffix not in (".srt", ".vtt", ".txt", ".lrc"):
+        raise ValueError("Choose an LRC, SRT, WebVTT or TXT filename.")
+    rows = []
+    for i, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or re.match(r"^\[[a-z]+:", line, re.I):
+            continue
+        stamp = _STAMP.match(line)
+        if not stamp:
+            raise ValueError(f"Check the timestamp on lyric line {i}.")
+        ms = time_ms(stamp[0][1:-1])
+        body = line[stamp.end():].strip()
+        if rows and ms < rows[-1][0]:
+            raise ValueError(f"Check the order of the times on lyric line {i}.")
+        rows.append((ms, body))
+    if not any(words for _, words in rows):
+        raise ValueError("Add at least one timed lyric before exporting.")
+    if suffix == ".lrc":
+        return text.rstrip("\r\n") + "\n"
+    if suffix == ".txt":
+        return "\n".join(words for _, words in rows if words) + "\n"
+    return lyric_subtitles.render(rows, webvtt=suffix == ".vtt", duration=duration)
 
 
 def _keys(text):
     return tuple(edits.clean(m[0]).replace("'", "") for m in edits.comparison_tokens(text))
 
 
-def _without_replies(row, *, keep_delimiters=False):
+def without_replies(row, *, keep_delimiters=False):
     """Mask even nested responses, leaving all character positions intact."""
     if "(" not in row:
         return row
@@ -107,7 +180,7 @@ def prepare(text, *, repeats=None, sources=None):
     echoes = {}
     multiple = False
     length = 0
-    for row in page_lyrics(text).splitlines():
+    for row in supplied(text).splitlines():
         row = row.strip()
         if not row or _LINK.fullmatch(row) or (not lines and _HEADER.fullmatch(row)):
             continue
@@ -123,7 +196,7 @@ def prepare(text, *, repeats=None, sources=None):
             candidate = _keys(visible)
             if 3 <= len(candidate) <= 16 and candidate == _keys(lines[-1][1]):
                 echoes[len(lines) - 1] = origin
-        body = " ".join(_without_replies(visible).split())
+        body = " ".join(without_replies(visible).split())
         if not edits.TOKEN.search(body) or body.casefold() == "embed":
             continue
         # LRC often stores each chorus once with several playback times.
@@ -152,7 +225,7 @@ def prepare(text, *, repeats=None, sources=None):
 def _mask(text):
     """Hide backing vocals and metadata without moving any editor offsets."""
     return "".join(
-        _without_replies(row, keep_delimiters=True) if edits.TIMED.match(row) else re.sub(r"[^\r\n]", " ", row)
+        without_replies(row, keep_delimiters=True) if edits.TIMED.match(row) else re.sub(r"[^\r\n]", " ", row)
         for row in text.splitlines(keepends=True)
     )
 
@@ -326,7 +399,7 @@ def _locate_words(raw, sources, confirmed, ref_lines, rows, stats):
         if number not in positions:
             visible = _TAGS.sub(lambda hit: " " * len(hit[0]), originals[number])
             if not _REPLIES.fullmatch(visible.strip()):
-                visible = _without_replies(visible)
+                visible = without_replies(visible)
             positions[number] = list(edits.TOKEN.finditer(visible))
         idx = position - 1 - bisect_left(ref_lines, line)
         if idx < len(positions[number]):
@@ -468,6 +541,14 @@ class _Merge:
     old_words: dict
     old_groups: dict
 
+    def shifted(self, delta):
+        """A later Split should restore the lines on the newly aligned clock."""
+        return replace(
+            self, old_start=time_text(time_ms(self.old_start) + delta),
+            old_last=time_text(time_ms(self.old_last) + delta),
+            old_groups={i: group.shifted(delta) for i, group in self.old_groups.items()},
+        )
+
 
 class TimedDraft:
     """Keep typed words separate from match suggestions and the recording's timeline."""
@@ -567,6 +648,73 @@ class TimedDraft:
                 raise ValueError(f"The song ends at {time_text(high)}. Choose an earlier start.")
             raise ValueError(f"The next line starts at {time_text(high)}. Start this line at or before that time.")
         return ms
+
+    def shift_bounds(self, anchor, indices, duration=0):
+        """Legal anchor times if just these cues move by the same number of ms."""
+        chosen = set(indices)
+        cues = self.cues()
+        if anchor not in chosen or not chosen.issubset(cues):
+            raise ValueError("Select timed lyrics to move together.")
+        times = {i: time_ms(self.stamp(i)) for i in cues}
+        low = 0
+        high = end = min(round(duration * 1000), 599999999) if duration > 0 else 599999999
+        # A disjoint selection can have a stationary neighbor on either side
+        # of every line. Keep ties and backing responses at the same offset.
+        earliest = latest = times[anchor]
+        for pos, i in enumerate(cues):
+            if i not in chosen:
+                continue
+            at = times[i]
+            earliest, latest = min(earliest, at), max(latest, at)
+            if pos and cues[pos - 1] not in chosen:
+                low = max(low, times[anchor] + times[cues[pos - 1]] - at)
+            if pos + 1 < len(cues):
+                after = cues[pos + 1]
+                if after not in chosen:
+                    high = min(high, times[anchor] + times[after] - at)
+                elif times[after] < at:
+                    raise ValueError("Put the selected timestamps in order before moving them together.")
+            if i in self.merges:
+                # Keep the hidden clock valid too, in case the user splits
+                # this phrase after moving the section.
+                hidden = [time_ms(self.retimed.get(k, self.times[k])) for k in range(i + 1, self.last(i) + 1)]
+                groups = [self.merges[i]]
+                while groups:
+                    group = groups.pop()
+                    hidden.extend((time_ms(group.old_start), time_ms(group.old_last)))
+                    groups.extend(group.old_groups.values())
+                earliest = min(earliest, min(hidden))
+                latest = max(latest, max(hidden))
+        low = max(low, times[anchor] - earliest)
+        high = min(high, end + times[anchor] - latest)
+        if low > high:
+            raise ValueError("These lines cannot fit here. Select fewer lines or adjust the neighboring times.")
+        return low, high
+
+    def check_shift(self, anchor, indices, value, duration=0):
+        target = time_ms(value)
+        low, high = self.shift_bounds(anchor, indices, duration)
+        if target < low:
+            raise ValueError(f"That would move a line too early. Set this time to {time_text(low)} or later.")
+        if target > high:
+            raise ValueError(f"That would move a line too late. Set this time to {time_text(high)} or earlier.")
+        return target
+
+    def shift(self, anchor, indices, value, duration=0):
+        """Move timed lines as one edit. Never clip a subset to make it fit."""
+        indices = set(indices)
+        delta = self.check_shift(anchor, indices, value, duration) - time_ms(self.stamp(anchor))
+        if not delta:
+            return
+        groups = {i: self.merges[i].shifted(delta) for i in indices if i in self.merges}
+        for i in indices:
+            for k in range(i, self.last(i) + 1):
+                at = time_ms(self.retimed.get(k, self.times[k])) + delta
+                if at == time_ms(self.times[k]):
+                    self.retimed.pop(k, None)
+                else:
+                    self.retimed[k] = time_text(at)
+        self.merges.update(groups)
 
     def set_phrase(self, first, last, value, words, duration=0):
         """Stage a timing, wording or grouping change. Reject invalid input before mutating."""

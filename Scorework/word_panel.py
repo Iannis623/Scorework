@@ -387,7 +387,7 @@ class ClipPlayer(QDialog):
             tuned = bool(self.data.get("check", {}).get("vocal_controls"))
             self.adjust = button("Fine-tune…" + (" •" if tuned else ""), self.tune)
             self.adjust.setToolTip(
-                "T adjusts level, body, brightness and stereo width for this word. "
+                "T adjusts level, tone, consonants and stereo width for this word. "
                 "M switches between automatic mixes."
             )
             row.addWidget(self.adjust)
@@ -466,6 +466,8 @@ class ClipPlayer(QDialog):
                 "Verify the final clip with a separate local speaker model and an English lyric reader."
             )
             row.addWidget(self.audit)
+            self.audit_clock = ui.Elapsed("Clip check")
+            row.addWidget(self.audit_clock)
             self.result = QLabel()
             self.result.setTextFormat(Qt.TextFormat.PlainText)
             self.result.setWordWrap(True)
@@ -473,7 +475,7 @@ class ClipPlayer(QDialog):
             self.result.setToolTip(
                 "Voice on word compares the edit with the isolated singer using WeSpeaker. Context includes nearby vocals. "
                 "Unchanged sounds can raise this score. Very short words are unreliable. "
-                "Tone fit uses the WavLM model that guided the equalizer. None of these scores is a percentage. "
+                "EQ fit uses the WavLM model that guided the equalizer. None of these scores is a percentage. "
                 "In harmonies, the pitch check shows shared voiced frames within a semitone across octaves and in the original octave. "
                 "The isolated word must match exactly. In a line the reader looks for the changed words in order."
             )
@@ -957,7 +959,7 @@ class ClipPlayer(QDialog):
                         f"{group['mix_hits']}/{group['count']} edits heard in mix"
                     )
                 lines.append("   ·   ".join(notes))
-            elif test.get("word") is None:
+            if test.get("word") is None:
                 lines.append(
                     "A dash means the voice check had too little audio or was unavailable."
                 )
@@ -984,13 +986,15 @@ class ClipPlayer(QDialog):
                 + item["name"][:26]
             )
         if check.get("voice_fit") is not None:
-            fields.append(f"Tone fit {check['voice_fit']:.3f}")
+            fields.append(f"EQ fit {check['voice_fit']:.3f}")
         if check.get("balance_fit"):
             stats = check["balance_fit"]
             fields.append(f"Auto vocal {stats['change_db']:+.1f} dB")
             fields.append(f"{stats['attack_ms']} ms in / {stats['release_ms']} ms out")
             if stats.get("stereo"):
                 fields.append("Stereo harmonies")
+            if "center_mix" in stats:
+                fields.append("Gentler EQ for this voice")
         elif self.mix_balance in ("smooth", "music"):
             fields.append("Kept the original edit to protect the mix")
         if check.get("delivery"):
@@ -1089,6 +1093,7 @@ class ClipPlayer(QDialog):
     def cancel_check(self):
         worker, self.checking = self.checking, None
         if worker is not None:
+            self.audit_clock.end()
             worker.kill()
             worker.waitForFinished(1200)
             worker.deleteLater()
@@ -1112,6 +1117,7 @@ class ClipPlayer(QDialog):
         for key in ("before", "before_voice", "mix", "voice", "isolated"):
             params[key] = base64.b64encode(data[key]).decode("ascii")
         self.audit.setText("Stop check")
+        self.audit_clock.begin()
         what = f"take {self.active_take()}" if self.takes else "the clip"
         self.result.setText(
             f"Checking {what} and its backing locally. You can keep listening."
@@ -1122,6 +1128,7 @@ class ClipPlayer(QDialog):
             if self.checking is not worker:
                 return
             self.checking = None
+            self.audit_clock.end()
             worker.deleteLater()
             self.audit.setText("Check clip")
             try:

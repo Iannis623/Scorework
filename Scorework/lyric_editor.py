@@ -5,12 +5,13 @@ from bisect import bisect_left
 from PyQt6.QtCore import (
     QEvent, QItemSelection, QItemSelectionModel, QRegularExpression, QSignalBlocker, QSize, Qt, pyqtSignal,
 )
-from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QShortcut, QTextCursor
+from PyQt6.QtGui import QColor, QContextMenuEvent, QIcon, QKeySequence, QPainter, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -113,7 +114,13 @@ class ReferenceText(QPlainTextEdit):
     def insertFromMimeData(self, source):
         if source.hasText():
             self.loaded = not self.toPlainText().strip() or self.textCursor().selectionStart() == 0
-            self.insertPlainText(lyric_reference.page_lyrics(source.text()))
+            try:
+                text = lyric_reference.supplied(source.text())
+            except ValueError:
+                # Leave malformed pasted text editable. Compare explains
+                # which timing or size constraint needs attention.
+                text = source.text()
+            self.insertPlainText(text)
         else:
             super().insertFromMimeData(source)
 
@@ -393,7 +400,8 @@ class DifferenceTable(QTableWidget):
         self.setAccessibleName("Lyric differences")
         self.setAccessibleDescription(
             "Click either word to choose it. Press 1 to keep the current words, "
-            "2 to use the other words, or Backspace to reset a choice."
+            "2 to use the other words, or Backspace to reset a choice. "
+            "Ctrl+D selects matching replacements that have no decision yet."
         )
         self.setHorizontalHeaderLabels(["Start time", "Current lyrics", "Provided lyrics", "Choice", "Result line"])
         self.horizontalHeaderItem(0).setToolTip("Double-click a time to change when this line starts.")
@@ -517,6 +525,63 @@ class DifferenceTable(QTableWidget):
             return []
         return [self.review.rows[i.row()] for i in self.selectionModel().selectedRows()]
 
+    def matching(self, item):
+        """Only select the same proposed substitution, never a hand-edited line."""
+        if not item or item["kind"] != "replace" or item["line"] in self.manual:
+            return []
+        key = (item["current"].casefold(), item["reference"].casefold())
+        return [
+            row for row in self.review.rows
+            if row["kind"] == "replace" and row["line"] not in self.manual
+            and (row is item or row["choice"] == row["default"])
+            and (row["current"].casefold(), row["reference"].casefold()) == key
+        ]
+
+    def select_matching(self):
+        items = self.selected()
+        matches = self.matching(items[0]) if len(items) == 1 else []
+        if len(matches) < 2:
+            return
+        selection = QItemSelection()
+        model = self.model()
+        for item in matches:
+            row = item["order"]
+            selection.select(model.index(row, 0), model.index(row, self.columnCount() - 1))
+        flags = QItemSelectionModel.SelectionFlag
+        self.selectionModel().select(selection, flags.ClearAndSelect | flags.Rows)
+        self.setFocus()
+
+    def contextMenuEvent(self, event):
+        if event.reason() == QContextMenuEvent.Reason.Keyboard:
+            at = self.viewport().mapToGlobal(self.visualRect(self.currentIndex()).center())
+        else:
+            at = event.globalPos()
+            index = self.indexAt(self.viewport().mapFromGlobal(at))
+            if not index.isValid():
+                return
+            if not self.selectionModel().isSelected(index):
+                self.focus_difference(index.row())
+        items = self.selected()
+        if not items:
+            return
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        if any(row["line"] in self.manual for row in items):
+            menu.addAction("Reset the edited line in Result first").setEnabled(False)
+        else:
+            matches = self.matching(items[0]) if len(items) == 1 else []
+            if len(matches) > 1:
+                menu.addAction(f"Select matching changes ({len(matches)})\tCtrl+D", self.select_matching)
+                menu.addSeparator()
+            menu.addAction("Keep current\t1", lambda: self.pick.emit("current", False))
+            other = "Use second transcript" if self.review.second_reading else "Use provided"
+            action = menu.addAction(other + "\t2", lambda: self.pick.emit("provided", False))
+            action.setEnabled(self.review.destinations(items) != {} and all(map(self.review.can_use, items)))
+            menu.addSeparator()
+            menu.addAction("Reset selection\tBackspace", lambda: self.pick.emit("", False))
+        menu.popup(at)
+        event.accept()
+
     def select_lines(self, first, last):
         """A dragged text range may cover unchanged lines as well as many differences."""
         selected = QItemSelection()
@@ -534,6 +599,12 @@ class DifferenceTable(QTableWidget):
             self.selectionModel().setCurrentIndex(start, flags.NoUpdate)
             self.scrollTo(start)
 
+    def focus_difference(self, index):
+        # A programmatic jump always targets one difference. Qt's selectRow
+        # also reads held modifiers, which can extend or clear the selection.
+        flags = QItemSelectionModel.SelectionFlag
+        self.setCurrentCell(index, 0, flags.ClearAndSelect | flags.Rows)
+
     def review_next(self):
         if not self.rowCount():
             return
@@ -542,8 +613,7 @@ class DifferenceTable(QTableWidget):
             index = (start + offset) % self.rowCount()
             row = self.review.rows[index]
             if row["choice"] == "review" and row["line"] not in self.manual:
-                self.setCurrentCell(index, 0)
-                self.selectRow(index)
+                self.focus_difference(index)
                 self.scrollToItem(self.item(index, 0), QAbstractItemView.ScrollHint.PositionAtCenter)
                 return
 
@@ -558,6 +628,9 @@ class DifferenceTable(QTableWidget):
             self.pick.emit("provided", False)
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_D and event.modifiers() == Qt.KeyboardModifier.ControlModifier:
+            self.select_matching()
+            return
         if self.selected() and not event.modifiers():
             key = event.key()
             if key == Qt.Key.Key_F2 and len(self.selected()) == 1:

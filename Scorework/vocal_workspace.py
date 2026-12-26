@@ -1,16 +1,24 @@
 """Line-oriented view of the same timed document used by the vocal workers."""
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from difflib import SequenceMatcher
+from pathlib import Path
+import json
+import math
 import re
-from PyQt6.QtCore import QEvent, QPointF, Qt, QSignalBlocker, pyqtSignal
+from PyQt6.QtCore import QEvent, QIODevice, QPointF, QSaveFile, QSize, Qt, QSignalBlocker, QTimer, pyqtSignal
 from PyQt6.QtGui import (
-    QColor, QKeySequence, QPalette, QShortcut, QTextCharFormat, QTextCursor, QTextLayout,
+    QColor, QIcon, QKeySequence, QPalette, QPixmap, QShortcut, QTextCharFormat, QTextCursor, QTextLayout,
 )
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QSizePolicy,
     QStyle,
@@ -25,9 +33,90 @@ from PyQt6.QtWidgets import (
 
 import studio_ui as ui
 import word_edits
+from lyric_reference import export_lyrics
 
 
 TIMED = re.compile(r"^(\s*\[(\d+:\d{1,2}(?:\.\d+)?)\]\s*)(.*)$")
+SUNG_CHECK = "Check sung words"
+
+
+def export_copy(parent, text, initial, duration, protected):
+    """Write a separate draft without marking the editor as saved."""
+    formats = {
+        "Timed lyrics (*.lrc)": ".lrc",
+        "SubRip subtitles (*.srt)": ".srt",
+        "WebVTT subtitles (*.vtt)": ".vtt",
+        "Plain lyrics (*.txt)": ".txt",
+    }
+    raw, selected = QFileDialog.getSaveFileName(
+        parent, "Export a copy of the lyrics", str(initial), ";;".join(formats)
+    )
+    if not raw:
+        return ""
+    target = Path(raw)
+    if not target.suffix:
+        target = target.with_suffix(formats.get(selected, ".lrc"))
+        if target.exists():
+            return f"{target.name} already exists. Choose the file explicitly to replace it."
+    try:
+        if target.resolve() in {file.resolve() for file in protected if file}:
+            return "Choose a separate file. Use Save lyrics to update the project."
+        data = export_lyrics(text, target.suffix, duration).encode("utf-8")
+        dest = QSaveFile(str(target))
+        if (not dest.open(QIODevice.OpenModeFlag.WriteOnly) or dest.write(data) != len(data)
+                or not dest.commit()):
+            return "Could not export the lyrics. Check the destination folder."
+    except (OSError, ValueError, RuntimeError) as exc:
+        return str(exc)
+    return f"Exported {target.name}. Save lyrics to update the project."
+
+
+class LineAudio(QComboBox):
+    """Choose a vocal or mix for short auditions, independent of the main player."""
+
+    @staticmethod
+    def sources(recording, voice, singing, mix, current):
+        seen = set()
+        for label, path in (
+            ("Original vocals", voice), ("Original mix", recording),
+            ("Generated vocals", singing), ("Generated mix", mix), ("Current track", current),
+        ):
+            if path and path.is_file() and str(path) not in seen:
+                seen.add(str(path))
+                yield label, str(path)
+
+    def __init__(self, recording, voice, singing, mix, current, *, automatic=True):
+        super().__init__()
+        self.setAccessibleName("Lyric preview audio")
+        self.setToolTip(
+            "Auto uses the isolated voice for lyric checks and the generated lead for sung-word checks. "
+            "Choose a track during playback to hear the same passage again."
+        )
+        self.setMaximumWidth(228)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(17 if automatic else 13)
+        if automatic:
+            self.addItem("Auto")
+        for label, path in self.sources(recording, voice, singing, mix, current):
+            self.addItem(label, path)
+        self.original = self.findData(str(voice)) if voice else -1
+        self.generated = self.findData(str(singing)) if singing else -1
+        self.default = self.findData(str(current)) if current else -1
+        if automatic:
+            self.automatic()
+        else:
+            self.setCurrentIndex(self.default)
+            self.setToolTip("Change the track to repeat this line with the same timing. The main player keeps its track.")
+        if self.count() <= 1 + int(automatic):
+            self.hide()
+
+    def automatic(self, *, sung=False, check=False):
+        target = self.generated if sung else self.original if check else self.default
+        if target <= 0:
+            target = 1
+        if target < self.count():
+            self.setItemText(0, "Auto · " + self.itemText(target))
+            self.setItemData(0, self.itemData(target))
 
 
 class _LineTable(QTableWidget):
@@ -95,7 +184,7 @@ class LyricLines(QWidget):
         edit.addWidget(self.caption)
         edit.addWidget(self.entry, 1)
         self.time_button = QPushButton("Edit time…")
-        self.time_button.setToolTip("Change when this line starts.")
+        self.time_button.setToolTip("Change a start time or move selected lines, later lines or all lyrics together.")
         self.merge_button = QPushButton("Merge lines…")
         self.merge_button.setToolTip("Select consecutive lines or choose the first and last lines in the preview.")
         for action in (self.time_button, self.merge_button):
@@ -168,7 +257,7 @@ class LyricLines(QWidget):
         self.range_caption.setVisible(count > 1)
         self.caption.setVisible(count <= 1)
         self.entry.setVisible(count <= 1)
-        self.time_button.setEnabled(bool(self.lines) and count <= 1)
+        self.time_button.setEnabled(bool(self.lines))
         self.merge_button.setEnabled(len(self.lines) > 1)
 
     def advance(self):
@@ -343,6 +432,199 @@ def utf16_length(text):
     return len(text.encode("utf-16-le")) // 2
 
 
+def _read_checks(session, latest):
+    """Keep general playback suggestions separate from automatic word guesses."""
+    def load(path, fallback):
+        try:
+            if not path.is_symlink() and path.is_file() and path.stat().st_size <= 12_000_000:
+                return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            pass
+        return fallback
+
+    intervals = []
+    info = load(latest / "Performance.json", {}) if latest else {}
+    stats = info.get("cue_recovery") if isinstance(info, dict) else None
+    takes = info.get("vocal_takes") if isinstance(info, dict) else None
+    for source, field, reason in (
+        (stats, "review_ranges", "Possible gap"),
+        (stats, "estimated_ranges", "Recovered words"),
+        (stats, "second_reader_ranges", "Second transcript"),
+        (stats, "sustained_ranges", "Possible held note"),
+        (takes, "review_ranges", SUNG_CHECK),
+    ):
+        rows = source.get(field) if isinstance(source, dict) else None
+        for pair in rows if isinstance(rows, list) else ():
+            if (isinstance(pair, list) and len(pair) == 2
+                    and all(type(t) in (float, int) for t in pair)
+                    and 0 <= pair[0] < pair[1] < 86400):
+                intervals.append((*pair, reason, None))
+    review = load(latest / "Lyric review.json", {}) if latest else {}
+    words = review.get("words") if isinstance(review, dict) else None
+    if not isinstance(words, list):
+        words = load(session / "Words.json", [])
+    entries = []
+    for w in words if isinstance(words, list) else ():
+        if not isinstance(w, dict) or w.get("backing") or not isinstance(w.get("word"), str):
+            continue
+        a, b, confidence = w.get("start"), w.get("end"), w.get("confidence", 1)
+        if (all(type(v) in (int, float) for v in (a, b, confidence))
+                and 0 <= a < b < 86400 and 0 <= confidence <= 1):
+            # With two readers an isolated word match can be misleading.
+            # Bring borderline letter matches to the listener as well.
+            limit = 0.55 if w.get("reader") == "qwen3" else 0.5
+            uncertain = confidence < limit and not (w.get("from_reference") or w.get("reviewed"))
+            entries.append((a, b, word_edits.clean(w["word"]), uncertain))
+    return intervals, sorted(entries, key=lambda x: x[0])
+
+
+class LyricChecks(QComboBox):
+    """Listen to short review intervals and select their matching words."""
+
+    audition = pyqtSignal(float, float)
+
+    def __init__(self, parent, lines, session, latest):
+        super().__init__(parent)
+        self.lines = lines
+        self.fixed, self.words = _read_checks(session, latest)
+        self.starts = [w[0] for w in self.words]
+        self.confirmed = {}
+        self.resume_after = None
+        self.setAccessibleName("Review suggested lyric intervals")
+        self.setToolTip("Listen to flagged words or passages. F8 goes forward, Shift+F8 goes back.")
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(15)
+        self.setMaximumWidth(260)
+        self.activated.connect(self.go)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.refresh)
+        lines.editor.textChanged.connect(lambda: self.timer.start(140))
+        self.shortcut = QShortcut(QKeySequence("F8"), parent, activated=self.advance)
+        self.shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.previous = QShortcut(QKeySequence("Shift+F8"), parent, activated=lambda: self.advance(-1))
+        self.previous.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.refresh()
+
+    def uncertain(self):
+        for row, (_, _, stamp, text) in enumerate(self.lines.lines):
+            if text.strip().startswith("("):
+                continue
+            minutes, seconds = stamp.split(":")
+            t = 60 * float(minutes) + float(seconds)
+            if not math.isfinite(t):
+                continue
+            i = bisect_left(self.starts, t - 0.025)
+            if i == len(self.words) or abs(self.starts[i] - t) > 0.025:
+                continue
+            tokens = list(re.finditer(r"\S+", text))
+            if not 0 < len(tokens) <= 400:
+                continue
+            keys = [word_edits.clean(m[0]) for m in tokens]
+            line = self.words[i : i + len(tokens)]
+            if keys == [p[2] for p in line]:
+                self.confirmed[i] = line
+                pairs = enumerate(line)
+            elif i in self.confirmed:
+                # Only carry suggestions across an edit after the exact
+                # line was seen. Keep the unedited words at either end,
+                # even if a correction changed the length of the line.
+                known = self.confirmed[i]
+                old = [p[2] for p in known]
+                blocks = SequenceMatcher(None, old, keys, autojunk=False).get_matching_blocks()
+                if sum(n for _, _, n in blocks) * 2 < max(len(old), len(keys)):
+                    continue
+                pairs = ((b + k, known[a + k]) for a, b, n in blocks
+                         if n > 1 or a == b or a + n == len(old) and b + n == len(keys)
+                         for k in range(n))
+            else:
+                continue
+            groups = []
+            for k, (a, b, name, weak) in pairs:
+                if not weak or not name:
+                    continue
+                if (groups and k == groups[-1][1] + 1 and a - groups[-1][3] < 0.45
+                        and b - groups[-1][2] <= 2.8):
+                    groups[-1][1], groups[-1][3] = k, b
+                else:
+                    groups.append([k, k, a, b])
+            for first, last, a, b in groups:
+                start, stop = tokens[first].start(), tokens[last].end()
+                phrase = text[start:stop]
+                location = row, utf16_length(text[:start]), utf16_length(phrase)
+                yield a, b, "Check “" + phrase + "”", location
+
+    def refresh(self):
+        self.timer.stop()
+        previous = self.currentData()
+        self.clear()
+        checks = sorted([*self.fixed, *self.uncertain()], key=lambda v: v[0])
+        self.setVisible(bool(checks))
+        self.shortcut.setEnabled(bool(checks))
+        self.previous.setEnabled(bool(checks))
+        if previous:
+            self.resume_after = previous[0]
+        if not checks:
+            self.resume_after = None
+        self.addItem(f"Check flagged lines ({len(checks)})", None)
+        for i, item in enumerate(checks, 1):
+            t, _, label, _ = item
+            stamp = f"{int(t) // 60}:{int(t) % 60:02}"
+            self.addItem(f"{stamp}  ·  {label}", item)
+            if previous and item[:3] == previous[:3]:
+                self.setCurrentIndex(i)
+                self.resume_after = None
+
+    def advance(self, step=1):
+        if self.timer.isActive():
+            self.refresh()
+        if self.count() > 1:
+            last = self.count() - 1
+            if self.currentIndex():
+                index = 1 + (self.currentIndex() - 1 + step) % last
+            else:
+                index = 1 if step > 0 else last
+                if self.resume_after is not None:
+                    order = range(1, self.count()) if step > 0 else range(last, 0, -1)
+                    index = next((i for i in order if
+                                  (self.itemData(i)[0] - self.resume_after) * step > 0), index)
+            self.setCurrentIndex(index)
+            self.go()
+
+    def checks_singing(self):
+        item = self.currentData()
+        return bool(item and item[2] == SUNG_CHECK)
+
+    def go(self):
+        if self.timer.isActive():
+            self.refresh()
+        item = self.currentData()
+        if not item:
+            return
+        self.resume_after = None
+        start, end, _, location = item
+        lines = self.lines
+        if location is None:
+            lines.select_time(start)
+        else:
+            row, offset, length = location
+            lines.table.setCurrentCell(row, 2)
+            lines.table.scrollToItem(lines.table.item(row, 2))
+            if lines.stack.currentIndex() == 0:
+                lines.entry.setFocus()
+                lines.entry.setSelection(offset, length)
+            else:
+                index, prefix, _, _ = lines.lines[row]
+                block = lines.editor.document().findBlockByNumber(index)
+                cursor = QTextCursor(block)
+                at = block.position() + utf16_length(prefix) + offset
+                cursor.setPosition(at)
+                cursor.setPosition(at + length, QTextCursor.MoveMode.KeepAnchor)
+                lines.editor.setTextCursor(cursor)
+                lines.editor.setFocus()
+        self.audition.emit(start, end)
+
+
 def search_format(active=False):
     fmt = QTextCharFormat()
     fmt.setBackground(QColor("#9debd3" if active else "#634a19"))
@@ -365,6 +647,15 @@ class _LyricMatches(QStyledItemDelegate):
         self.rows.clear()
         self.targets.clear()
 
+    def spans(self, index, selected, text):
+        return [
+            (number, offset, hit.cursor.selectionEnd() - hit.cursor.selectionStart(), hit.format)
+            for number, offset, hit in self.rows.get(index.row(), ())
+        ]
+
+    def visible_text(self, opt, width):
+        return opt.fontMetrics.elidedText(opt.text, opt.textElideMode, width)
+
     def editorEvent(self, event, model, option, index):
         if (event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton
                 and not event.modifiers()):
@@ -376,25 +667,26 @@ class _LyricMatches(QStyledItemDelegate):
         return super().editorEvent(event, model, option, index)
 
     def paint(self, painter, option, index):
-        spans = self.rows.get(index.row())
-        if not spans:
-            return super().paint(painter, option, index)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         style = opt.widget.style()
         rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, opt.widget)
-        text = opt.fontMetrics.elidedText(opt.text, opt.textElideMode, rect.width())
+        text = self.visible_text(opt, rect.width())
+        spans = self.spans(index, selected, text)
+        if not spans:
+            return super().paint(painter, option, index)
         opt.text = ""
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
         if not text:
             return
         layout = QTextLayout(text, opt.font)
         formats = []
-        for _, offset, hit in spans:
+        for _, offset, length, fmt in spans:
             span = QTextLayout.FormatRange()
             span.start = offset
-            span.length = hit.cursor.selectionEnd() - hit.cursor.selectionStart()
-            span.format = hit.format
+            span.length = length
+            span.format = fmt
             formats.append(span)
         layout.setFormats(formats)
         layout.beginLayout()
@@ -404,7 +696,7 @@ class _LyricMatches(QStyledItemDelegate):
         # Hit-test the actual glyphs, including proportional fonts and emoji.
         targets = self.targets[index.row()] = []
         origin = rect.left() - option.rect.left()
-        for (number, _, _), span in zip(spans, formats):
+        for (number, *_), span in zip(spans, formats):
             x, _ = line.cursorToX(span.start)
             end, _ = line.cursorToX(span.start + span.length)
             targets.append((origin + min(x, end), origin + max(x, end), number))
@@ -414,6 +706,142 @@ class _LyricMatches(QStyledItemDelegate):
         painter.setPen(opt.palette.color(QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text))
         layout.draw(painter, QPointF(rect.left(), rect.top() + (rect.height() - line.height()) / 2))
         painter.restore()
+
+
+class _ListeningMatches(_LyricMatches):
+    """Highlight the query in visible lines, including a timestamp search."""
+
+    pattern = None
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        size.setWidth(1)  # Keep the lyric inside the viewport, including while searching.
+        return size
+
+    def visible_text(self, opt, width):
+        text = super().visible_text(opt, width)
+        if self.pattern and text != opt.text and not self.pattern.search(text):
+            hit = self.pattern.search(opt.text)
+            if hit:
+                # Keep the timestamp and a little context when the match would
+                # otherwise be beyond the right edge of a long lyric.
+                stamp, _, _ = opt.text.partition("     ")
+                prefix = stamp + "     …"
+                start = max(len(prefix) - 1, hit.start() - 12)
+                space = opt.text.find(" ", start, hit.start())
+                if space >= 0:
+                    start = space + 1
+                if opt.fontMetrics.horizontalAdvance(prefix + opt.text[start:hit.end()]) > width:
+                    start = hit.start()
+                text = opt.fontMetrics.elidedText(prefix + opt.text[start:], opt.textElideMode, width)
+        return text
+
+    def spans(self, index, selected, text):
+        if self.pattern is None:
+            return ()
+        result = []
+        end = offset = 0
+        fmt = search_format(selected)
+        for number, hit in enumerate(self.pattern.finditer(text)):
+            offset += utf16_length(text[end:hit.start()])
+            length = utf16_length(hit[0])
+            result.append((number, offset, length, fmt))
+            offset += length
+            end = hit.end()
+        return result
+
+
+class ListeningLines(QListWidget):
+    """Keep the live playhead independent of a listener's search or selection."""
+
+    def __init__(self, cues, clock):
+        super().__init__()
+        self.setAccessibleName("Lyrics by playback time")
+        self.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.setIconSize(QSize(16, 16))
+        self.setUniformItemSizes(True)
+        self.matches = _ListeningMatches(self)
+        self.setItemDelegate(self.matches)
+        self.times, self.at = [], []
+        self.backing = set()
+        self.sounding = None
+        self.play_icon = ui.icon("play", "#80e2c2")
+        # Reserve the play marker's space so time and words never jump sideways.
+        blank = QPixmap(self.iconSize())
+        blank.fill(Qt.GlobalColor.transparent)
+        self.idle_icon = QIcon(blank)
+        self.hits = []
+        self.query = ""
+        for seconds, words in cues:
+            if not self.times or self.times[-1] != seconds:
+                # Empty timestamps end a caption during an instrumental break.
+                self.times.append(seconds)
+                self.at.append(None)
+            if not words.strip():
+                continue
+            item = QListWidgetItem(self.idle_icon, clock(seconds) + "     " + words)
+            item.setData(Qt.ItemDataRole.UserRole, seconds)
+            item.setToolTip(words)
+            if words.lstrip().startswith("("):
+                self.backing.add(self.count())
+            if self.at[-1] is None or self.count() not in self.backing:
+                self.at[-1] = self.count()
+            self.addItem(item)
+
+    def selected_time(self):
+        item = self.currentItem()
+        if item and not item.isHidden():
+            return item.data(Qt.ItemDataRole.UserRole)
+
+    def next_time(self, start):
+        idx = bisect_right(self.times, start)
+        # A parenthesized response can begin while the lead is still singing.
+        # Blank cues still end the line, even with no following lyric.
+        if self.currentRow() not in self.backing:
+            while idx < len(self.times) and self.at[idx] in self.backing:
+                idx += 1
+        return self.times[idx] if idx < len(self.times) else None
+
+    def center(self, index):
+        with QSignalBlocker(self):
+            self.setCurrentRow(index)
+        if self.currentItem():
+            self.scrollToItem(self.currentItem(), QAbstractItemView.ScrollHint.PositionAtCenter)
+
+    def sync(self, seconds, follow, *, force=False):
+        i = bisect_right(self.times, seconds) - 1
+        row = self.at[i] if i >= 0 else None
+        if not force and row == self.sounding:
+            return False
+        if self.sounding is not None:
+            self.item(self.sounding).setIcon(self.idle_icon)
+        self.sounding = row
+        if row is not None:
+            self.item(row).setIcon(self.play_icon)
+        if follow and not self.query:
+            if row is None and force:
+                row = next((r for r in reversed(self.at[:i + 1]) if r is not None), 0)
+            if row is not None and row < self.count():
+                self.center(row)
+        return True
+
+    def find(self, query, seconds):
+        self.query = query.strip()
+        words = sorted(set(query.split()), key=len, reverse=True)
+        self.matches.pattern = re.compile("|".join(map(re.escape, words)), re.I) if words else None
+        self.matches.clear()
+        with QSignalBlocker(self):
+            ui.filter_list(self, query)
+        self.hits = [i for i in range(self.count()) if not self.item(i).isHidden()]
+        self.sync(seconds, True, force=True)
+        if words and self.hits:
+            self.center(self.hits[0])
+        self.viewport().update()
+
+    def advance(self, step):
+        if self.hits:
+            i = bisect_left(self.hits, self.currentRow())
+            self.setCurrentRow(self.hits[(i + step) % len(self.hits)])
 
 
 class LyricSearch(QWidget):

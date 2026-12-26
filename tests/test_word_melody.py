@@ -13,6 +13,40 @@ import word_review
 from word_voice import RATE, rms
 
 
+def check_auto_word():
+    missed = dict(
+        new="rain", start=1.0, end=1.62, voice_fit=0.923,
+        recognized=dict(mix=False, vocal=True, alone=False),
+        flow=dict(mean_absolute_db=0.19, low_db=-0.44),
+        delivery=dict(timing_ms=23.0),
+        melody_check=dict(median=0.38, excess=0.07),
+    )
+    good = dict(missed, voice_fit=0.924, recognized=dict(mix=True, vocal=False, alone=True))
+    assert word_review.retry_word(missed)
+    assert word_review.clearer_word(missed, good)
+    for fields in (
+        dict(start=1.45), dict(new="soft rain"), dict(voice_fit=None),
+        dict(guide="word"), dict(voicing="front"), dict(reference=3),
+        dict(take=2), dict(pitch_steps=2), dict(pronounce="rayn"),
+        dict(sample_info={"mode": "voice"}), dict(sung_span=[1.0, 1.65]),
+        dict(recognized={"mix": True}), dict(recognized={}),
+    ):
+        assert not word_review.retry_word(dict(missed, **fields))
+    for fields in (
+        dict(voice_fit=0.899), dict(voice_fit=None), dict(voice_fit=0.901),
+        dict(recognized={"alone": True}), dict(recognized={"mix": True}),
+        dict(melody_check=None), dict(melody_check=dict(median=1.3, excess=0.71)),
+        dict(flow=dict(mean_absolute_db=0.45, low_db=-0.8)),
+        dict(flow=dict(mean_absolute_db=0.24, low_db=-2.7)),
+        dict(delivery={"timing_ms": 34}), dict(syllable_gap={"early_or_late": True}),
+    ):
+        assert not word_review.clearer_word(missed, dict(good, **fields))
+    solo = dict(good, recognized=dict(mix=False, vocal=True, alone=True))
+    assert word_review.clearer_word(missed, solo)
+    assert not word_review.clearer_word(missed, dict(solo, voice_fit=0.914))
+    assert not word_review.retry_word(solo)
+
+
 def check_harmony():
     # The second syllable is quieter on the low harmony, but the
     # fundamental and its overtone both support a continuing lead.
@@ -168,6 +202,7 @@ def check_voiced_cycles():
 
 
 if __name__ == "__main__":
+    check_auto_word()
     check_harmony()
     check_syllables()
     check_voiced_cycles()

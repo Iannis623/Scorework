@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import QApplication, QInputDialog, QMenu, QToolTip, QWidget
 
 from sheet_layout import HALF, Layout
 from sheet_paint import Engraver, PURPLE, HOVER, ledger, line
+import band_reading
 import sheet_model as sm
 import sheet_words
 
@@ -28,35 +29,48 @@ class Canvas(QWidget):
     hint = pyqtSignal(str)
     seek = pyqtSignal(int)
     focusBar = pyqtSignal(int)
+    focusPart = pyqtSignal(int, int)
+    detailBar = pyqtSignal(int)
+    practiceRequested = pyqtSignal(int, bool)
     zoomRequested = pyqtSignal(float)
     exportRequested = pyqtSignal()
     playRequested = pyqtSignal()
+    loopRequested = pyqtSignal()
     insertRequested = pyqtSignal()
     HOTKEYS = (
         "Right-click to add   ·   Drag notes to move   ·   Drag empty space to select"
     )
 
-    def __init__(self, area, model, glyphs):
+    def __init__(self, area, model, glyphs, base=None):
         super().__init__()
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Editable score")
+        self.loop_range = None
         self.setAccessibleDescription("Ctrl and left or right selects a note. Enter opens note actions. Insert adds a note.")
         self.keyboard_note = None
         self.keyboard_anchor = None
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.area = area
         self.model = model
+        self.band = band_reading.Reading(base or model.data) if model.data.get("band") else None
+        self.part = None
+        self.detail = band_reading.ALL
+        self.split_keys = False
+        self.expanded = self.number_label = None
+        self.return_parts = None
         self.glyphs = glyphs
         self.map = None
         self.engraver = None
-        self.scale = 1.0
+        self.scale = self.zoom_level = 1.0
         self.grid = 240
         self.duration = 960
         self.hovered = None
+        self.part_label = None
         self.pointer = None
         self.section = None
         self.playhead = None
+        self.lyric_cues = set()
         self.clock = "audio"
         self.last_rect = None
         self.context = None
@@ -72,13 +86,18 @@ class Canvas(QWidget):
             bar.valueChanged.connect(self.scrolled)
         QApplication.instance().installEventFilter(self)
 
+    @property
+    def loop_active(self):
+        return self.loop_range is not None
+
     def dimensions(self, force=False, anchor=None):
-        logical = max(414, round(self.area.viewport().width() / self.scale))
+        width = self.area.viewport().width()
+        logical = max(414, round(width / self.zoom_level))
         if (
             not force
             and self.map
-            and self.map.width == logical
-            and self.width() == round(logical * self.scale)
+            and self.map.requested_width == logical
+            and self.width() == round(self.map.width * self.scale)
         ):
             return
         vbar = self.area.verticalScrollBar()
@@ -87,7 +106,18 @@ class Canvas(QWidget):
             row = self.map.rows[self.map.row_at(vbar.value() / self.scale + 24)]
             anchor = row.start
             offset = vbar.value() - row.top * self.scale
-        self.map = Layout(self.model, logical)
+        view = self.band.view(self.model.snapshot(), self.detail, self.part,
+                              expanded=self.expanded, split=self.split_keys) if self.band else None
+        self.map = Layout(self.model, logical, view)
+        self.scale = self.zoom_level
+        if self.band and self.zoom_level <= 1 and width > 0:
+            self.scale = min(self.scale, max(0.58, width / self.map.width))
+        # Undo and redo may restore a selection from another instrument.
+        # A hidden note must never be editable by a key press.
+        self.model.selection.intersection_update(self.map.visible)
+        if (self.section is not None and (self.section.staff not in self.map.drawn or
+                self.map.measures[self.section.index].lines[self.section.staff] is None)):
+            self.section = None
         self.engraver = Engraver(self.map, self.glyphs)
         self.setFixedSize(
             round(self.map.width * self.scale), round(self.map.height * self.scale)
@@ -101,7 +131,9 @@ class Canvas(QWidget):
             vbar.setValue(max(0, round(row.top * self.scale + offset)))
         self.last_rect = None
         self.hovered = None
+        self.part_label = self.number_label = None
         self.pointer = None
+        self.unsetCursor()
         self.update()
 
     def clear_press(self):
@@ -137,6 +169,9 @@ class Canvas(QWidget):
             self.section,
             self.playhead,
             self.pointer.index if self.pointer else None,
+            self.lyric_cues,
+            self.part_label,
+            self.loop_range,
         )
         if self.marquee is not None:
             pen = QPen(PURPLE, 1.0, Qt.PenStyle.DashLine)
@@ -146,9 +181,12 @@ class Canvas(QWidget):
         if self.ghost:
             for n in self.ghost.values():
                 m, x = self.map.anchor(n["at"])
-                y = m.height(n["staff"], n["step"])
+                staff = self.map.drawn_staff(n)
+                if m.lines[staff] is None:
+                    continue
+                y = m.height(staff, n["step"])
                 self.preview_head(
-                    p, x, y, n["step"] - m.bottom[n["staff"]], PURPLE, n["dur"]
+                    p, x, y, n["step"] - m.bottom[staff], PURPLE, n["dur"]
                 )
         elif (
             self.pointer
@@ -190,15 +228,20 @@ class Canvas(QWidget):
         b = sm.bar_for(self.model.data, n["at"])
         sec = sm.seconds(self.model.data, n["at"], self.clock)
         beat = (n["at"] - b["at"]) / (sm.PPQ * 4 / b["meter"][1]) + 1.0
-        name = self.model.data["staffs"][n["staff"]]["name"]
+        name = self.map.data["staffs"][n["staff"]]["name"]
         details = [
-            sm.note_name(n, self.model.data),
+            sm.note_name(n, self.map.data),
             sm.length_name(n["dur"]),
             name,
             f"Bar {b['number']}",
             f"Beat {beat:.3g}",
             minute(sec),
         ]
+        if self.band and self.detail != band_reading.ALL and self.map:
+            heads = self.map.by_id.get(n["id"])
+            shown = sum(h.note["dur"] for h in heads or ())
+            if shown and shown != n["dur"]:
+                details[1] = f"{sm.length_name(shown)} shown, {details[1]} in score"
         if n.get("lyric"):
             details.append(n["lyric"])
         details.extend(mark.replace("-", " ").title() for mark in n.get("marks", []))
@@ -210,13 +253,46 @@ class Canvas(QWidget):
             return self.note_info(notes[0])
         if notes:
             return f"{len(notes)} notes   ·   Right-click for group actions   ·   Drag any selected note to move"
+        if self.lyric_cues:
+            return "Timed words over a rest   ·   Use Edit vocals to change this line"
         if self.section:
             bar = self.model.data["bars"][self.section.index]
             return f"Bar {bar['number']}   ·   {minute(sm.seconds(self.model.data, self.section.tick, self.clock))}   ·   Right-click to add a note"
+        if self.map and self.map.view:
+            v = self.map.view
+            if v.expanded is not None:
+                number = self.model.data["bars"][v.expanded]["number"]
+                return f"Bar {number} shows all notes   ·   Click its number or press D to simplify it"
+            if v.simplified and v.omitted:
+                noun = "note" if v.omitted == 1 else "notes"
+                return (f"{v.omitted} {noun} hidden   ·   Click a bar number for all its notes"
+                        "   ·   Playback keeps all notes")
+            if self.part is not None:
+                return "Editing visible parts only   ·   Playback uses the full band"
         return self.HOTKEYS
 
+    def bar_action(self, index):
+        number = self.model.data["bars"][index]["number"]
+        if not self.band or self.detail == band_reading.ALL:
+            return f"Jump to bar {number}"
+        if self.expanded == index:
+            return f"Return bar {number} to {band_reading.DETAIL_NAMES[self.detail]}"
+        return f"Show all notes in bar {number}"
+
+    def number_hint(self):
+        return (self.bar_action(self.number_label) + "   ·   Right-click to practice this bar"
+                "   ·   Shift-click for a range from the current bar")
+
     def show_hint(self):
-        if self.hovered and self.hovered in self.model.notes:
+        if self.number_label is not None:
+            self.hint.emit(self.number_hint())
+        elif self.part_label:
+            label = self.model.data["staffs"][self.map.instrument(self.part_label[1])]["name"]
+            action = f"show only {label}"
+            if isinstance(self.part, str):
+                action = "show selected parts" if self.return_parts else "show all parts"
+            self.hint.emit(f"Click to {action}   ·   Playback uses the full band")
+        elif self.hovered and self.hovered in self.model.notes:
             self.hint.emit(self.note_info(self.model.notes[self.hovered]))
         elif self.pointer and not self.model.selection:
             spot = self.pointer
@@ -227,7 +303,7 @@ class Canvas(QWidget):
                     "alter": sm.key_alter(
                         spot.step, sm.key_at(self.model.data, spot.tick)
                     ),
-                    "staff": spot.staff,
+                    "staff": self.map.instrument(spot.staff),
                 },
                 self.model.data,
             )
@@ -263,7 +339,7 @@ class Canvas(QWidget):
     def scrolled(self):
         if self.origin is not None or not self.isVisible():
             return
-        self.hovered = self.pointer = None
+        self.hovered = self.pointer = self.part_label = self.number_label = None
         self.unsetCursor()
         QToolTip.hideText()
         self.update()
@@ -284,23 +360,33 @@ class Canvas(QWidget):
     def update_hover(self, point):
         h = self.map.hit(point.x(), point.y())
         uid = h.note["id"] if h else None
-        slot = self.map.locate(point.x(), point.y(), self.grid)
-        if self.hovered != uid:
+        number = self.map.number_at(point.x(), point.y(), detail_only=False) if not h else None
+        slot = self.map.locate(point.x(), point.y(), self.grid) if number is None else None
+        label = self.map.part_at(point.x(), point.y()) if not h and not slot else None
+        if self.hovered != uid or number != self.number_label:
             QToolTip.hideText()
-        if uid != self.hovered or slot != self.pointer:
+        if (uid != self.hovered or slot != self.pointer or label != self.part_label
+                or number != self.number_label):
             self.hovered = uid
+            self.number_label = number
             self.pointer = slot
+            self.part_label = label
             self.setCursor(
                 Qt.CursorShape.OpenHandCursor
                 if uid
                 else Qt.CursorShape.CrossCursor
                 if slot
+                else Qt.CursorShape.PointingHandCursor
+                if label or number is not None
                 else Qt.CursorShape.ArrowCursor
             )
             self.show_hint()
             self.update()
 
     def event(self, e):
+        if e.type() == QEvent.Type.ToolTip and self.number_label is not None:
+            QToolTip.showText(e.globalPos(), self.number_hint(), self)
+            return True
         if e.type() == QEvent.Type.ToolTip and self.hovered in self.model.notes:
             QToolTip.showText(
                 e.globalPos(),
@@ -315,6 +401,8 @@ class Canvas(QWidget):
         if self.origin is None:
             self.hovered = None
             self.pointer = None
+            self.part_label = self.number_label = None
+            self.unsetCursor()
             self.show_hint()
             self.update()
 
@@ -347,6 +435,14 @@ class Canvas(QWidget):
             y = self.active.y + (point.y() - self.origin.y())
             fixed = n["staff"] if abs(point.y() - self.origin.y()) < 3 else None
             spot = self.map.locate(x, y, self.grid, True, staff=fixed)
+            if self.detail != band_reading.ALL and self.map.measures[spot.index].lines[n["staff"]] is None:
+                # The destination system has condensed an entirely silent
+                # part. Do not silently transfer the note to its neighbour.
+                self.ghost = {}
+                self.hint.emit("Choose this instrument or All notes to drag here.")
+                self.setCursor(Qt.CursorShape.ForbiddenCursor)
+                self.update()
+                return
             # Tiny hand tremors must not pull a vertical drag off a tuplet,
             # or change a sharp into a natural during a horizontal drag.
             dt = (
@@ -357,7 +453,7 @@ class Canvas(QWidget):
             dstep = 0 if abs(point.y() - self.origin.y()) < 3 else spot.step - n["step"]
             if len(self.model.selection) > 1:
                 if (
-                    spot.staff != n["staff"]
+                    self.map.instrument(spot.staff) != self.map.instrument(n["staff"])
                     and self.map.measures[spot.index].row
                     == self.map.measures[self.active.bar].row
                 ):
@@ -367,11 +463,11 @@ class Canvas(QWidget):
                     m, _ = self.map.anchor(
                         sm.limit(item["at"] + dt, 0, sm.end_time(self.model.data) - 1)
                     )
-                    cur = item["step"] - m.bottom[item["staff"]]
+                    cur = item["step"] - m.bottom[self.map.drawn_staff(item)]
                     low = max(low, min(0, -9 - cur))
                     high = min(high, max(0, 17 - cur))
                 dstep = sm.limit(dstep, low, high)
-            self.ghost = self.model.moved(dt, dstep, spot.staff)
+            self.ghost = self.model.moved(dt, dstep, self.map.instrument(spot.staff))
             self.hint.emit(
                 self.note_info(self.ghost[n["id"]])
                 if self.ghost
@@ -415,6 +511,7 @@ class Canvas(QWidget):
     def mousePressEvent(self, event):
         if event.button() not in (LEFT, RIGHT) or not self.map:
             return
+        self.lyric_cues.clear()
         self.keyboard_note = self.keyboard_anchor = None
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         QToolTip.hideText()
@@ -425,6 +522,25 @@ class Canvas(QWidget):
         selected = self.model.selection
         more = bool(event.modifiers() & (SHIFT | CTRL))
         self.clear_press()
+        self.part_label = self.number_label = None
+        if not uid:
+            number = self.map.number_at(pt.x(), pt.y(), detail_only=False)
+            if number is not None:
+                if event.button() == RIGHT or event.modifiers() & SHIFT:
+                    self.practiceRequested.emit(number, event.button() == LEFT)
+                elif self.map.number_at(pt.x(), pt.y()) is not None:
+                    self.detailBar.emit(number)
+                else:
+                    self.section = None
+                    self.focusBar.emit(number)
+                    self.seek.emit(self.model.data["bars"][number]["at"])
+                    self.update()
+                return
+        if event.button() == LEFT and not uid and not slot:
+            label = self.map.part_at(pt.x(), pt.y())
+            if label:
+                self.focusPart.emit(label[0], self.map.instrument(label[1]))
+                return
         if event.button() == RIGHT:
             if uid or self.grouped_at(pt):
                 if uid and uid not in selected:
@@ -437,7 +553,7 @@ class Canvas(QWidget):
                 self.do(
                     "Add note",
                     lambda: self.model.add(
-                        slot.tick, self.duration, slot.step, slot.staff
+                        slot.tick, self.duration, slot.step, self.map.instrument(slot.staff)
                     ),
                 )
             self.update()
@@ -487,15 +603,23 @@ class Canvas(QWidget):
         self.hint.emit(self.selection_info())
         self.update()
 
+    def after_change(self, label):
+        self.lyric_cues.clear()
+        self.section = None
+        self.dimensions(True)
+        self.changed.emit(label)
+        self.hint.emit(self.selection_info())
+        self.update()
+
     def do(self, label, operation):
         try:
             if operation():
-                self.section = None
-                self.dimensions(True)
-                self.changed.emit(label)
-                self.hint.emit(self.selection_info())
-            else:
-                self.hint.emit(self.selection_info())
+                return self.after_change(label)
+            if self.map and self.model.selection - self.map.visible:
+                self.model.selection.intersection_update(self.map.visible)
+                self.hint.emit("There’s a hidden note here. Choose All notes to edit it.")
+                return
+            self.hint.emit(self.selection_info())
         except ValueError as exc:
             self.hint.emit(str(exc))
         self.update()
@@ -561,6 +685,9 @@ class Canvas(QWidget):
             action(menu, "Connect with a slur", lambda: self.model.connect("slurs"))
             action(menu, "Tie matching pitches", lambda: self.model.connect("ties"))
             action(menu, "Beam short notes", lambda: self.model.connect("beams"))
+        menu.addAction(
+            "Stop loop\tL" if self.loop_active else "Loop selected bars\tL"
+        ).triggered.connect(lambda: self.loopRequested.emit())
         if any(
             self.model.selection.intersection(g)
             for k in ("ties", "slurs", "beams")
@@ -647,6 +774,12 @@ class Canvas(QWidget):
         menu.addAction("Jump to selection").triggered.connect(
             lambda checked=False: self.seek.emit(notes[0]["at"])
         )
+        if self.band and self.detail != band_reading.ALL:
+            index = sm.bar_index(self.model.data, notes[0]["at"])
+            if index == sm.bar_index(self.model.data, notes[-1]["at"]):
+                menu.addAction(self.bar_action(index)).triggered.connect(
+                    lambda: self.detailBar.emit(index)
+                )
         action(
             menu,
             "Delete selected notes" if len(notes) > 1 else "Delete note",
@@ -680,10 +813,10 @@ class Canvas(QWidget):
         return super().eventFilter(obj, e)
 
     def select_adjacent(self, direction, extend=False):
-        if not self.map or not self.model.notes:
+        if not self.map or not self.map.visible:
             self.hint.emit("Press Insert to add a note.")
             return
-        notes = sorted(self.model.notes.values(), key=sm.note_order)
+        notes = self.model.events(self.map.visible)
         ids = [note["id"] for note in notes]
         selected = self.model.selection
         current = self.keyboard_note
@@ -720,6 +853,8 @@ class Canvas(QWidget):
         key = e.key()
         ctrl = bool(e.modifiers() & CTRL)
         shift = bool(e.modifiers() & SHIFT)
+        if key == KEY.Key_Escape or (ctrl and key in (KEY.Key_Left, KEY.Key_Right, KEY.Key_A)):
+            self.lyric_cues.clear()
         if key in (KEY.Key_Delete, KEY.Key_Backspace) and not ctrl:
             if not e.isAutoRepeat():
                 self.delete()
@@ -735,15 +870,29 @@ class Canvas(QWidget):
         elif ctrl and key == KEY.Key_Y:
             self.redo()
         elif ctrl and key == KEY.Key_A:
-            self.model.selection = set(self.model.notes)
+            self.section = self.pointer = self.hovered = self.last_rect = None
+            self.keyboard_anchor = self.keyboard_note = None
+            self.model.selection = set(self.map.visible)
             self.hint.emit(self.selection_info())
             self.update()
         elif ctrl and key == KEY.Key_S:
             self.exportRequested.emit()
         elif key == KEY.Key_Space:
             self.playRequested.emit()
+        elif key == KEY.Key_L and not e.modifiers():
+            if not e.isAutoRepeat():
+                self.loopRequested.emit()
         elif key == KEY.Key_Insert:
             self.insertRequested.emit()
+        elif (key == KEY.Key_D and not e.modifiers() and self.band
+              and self.detail != band_reading.ALL and self.origin is None):
+            if not e.isAutoRepeat():
+                index = self.number_label
+                if index is None and self.model.selection:
+                    index = sm.bar_index(self.model.data, self.model.events()[0]["at"])
+                if index is None and self.section:
+                    index = self.section.index
+                self.detailBar.emit(index if index is not None else -1)
         elif ctrl and key in (KEY.Key_Left, KEY.Key_Right):
             self.select_adjacent(-1 if key == KEY.Key_Left else 1, shift)
         elif key in (KEY.Key_Left, KEY.Key_Right) and self.model.selection:

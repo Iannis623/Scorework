@@ -23,6 +23,12 @@ def test_bounds():
     assert np.allclose(we.audition_span(lines, 1), (0, 2.59))
     assert np.allclose(we.audition_span(lines, 3), (1.96, 10.0))
     assert np.allclose(we.audition_span(lines, 4), (77.21, 5.63))
+    assert we.audition_span(lines, 4, 1) is None
+    assert we.audition_span(lines, 0, 4) is None
+    assert we.audition_span(lines, 1, 5) is None
+    assert np.allclose(we.audition_span(lines, 1, 2), (0, 2.59))
+    assert np.allclose(we.audition_span(lines, 1, 3), (0, 12.15))
+    assert np.allclose(we.audition_span(lines, 3, 4), (1.96, 80.88))
     rate = 16000
     x = np.ones(205 * rate, dtype="f")
     x[round(52.4 * rate) : round(52.8 * rate)] = 0
@@ -64,6 +70,32 @@ def test_retry():
         Reader("oh", "sing sing", "sing sing"), x, 0.0, 20.0, active, calls.append
     )
     assert len(failed) == 1 and failed[0]["text"] == "oh"
+    # A decoder can also get trapped on a single vowel, or keep emitting
+    # a short phrase. Keep real chants, ordinary repetitions and fast rap.
+    loop = "Ooh, ooh! " * 85 + "Ooh."
+    assert wl.without_loop(loop, 16.1) == ""
+    assert wl.without_loop("The sky. " + "Sing with me! " * 60 + "One day.", 16) == "The sky. One day."
+    for words in ("oh " * 24, "Here we go! " * 9, "one two three four five six seven " * 20):
+        assert wl.without_loop(words, 20) == words
+    result = wl.read_section(
+        Reader(loop, "stand with me", "when I call"), x, 0, 20, active, calls.append
+    )
+    assert [r["text"] for r in result] == ["stand with me", "when I call"]
+    failed = wl.read_section(
+        Reader("One line. " + loop, loop, loop), x, 0, 20, active, calls.append
+    )
+    assert wl.as_text(failed) == "One line."
+    for ending in ("nothing like the opening", "line one is backwards"):
+        retry = wl.read_section(
+            Reader("One line. " + loop, ending, "another phrase"), x, 0, 20, active, calls.append
+        )
+        assert wl.as_text(retry) == "One line."
+    kept = wl.read_section(
+        Reader("One line. " + loop, "one line", "another phrase"), x, 0, 20, active, calls.append
+    )
+    assert len(kept) == 2 and "another" in wl.as_text(kept)
+    silent = wl.read_section(Reader(loop), x, 0, 20, [(7, 9)], calls.append)
+    assert not wl.as_text(silent)
     # Adjacent sections may overlap the breath, never the active spans.
     bounds = list(wl.sections(x, active, limit=12))
     assert bounds[1][0] == 10.6 - 0.48
@@ -105,6 +137,14 @@ def test_cached(root):
             )
         )
         assert wl.load(voice, root) is None
+        for invalid in (
+            [dict(start=0, end=7600, text="too long")],
+            [dict(start=0, end=1, text="ah " * 8000)],
+            [dict(start=0, end=16, text="ah " * 171)],
+            [dict(start=3, end=4, text="late"), dict(start=1, end=2, text="early")],
+        ):
+            assert wl.store(p, invalid)
+            assert wl.load(voice, root) is None
         p.write_text("{")
         assert wl.load(voice, root) is None
         assert wl.store(p, result)

@@ -7,6 +7,7 @@ import platform_support as host
 from pathlib import Path
 
 import model_store as store
+import model_removal
 import studio_ui as ui
 import requirements_check as check
 from PyQt6.QtCore import QProcess, Qt, QTimer, QUrl
@@ -89,7 +90,9 @@ class ModelDialog(QDialog):
         self.resize(min(930, screen.width()-48), min(640, screen.height()-60))
         self.proc = None
         self.cancelled = False
+        self.changing_files = False
         self.rows = {}
+        self.saved = {}
         self.setStyleSheet("""
             QDialog { background: #12141b }
             QTreeWidget { background: #1b1e29; border: 1px solid #34394a; border-radius: 12px;
@@ -104,6 +107,9 @@ class ModelDialog(QDialog):
                              color: #c3ccdd; font: 12px monospace; padding: 4px }
             QScrollArea { background: transparent; border: 0 }
             QScrollArea > QWidget > QWidget { background: transparent }
+            QPushButton#remove { color:#ffb6ae; background: transparent; border-color:#694447 }
+            QPushButton#remove:hover { background:#472f37; border-color:#eb958b }
+            QPushButton#remove:disabled { color:#868ca2; border-color:#353746 }
         """)
         box = QVBoxLayout(self)
         box.setContentsMargins(21, 18, 21, 15)
@@ -114,6 +120,7 @@ class ModelDialog(QDialog):
         top.addWidget(title)
         top.addStretch()
         self.summary = label("", "green")
+        self.summary.setWordWrap(False)
         top.addWidget(self.summary)
         box.addLayout(top)
         content = QHBoxLayout()
@@ -136,9 +143,15 @@ class ModelDialog(QDialog):
         self.catalog = QWidget()
         library = QVBoxLayout(self.catalog)
         library.setContentsMargins(0, 0, 0, 0)
-        self.search = ui.search_field("Search models and tasks…")
+        filters = QHBoxLayout()
+        self.search = ui.search_field("Search models…", "Search models and tasks")
         self.search.textChanged.connect(self.filter)
-        library.addWidget(self.search)
+        filters.addWidget(self.search, 1)
+        self.on_disk = QCheckBox("On disk")
+        self.on_disk.setToolTip("Show packs with local files or a saved copy, with model sizes")
+        self.on_disk.toggled.connect(self.draw)
+        filters.addWidget(self.on_disk)
+        library.addLayout(filters)
         library.addWidget(self.list, 1)
         self.no_results = label("No matching packs. Try a shorter search.")
         self.no_results.hide()
@@ -182,6 +195,17 @@ class ModelDialog(QDialog):
         self.terms.setTextFormat(Qt.TextFormat.RichText)
         for w in (self.heading, self.meta, self.about, self.info, self.terms):
             words.addWidget(w)
+        self.copy_info = label()
+        words.addWidget(self.copy_info)
+        copies = QHBoxLayout()
+        self.retire = button("Move aside…", self.move_aside)
+        self.retire.setToolTip("Keep this pack for offline recovery. Uses the same disk space.")
+        self.restore = button("Restore…", self.bring_back)
+        self.delete_saved = button("Delete saved copy…", lambda: self.remove_pack(saved=True))
+        for w in (self.retire, self.restore, self.delete_saved):
+            copies.addWidget(w)
+        copies.addStretch()
+        words.addLayout(copies)
         words.addStretch()
         scroll.setWidget(inner)
         self.scroll = scroll
@@ -192,7 +216,7 @@ class ModelDialog(QDialog):
         self.extras.toggled.connect(self.changed)
         body.addWidget(self.extras)
         self.log = QPlainTextEdit()
-        self.log.setAccessibleName("Installation and verification details")
+        self.log.setAccessibleName("Model management details")
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(120)
         self.log.setMaximumHeight(84)
@@ -205,8 +229,8 @@ class ModelDialog(QDialog):
         body.addWidget(self.progress)
         actions = QHBoxLayout()
         self.action = button("Install…", self.activate, "primary")
-        self.retire = button("Move aside…", self.move_aside)
-        self.restore = button("Restore…", self.bring_back)
+        self.remove = button("Remove…", self.remove_pack, "remove")
+        self.remove.setToolTip("Permanently remove this model to free disk space")
         self.folder = button("Folder", self.open_folder)
         self.cancel = button("Stop installation" if request else "Cancel", self.stop)
         self.cancel.hide()
@@ -223,13 +247,14 @@ class ModelDialog(QDialog):
             bottom.addWidget(self.action)
             bottom.addWidget(self.cancel)
             # The full model manager owns folder, retirement and restore.
-            for w in (self.folder, self.retire, self.restore, self.refresh):
+            for w in (self.folder, self.remove, self.refresh):
                 w.setParent(self)
                 w.hide()
         else:
-            for w in (self.action, self.folder, self.retire, self.restore, self.cancel):
+            for w in (self.action, self.folder, self.cancel):
                 actions.addWidget(w)
             actions.addStretch()
+            actions.addWidget(self.remove)
             body.addLayout(actions)
             bottom.addWidget(label("Processing stays local. Only installation needs downloads."), 1)
             bottom.addWidget(self.refresh)
@@ -238,8 +263,8 @@ class ModelDialog(QDialog):
             self.alternative.hide()
         box.addLayout(bottom)
         self.list.currentItemChanged.connect(self.changed)
-        self.rescan()
         self.list.setCurrentItem(self.rows.get(key, self.rows["computer"]))
+        self.rescan()
         if request:
             self.catalog.hide()
             self.summary.hide()
@@ -255,6 +280,16 @@ class ModelDialog(QDialog):
         else:
             self.search.setFocus()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        # A compact dialog can be resized before the scroll area first appears.
+        # Qt can keep its preferred layout width even after shrinking the pane.
+        QTimer.singleShot(0, self.fit_details)
+
+    def fit_details(self):
+        content = self.scroll.widget()
+        content.layout().setGeometry(content.rect())
+
     def continue_without(self):
         self.use_alternative = True
         self.reject()
@@ -269,14 +304,21 @@ class ModelDialog(QDialog):
                 group = row
                 row.setHidden(True)
                 continue
-            description = " ".join((key, row.text(0), row.toolTip(0), group.text(0) if group else ""))
+            description = " ".join((key, row.text(0), row.text(1), row.toolTip(0),
+                                    group.text(0) if group else ""))
             hidden = not all(word in description.casefold() for word in words)
+            if self.on_disk.isChecked():
+                hidden |= key not in self.saved and (
+                    key not in store.CATALOG or self.data["models"][key]["state"] == "missing"
+                )
             row.setHidden(hidden)
             if not hidden:
                 if group:
                     group.setHidden(False)
                 if first is None:
                     first = row
+        self.no_results.setText("No packs on disk." if self.on_disk.isChecked() and not words
+                                 else "No matching packs. Try a shorter search.")
         self.no_results.setVisible(first is None)
         if first and (not self.list.currentItem() or self.list.currentItem().isHidden()):
             self.list.setCurrentItem(first)
@@ -362,8 +404,9 @@ class ModelDialog(QDialog):
         self.data = check.report(self.root)
         self.draw()
 
-    def draw(self):
+    def draw(self, *_):
         ready = 0
+        self.saved = {}
         for key, row in self.rows.items():
             if key == "computer":
                 missing = check.failures(self.data)
@@ -377,11 +420,25 @@ class ModelDialog(QDialog):
                 row.setToolTip(0, store.WORKFLOWS[key][1])
                 continue
             status = self.data["models"][key]["state"]
+            saved = None if self.request else store.saved_pack(self.root, key)
+            if saved:
+                self.saved[key] = saved
             ready += status == "ready"
-            row.setText(1, STATES[status])
+            state = "Saved copy" if status == "missing" and saved else STATES[status]
+            row.setText(1, store.size_text(store.installed_size(key))
+                        if self.on_disk.isChecked() and status in ("ready", "blocked") else state)
             row.setForeground(1, QColor(INK[status]))
-            row.setToolTip(0, store.CATALOG[key]["about"])
-        self.summary.setText(f"{ready} of {len(store.CATALOG)} packs ready")
+            row.setToolTip(0, f"{state} · {store.CATALOG[key]['about']}")
+            row.setToolTip(1, state)
+        summary = f"{ready} of {len(store.CATALOG)} packs ready"
+        try:
+            free = shutil.disk_usage(self.root if self.root.is_dir() else Path.home()).free
+            summary += f"   ·   {store.size_text(free)} free"
+        except OSError:
+            pass
+        self.summary.setText(summary)
+        if not self.request:
+            self.filter(self.search.text())
         self.changed()
 
     def todo(self, key):
@@ -461,7 +518,7 @@ class ModelDialog(QDialog):
 
     def changed(self, *_):
         key = self.key()
-        if not key:
+        if not key or not hasattr(self, "data"):
             return
         if not self.proc:
             self.log.hide()
@@ -470,7 +527,10 @@ class ModelDialog(QDialog):
         self.info.setTextFormat(Qt.TextFormat.PlainText)
         self.retire.setVisible(False)
         self.restore.setVisible(False)
-        self.folder.setVisible(True)
+        self.delete_saved.hide()
+        self.copy_info.hide()
+        self.remove.hide()
+        self.folder.setVisible(not self.request)
         if self.request:
             self.request_info()
             self.info.setVisible(bool(self.info.text()))
@@ -489,8 +549,8 @@ class ModelDialog(QDialog):
             self.heading.setText("This computer")
             self.meta.setText("Setup needed" if issues else "Desktop and worker detected")
             self.about.setText(
-                "Select a pack to add a feature. Each pack lists its size, prerequisites and terms. "
-                "Use Run checks to test the Python worker and FFmpeg."
+                "Choose a pack to install or verify it. Select On disk to see installed models, "
+                "remove a pack or restore a saved copy. Use Run checks to test the worker and FFmpeg."
             )
             parts = []
             if issues:
@@ -546,12 +606,23 @@ class ModelDialog(QDialog):
             if not host.interpreter(self.root).is_file():
                 parts.append(f"Run {host.INSTALL} from the source folder to prepare the worker first.")
         else:
-            parts.append(
-                f"{len(pack['files'])} catalogued files. Verify checks their SHA-256 hashes offline."
-            )
-            uses = [w[0] for w in store.WORKFLOWS.values() if key in store.plan(w[2])]
+            count = len(pack["files"])
+            parts.append(f"Use Verify to check {count} local {'file' if count == 1 else 'files'} offline.")
+            uses = [w[0] for name, w in store.WORKFLOWS.items()
+                    if name != "complete" and key in store.plan(w[2])]
             if uses:
                 parts.append("Used by  ·  " + ", ".join(uses))
+        active = item["state"] != "missing"
+        if active and item["external"]:
+            parts.append("Manage this standalone installation in its own folder.")
+        elif active:
+            used = store.dependents(key, self.data["models"])
+            if used:
+                parts.append("To free space, remove these dependent packs first · "
+                             + ", ".join(store.CATALOG[k]["title"] for k in used))
+            self.remove.show()
+            self.remove.setAccessibleName("Remove " + pack["title"])
+            self.retire.setVisible(item["managed"] and not used and key not in self.saved)
         self.info.setText("\n\n".join(parts))
         self.terms.setText(
             html.escape(pack["license"])
@@ -562,15 +633,17 @@ class ModelDialog(QDialog):
         self.action.setText("Verify" if verify else "Install…")
         self.action.setEnabled(verify or host.interpreter(self.root).is_file())
         self.offer_repair(key)
-        self.folder.setEnabled(item["state"] != "missing")
-        self.retire.setVisible(item["managed"] and not item["external"])
-        if item["state"] == "missing" and store.saved_pack(self.root, key):
-            self.restore.show()
-            self.folder.hide()
-            self.info.setText(
-                self.info.text()
-                + "\n\nA local copy is available. Restore checks it and uses it offline."
-            )
+        self.folder.setEnabled(active)
+        if key in self.saved:
+            self.copy_info.setText("A separate saved copy is also on this computer." if active else
+                                   "A saved copy is available. Restore checks it and uses it offline.")
+            self.copy_info.show()
+            self.restore.setVisible(not active)
+            self.delete_saved.show()
+            self.folder.setVisible(active)
+        elif self.retire.isVisibleTo(self):
+            self.copy_info.setText("Keep a copy for later without freeing space.")
+            self.copy_info.show()
 
     def open_folder(self):
         key = self.key()
@@ -658,6 +731,67 @@ class ModelDialog(QDialog):
         if box.clickedButton() is yes:
             self.run(["--models", key])
 
+    def remove_pack(self, *, saved=False):
+        key = self.key()
+        if self.proc or self.request or key not in store.CATALOG:
+            return
+        title = store.CATALOG[key]["title"]
+        if not saved:
+            used = store.dependents(key, store.inventory(self.root))
+            if used:
+                box = QMessageBox(self)
+                box.setWindowTitle("Other packs still need this model")
+                box.setTextFormat(Qt.TextFormat.PlainText)
+                box.setText(f"Remove these packs before removing {title}.")
+                box.setInformativeText("\n".join(store.CATALOG[k]["title"] for k in used))
+                jump = box.addButton("Show first pack", QMessageBox.ButtonRole.ActionRole)
+                box.addButton(QMessageBox.StandardButton.Cancel)
+                box.exec()
+                if box.clickedButton() is jump:
+                    self.search.clear()
+                    self.list.setCurrentItem(self.rows[used[0]])
+                    self.list.setFocus()
+                return
+        try:
+            plan = model_removal.preview(self.root, key, saved=saved)
+            if saved and plan.source != self.saved.get(key):
+                raise RuntimeError("The saved copy changed. Check the refreshed list and try again.")
+        except (RuntimeError, ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Could not remove this model", str(exc))
+            self.rescan()
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Delete saved copy" if saved else "Remove model")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f"Permanently delete the saved copy of {title}?" if saved else
+                    f"Permanently remove {title}?")
+        if saved:
+            note = (
+                "The installed version stays in place. This copy will no longer be available to restore."
+                if self.data["models"][key]["state"] != "missing" else
+                "You’ll need to install this pack again to use it."
+            )
+        elif key in self.saved:
+            note = "Your separate saved copy stays available to restore."
+        else:
+            note = "You can install it again from Models."
+        if not plan.managed:
+            note += "\n\nScorework will verify these older files before removing them."
+        if store.library_folder(key):
+            note += "\nUnrecognized helper libraries will be kept in the retired folder."
+        box.setInformativeText(f"About {store.size_text(plan.size)} of model files. "
+                               "Your projects, recordings and other packs stay in place.\n\n" + note)
+        confirm = box.addButton("Delete saved copy" if saved else "Remove model",
+                                QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        if box.clickedButton() is confirm:
+            self.run(["--remove-saved" if saved else "--remove", key, "--yes",
+                      "--expect-files", plan.token])
+
     def move_aside(self):
         key = self.key()
         answer = QMessageBox.question(
@@ -688,6 +822,7 @@ class ModelDialog(QDialog):
         for w in (
             self.list,
             self.search,
+            self.on_disk,
             self.alternative,
             self.extras,
             self.refresh,
@@ -696,6 +831,8 @@ class ModelDialog(QDialog):
             self.folder,
             self.retire,
             self.restore,
+            self.remove,
+            self.delete_saved,
         ):
             w.setEnabled(not active)
         self.progress.setVisible(active)
@@ -703,8 +840,8 @@ class ModelDialog(QDialog):
             self.done_btn.setVisible(not active)
             self.action.setVisible(not active)
             self.alternative.setVisible(not active and bool(self.alternative.text()))
-        self.cancel.setVisible(active)
-        self.cancel.setEnabled(active)
+        self.cancel.setVisible(active and not self.changing_files)
+        self.cancel.setEnabled(active and not self.changing_files)
         if self.request:
             if active:
                 self.cancel.setText("Stop installation")
@@ -717,9 +854,13 @@ class ModelDialog(QDialog):
             return
         self.cancelled = False
         self.verifying = args[0] == "--verify"
+        self.changing_files = args[0] in ("--remove", "--remove-saved", "--retire", "--restore")
+        self.removing = args[0] in ("--remove", "--remove-saved")
         self.raw = bytearray()
         self.diagnostic = "--doctor" in args
         status = "Checking this computer…" if self.diagnostic else "Starting…"
+        if self.removing:
+            status = "Checking local files for removal…"
         self.log.setPlainText("Verifying local files…" if self.verifying else status)
         self.log.show()
         self.busy(True)
@@ -754,6 +895,12 @@ class ModelDialog(QDialog):
         p, self.proc = self.proc, None
         p.deleteLater()
         self.busy(False)
+        self.changing_files = False
+        if self.removing and not code:
+            # Keep focus on the same pack and its reinstall action. Never
+            # silently switch the next removal button to a different model.
+            self.on_disk.setChecked(False)
+            self.search.clear()
         if self.diagnostic and not self.cancelled:
             try:
                 self.data = json.loads(self.raw)
@@ -795,7 +942,7 @@ class ModelDialog(QDialog):
         self.log.show()
 
     def stop(self):
-        if not self.proc:
+        if not self.proc or self.changing_files:
             return
         self.cancelled = True
         self.cancel.setEnabled(False)

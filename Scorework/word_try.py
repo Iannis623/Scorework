@@ -286,6 +286,7 @@ def audition(request, engine, *, details=None, use_cache=False):
         if not switch and mode == "raw" and not controls[i]:
             p["mix_balance"] = mode
             p.pop("smooth_heard", None)
+            p.pop("smooth_fit", None)
             continue
         passage_mix = word_balance.Passage(paths, gain, p, edits[i])
         if switch:

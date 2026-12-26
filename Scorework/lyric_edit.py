@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 from scipy import signal
-import diction, stem_audio, vocal_cues, singing
+import diction, stem_audio, vocal_cues, singing, lyric_rhythm
 from singing import RATE, HOP
 
 
@@ -38,32 +38,55 @@ def changed_lines(before, after, phrases, dictionary):
             raise ValueError(
                 "No matching lead melody. Load Latest take and change only the words."
             )
-        tokens = [w for w in new.split() if re.search("[a-zA-Z]", w)]
+        tokens = [w for w in new.split() if re.search("[a-zA-Z]", lyric_rhythm.spoken(w))]
         units = phrase["units"]
         n = sum(t for w, t in units)
         if not tokens or n < 7 * len(tokens):
             raise ValueError(
                 "Keep at least one English word and allow more space for each word."
             )
-        if len(tokens) == len(units):
-            durations = [t for _, t in units]
-        else:
-            weights = [
-                max(1, sum(p in singing.VOWELS for p in singing.phones(w, dictionary)))
-                for w in tokens
-            ]
-            weights[-1] += 1
-            durations = 7 + np.diff(
-                np.rint(
-                    np.r_[0, np.cumsum(weights)] * (n - 7 * len(tokens)) / sum(weights)
-                )
-            ).astype(int)
+        sizes = [
+            max(1, sum(p in singing.VOWELS for p in singing.phones(w, dictionary)))
+            for w in tokens
+        ]
+        durations = lyric_rhythm.word_frames(units, tokens, sizes, n)
         q = copy.deepcopy(phrase)
         q["units"] = [[w, int(d)] for w, d in zip(tokens, durations)]
         edits.append(q)
     if not edits:
         raise ValueError("Change the words of a lead line first.")
     return edits
+
+
+def edit_mask(pos, units, prior):
+    """Fade only at the two ends of each run of changed words.
+
+    Two short adjacent words can otherwise briefly bring the old lyric back
+    in the middle of a consonant. Match by time so an insertion does not
+    disturb later words whose index in the line has changed.
+    """
+    unchanged = set()
+    onset = 0
+    for word, frames in prior:
+        unchanged.add((onset, word, frames))
+        onset += frames
+    onset = 0
+    left = None
+    mask = np.zeros_like(pos)
+    for i, (word, frames) in enumerate(units):
+        if (onset, word, frames) not in unchanged:
+            if left is None:
+                lead = min(0.09, 0.30 * units[i - 1][1] * HOP / RATE) if i else 0.09
+                left = onset * HOP / RATE - lead
+        elif left is not None:
+            right = onset * HOP / RATE - 0.028
+            mask = np.maximum(mask, np.minimum(pos - left, right - pos) / 0.058 + 0.5)
+            left = None
+        onset += frames
+    if left is not None:
+        right = onset * HOP / RATE + 0.16
+        mask = np.maximum(mask, np.minimum(pos - left, right - pos) / 0.058 + 0.5)
+    return np.minimum(mask, 1)
 
 
 def replace(x, band, voice, phrase, y, prior=None):
@@ -91,28 +114,8 @@ def replace(x, band, voice, phrase, y, prior=None):
         np.clip((pos + 0.09) / 0.085, 0, 1),
         np.clip((length / RATE + 0.16 - pos) / 0.145, 0, 1),
     )
-    if prior and len(prior["units"]) == len(phrase["units"]):
-        # Include the consonant ahead of the vowel attack. Keep the
-        # unchanged words from the recording, even inside an edited line.
-        onset = 0
-        mask = np.zeros_like(pos)
-        for i, ((old, n), (new, _)) in enumerate(zip(prior["units"], phrase["units"])):
-            if old != new:
-                lead = (
-                    min(0.09, 0.30 * prior["units"][i - 1][1] * HOP / RATE)
-                    if i
-                    else 0.09
-                )
-                left = onset / RATE - lead
-                right = (onset + n * HOP) / RATE + (
-                    0.16 if i == len(phrase["units"]) - 1 else -0.028
-                )
-                window = np.clip(
-                    np.minimum(pos - left, right - pos) / 0.058 + 0.5, 0, 1
-                )
-                mask = np.maximum(mask, window)
-            onset += n * HOP
-        fade = np.minimum(fade, mask)
+    if prior:
+        fade = np.minimum(fade, edit_mask(pos, phrase["units"], prior["units"]))
     fade = 0.5 - 0.5 * np.cos(fade * np.pi)
     active = np.flatnonzero(fade > 0)
     if not len(active):
@@ -145,7 +148,7 @@ def render(opts, engine):
         return word_mix.render(opts, engine, root, latest, assets, phrases)
     lyrics = opts["new_text"]
     edits = changed_lines(
-        (latest / "Lyrics.lrc").read_text(),
+        (latest / "Lyrics.lrc").read_text(encoding="utf-8-sig"),
         lyrics,
         phrases,
         singing.dictionary(assets / "cmudict.dict"),
@@ -224,7 +227,7 @@ def render(opts, engine):
         while (root / f"Lyric edit {idx:03d}").exists() or any(root.glob(f"Lyric edit {idx:03d}.*")):
             idx += 1
         file = root / f"Lyric edit {idx:03d}.flac"
-        file.with_suffix(".lrc").write_text(lyrics)
+        file.with_suffix(".lrc").write_text(lyrics, encoding="utf-8")
         file.with_suffix(".json").write_text(
             json.dumps(
                 dict(

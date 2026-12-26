@@ -238,6 +238,8 @@ class EditReport(QDialog):
                         status.append("Softened entrance")
                     if fit.get("amount", 1) < 1:
                         status.append("Reduced adjustment for clarity")
+                    if "center_mix" in fit:
+                        status.append("Gentler EQ to preserve the singer’s tone")
                 elif p["mix_balance"] != "raw":
                     status.append("Kept original edit")
             if controls := word_edits.fine_summary(p):
@@ -304,7 +306,11 @@ class EditReport(QDialog):
             status.append("Shouted vocal")
         if p.get("syllable_checks"):
             status.append("Adjusted pitch within word")
-        if p.get("syllable_gap", {}).get("early_or_late"):
+        gap = p.get("syllable_gap") or {}
+        if "previous_ms" in gap and "offset_ms" in gap:
+            shift = abs(gap["previous_ms"] - gap["offset_ms"])
+            status.append(f"Adjusted syllable timing by {shift} ms")
+        if gap.get("early_or_late"):
             status.append("Check syllable timing")
         if p.get("melody_check") and not p.get("pitch_steps"):
             m = p["melody_check"]

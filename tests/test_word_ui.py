@@ -33,6 +33,22 @@ def run(base):
     package = Path(__file__).resolve().parents[1]
     package = package / ("Scorework" if (package / "Scorework").is_dir() else "app")
     ui = runpy.run_path(str(package / "scorework"))
+    # This fixture intercepts every generation job. Its UI should behave the
+    # same on a fresh machine as on a developer machine with real model packs.
+    # test_studio_ui exercises the actual missing-pack and consent workflow.
+    packs = ui["model_store"]
+    installed = packs.inventory(ui["APP"])
+    for data in installed.values():
+        data["state"] = "ready"
+    with (
+        patch.object(packs, "inventory", return_value=installed),
+        patch.object(ui["setup_check"], "failures", return_value=[]),
+        patch.object(ui["word_dialog"].word_listen, "cache_file", return_value=base / "test-reading.json"),
+    ):
+        exercise(base, ui)
+
+
+def exercise(base, ui):
     st = ui["stem_audio"]
     source = base / "sample.flac"
     subprocess.run(
@@ -83,6 +99,12 @@ def run(base):
     title = "Sing this note"
     words = "".join(f"[00:0{i}.00]{title}\n" for i in (1, 3))
     (g / "Lyrics.lrc").write_text(words)
+    review_words = [
+        dict(word=word, start=t + i * 0.3, end=t + (i + 1) * 0.3,
+             confidence=0.38 if t == 3 and i == 2 else 0.9)
+        for t in (1, 3) for i, word in enumerate(title.split())
+    ]
+    (g / "Lyric review.json").write_text(json.dumps(dict(words=review_words)))
     (g / "Arrangement.json").write_text(
         json.dumps(
             dict(
@@ -371,8 +393,12 @@ def run(base):
         assert dlg.try_mix in dlg.more_clips.menu().actions()
         dlg.try_mix.trigger()
         assert dlg.rehearsal is not None
-        dlg.stop()
+        assert dlg.preview_clock.timer.isActive() and dlg.preview_clock.text() == "0:00"
+        assert dlg.cancel_preview.isVisible() and not dlg.stop_audio.isVisible()
+        dlg.cancel_preview.click()
         assert dlg.rehearsal is None and not dlg.short_cache
+        assert not dlg.preview_clock.timer.isActive() and not dlg.cancel_preview.isVisible()
+        assert dlg.stop_audio.isVisible()
         assert "stopped" in dlg.msg.text()
         dlg.chooser.setCurrentIndex(dlg.chooser.findData(0))
         assert dlg.audition.isEnabled() and dlg.choices[0] == 0
@@ -393,9 +419,11 @@ def run(base):
         dlg.context.setChecked(False)
         dlg.play(0)
         assert dlg.clip and dlg.take.currentData() == 3
+        assert dlg.wave.playback is dlg.clip and dlg.wave.cursor_timer.isActive()
         assert dlg.blend.currentData() == "harmony"
         assert dlg.guide.currentData() == chosen_guides[0]
         wait(lambda: dlg.clip is None)
+        assert dlg.wave.playback is None and not dlg.wave.cursor_timer.isActive()
         assert (
             w.player.pos == previous
             and not w.player.run
@@ -440,6 +468,37 @@ def run(base):
 
     def edit(dlg):
         editor = dlg.findChild(QPlainTextEdit)
+        flags = dlg.findChild(ui["LyricChecks"])
+        wait(lambda: flags.isVisible() and flags.count() == 2)
+        assert "note" in flags.itemText(1)
+        # Two identical lines, only the last word of the repeat is in doubt.
+        QTest.keyClick(editor, Qt.Key.Key_F8)
+        wait(lambda: flags.lines.entry.selectedText() == "note" and w.player.run)
+        assert flags.lines.selected_time() == 3 and w.player.pos >= 3.2
+        line_audio = dlg.findChild(ui["LineAudio"])
+        track = w.player.track.currentData()
+        assert line_audio.isVisible() and line_audio.currentIndex() == 0
+        assert str(root / "vocals.flac") in w.player.run.args
+        prior = w.player.run.offset, w.player.run.property("clipEnd")
+        # Switching between the singer and mix replays just this cue. Do
+        # not change the main player or lose the user's manual selection.
+        index = line_audio.findData(str(g / st.GENERATED_MIX))
+        assert index > 0
+        line_audio.setCurrentIndex(index)
+        line_audio.activated.emit(index)
+        assert str(g / st.GENERATED_MIX) in w.player.run.args
+        assert prior == (w.player.run.offset, w.player.run.property("clipEnd"))
+        assert "-t" in w.player.run.args and w.player.track.currentData() == track
+        wait(lambda: not w.player.run)
+        assert 4.2 < w.player.pos < 5
+        flags.lines.flip()
+        QTest.keyClick(editor, Qt.Key.Key_F8, Qt.KeyboardModifier.ShiftModifier)
+        # The offscreen Qt plugin retains synthetic modifiers after keyClick.
+        QTest.keyRelease(editor, Qt.Key.Key_Shift)
+        assert editor.textCursor().selectedText() == "note" and flags.lines.selected_time() == 3
+        assert str(g / st.GENERATED_MIX) in w.player.run.args
+        button(dlg, "Stop line").click()
+        flags.lines.flip()
         next(b for b in dlg.findChildren(QPushButton) if b.text().startswith("Voice settings")).click()
         assert button(dlg, "Last edit").isVisible()
         button(dlg, "Last edit").click()
@@ -448,16 +507,17 @@ def run(base):
         )
         assert keep.isVisible() and keep.isChecked()
         assert editor.toPlainText().strip() == text.strip()
+        wait(lambda: not flags.isVisible())
         button(dlg, "Latest take").click()
+        wait(lambda: flags.isVisible())
         assert not keep.isVisible() and not keep.isChecked()
         assert editor.toPlainText().strip() == words.strip()
         reader = ui["word_dialog"].word_listen
-        if reader.available(ui["APP"]):
-            cache = reader.cache_file(root / "vocals.flac", ui["APP"])
-            assert reader.store(
-                cache,
-                [dict(start=0.6, end=4.2, text="Sing this note. Sing this sound.")],
-            )
+        cache = reader.cache_file(root / "vocals.flac", ui["APP"])
+        assert reader.store(
+            cache,
+            [dict(start=0.6, end=4.2, text="Sing this note. Sing this sound.")],
+        )
         defer(compare)
         tools = button(dlg, "More tools").menu()
         next(a for a in tools.actions() if a.text() == "Match lyrics…").trigger()
@@ -466,6 +526,30 @@ def run(base):
             "[00:01.00]Sing this note",
             "[00:03.00]Sing this sound",
         ]
+        editor.undo()
+        assert editor.toPlainText().strip() == words.strip()
+        subs = root / "Singing.srt"
+        subs.write_text("1\n00:00:01,020 --> 00:00:04,200\n<i>Sing a verse</i>\n", encoding="utf-16")
+        imp = next(a for a in tools.actions() if a.text() == "Import timed lyrics…")
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(subs), "")):
+            imp.trigger()
+            assert editor.toPlainText() == "[00:01.02]Sing a verse\n[00:04.20]"
+            subs.write_text("broken clock", encoding="utf-8")
+            imp.trigger()
+            assert editor.toPlainText() == "[00:01.02]Sing a verse\n[00:04.20]"
+        export = next(a for a in tools.actions() if a.text() == "Export lyrics…")
+        dest = root / "Draft"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(dest), "WebVTT subtitles (*.vtt)")):
+            export.trigger()
+            result = dest.with_suffix(".vtt")
+            assert result.read_text().startswith("WEBVTT\n\n1\n00:00:01.020 --> 00:00:04.200\nSing a verse")
+            result.write_text("keep this")
+            export.trigger()
+            assert result.read_text() == "keep this"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(g / "Lyrics.lrc"), "")):
+            export.trigger()
+            assert (g / "Lyrics.lrc").read_text() == words
+        assert editor.document().isModified()
         editor.undo()
         assert editor.toPlainText().strip() == words.strip()
         button(dlg, "Find and replace").click()

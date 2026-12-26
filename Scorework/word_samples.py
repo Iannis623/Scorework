@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+from statistics import median
 import tempfile
 import wave
 
@@ -106,6 +107,65 @@ def label(p):
 
 def spelling(p):
     return " ".join(we.TOKEN.findall(p["old"]))
+
+
+def matching_takes(sources, targets, phrases, text):
+    """Find an existing word or consecutive phrase for the song picker.
+
+    Rank exact matches by how little stretching and pitching they would
+    require. Suggestions never assign a value or alter an original slot.
+    """
+    words = tuple(we.clean(w) for w in we.TOKEN.findall(text))
+    count = len(words)
+    if not targets or not 1 <= count <= 32:
+        return []
+
+    def pitch(item):
+        i = item["phrase"]
+        if not 0 <= i < len(phrases):
+            return None
+        q = phrases[i]
+        # Older arrangements may have words and durations only.
+        values = [
+            z for t, z in zip(q.get("times") or (), q.get("pitches") or ())
+            if isinstance(t, (int, float)) and isinstance(z, (int, float))
+            and 0 < z < 128 and item["start"] <= q["start"] + t < item["end"]
+        ]
+        return median(values) if values else None
+
+    def length(item):
+        return max(0.01, item["end"] - item["start"])
+
+    duration = median(length(t) for t in targets)
+    notes = [v for t in targets if (v := pitch(t)) is not None]
+    target = median(notes) if notes else None
+
+    def cost(item):
+        stretch = abs(math.log2(length(item) / duration))
+        note = pitch(item)
+        steps = min(12, abs(note - target)) if note is not None and target is not None else 0
+        return stretch + steps * 0.045
+
+    spans = []
+    for i, first in enumerate(sources):
+        if we.clean(first["old"]) != words[0]:
+            continue
+        group = sources[i : i + count]
+        if len(group) < count or any(
+            p["phrase"] != first["phrase"] or we.clean(p["old"]) != token
+            or (j and group[j - 1]["last"] != p["first"])
+            for j, (p, token) in enumerate(zip(group, words))
+        ):
+            continue
+        last = group[-1]
+        if last["end"] - first["start"] > MAX_SEC:
+            continue
+        if count == 1:
+            spans.append(first)
+        else:
+            lyric = " ".join(spelling(p) for p in group)
+            spans.append(dict(first, last=last["last"], end=last["end"], old=lyric, new=lyric))
+    return sorted(spans, key=cost)
 
 
 def recording(entry, mode=None):

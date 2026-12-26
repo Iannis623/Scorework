@@ -7,11 +7,13 @@ letter aligner, steered by the Whisper words that both readers agree on.
 """
 
 from difflib import SequenceMatcher
+from pathlib import Path
 import re
 import tempfile
 import numpy as np
 
 import align_words
+import lyric_rhythm
 
 RATE = 50  # letter frames per second
 FAR = -1.0e9
@@ -35,11 +37,11 @@ CAPTIONS = tuple(
 
 
 def key(word):
-    return re.sub("[^a-z]", "", word.lower())
+    return re.sub("[^a-z]", "", lyric_rhythm.spoken(word).lower())
 
 
 def letters(words):
-    return [re.sub("[^A-Z]", "", w.upper()) for w in words]
+    return [key(w).upper() for w in words]
 
 
 def path(probs, words, bias=None):
@@ -115,6 +117,10 @@ def place(tokens, reference, probs, start, end, env=None):
     """Time free-running text against letters and the agreed Whisper words."""
     a = max(0, round(start * RATE))
     clip = probs[a : round(end * RATE)]
+    # Check feasibility before building a frame-by-letter steering matrix,
+    # particularly for a corrupt cache entry or a runaway decoder.
+    if not tokens or not len(clip) or len("|".join(letters(tokens))) > len(clip):
+        return None
     blocks = SequenceMatcher(
         None, [key(w) for w in tokens], [key(w["word"]) for w in reference], autojunk=False
     ).get_matching_blocks()
@@ -125,8 +131,6 @@ def place(tokens, reference, probs, start, end, env=None):
             if n > 1 or len(key(tokens[i + k])) > 4:
                 agreed[i + k] = reference[j + k]
     anchors = {i: (w["start"], w["end"]) for i, w in agreed.items()}
-    if not len(clip):
-        return None
     _, frames = path(clip, tokens, steer(tokens, anchors, len(clip), a / RATE))
     if not frames:
         return None
@@ -140,11 +144,14 @@ def place(tokens, reference, probs, start, end, env=None):
             confidence = 0.5 + 0.5 * agreed[i].get("confidence", 0.5)
         else:
             confidence = 0.3 + 0.4 * float(np.exp(heard / 3))
+        stop = min(end, max(onset + 0.06, (a + last[-1] + 1) / RATE))
+        if i + 1 < len(tokens):
+            stop = min(stop, (a + frames[i + 1][0][0]) / RATE - 0.035)
         result.append(
             dict(
                 word=token,
                 start=round(float(onset), 3),
-                end=round(float(max(onset + 0.06, (a + last[-1] + 1) / RATE)), 3),
+                end=round(float(max(onset + 0.001, stop)), 3),
                 confidence=round(float(confidence), 3),
                 reader="qwen3",
             )
@@ -213,6 +220,175 @@ def looping(tokens):
     return len(keys) >= 24 and len(set(keys)) < 0.12 * len(keys)
 
 
+def tokens_in(part):
+    return [t for t in part["text"].replace("—", " ").split() if key(t)]
+
+
+def agreement(first, second):
+    """Fraction of the longer reading backed by the same words in order."""
+    m = SequenceMatcher(None, first, second, autojunk=False)
+    return sum(size for _, _, size in m.get_matching_blocks()) / max(len(first), len(second), 1)
+
+
+def uncertain(reference, sections, probs):
+    """Find passages where the readers disagree and letter evidence is weak."""
+    for i, part in enumerate(sections):
+        a, b = part["start"], part["end"]
+        if not 2 <= b - a <= 66:
+            continue
+        words = [key(t) for t in tokens_in(part)]
+        timed = [key(w["word"]) for w in reference if a <= (w["start"] + w["end"]) / 2 < b]
+        if not 4 <= len(words) <= 400 or not 3 <= len(timed) <= 400 or looping(words):
+            continue
+        overlap = agreement(words, timed)
+        if overlap >= 0.93:
+            continue
+        clip = probs[round(a * RATE) : round(b * RATE)]
+        score = support(clip, words)
+        # A clipped ending can be lost even when the remaining words have
+        # clear letters. In the middle, do not second-guess strong evidence.
+        lost_end = words[-1] not in timed[-2:] and timed[-1] not in words[-2:]
+        weak = score - support(clip, []) < (LETTER + 1.4) * sum(map(len, words))
+        if score > FAR / 2 and (weak or lost_end):
+            yield i, overlap, timed, words, score
+
+
+def prefer_retry(candidate, evidence, clip):
+    """A second reading must stay on the same passage and retain support."""
+    _, overlap, timed, words, score = evidence
+    new = [key(t) for t in tokens_in(candidate)]
+    if not new or len(new) > 400 or looping(new) or new == words:
+        return False
+    shared = agreement(words, new)
+    if shared < 0.58:
+        return False
+    better = agreement(new, timed) - overlap
+    if len(new) < len(words) - 1 and better < 0.08:
+        return False
+    gain = support(clip, new) - score
+    # For equal agreement require a local improvement in the letters.
+    # Do not reward a shorter reading just because it has fewer letters.
+    if better <= 0:
+        return better == 0 and len(new) >= len(words) and shared >= 0.8 and gain > LETTER
+    return gain >= -0.2 * sum(map(len, words))
+
+
+def local_corrections(original, candidate, evidence, clip):
+    """Keep useful words from a retry that lost the rest of the line.
+
+    Replace one or two words, or restore a single missed word between
+    unchanged neighbors. Never remove a word or change the ends here.
+    """
+    _, overlap, timed, words, score = evidence
+    tokens = tokens_in(candidate)
+    other = [key(t) for t in tokens]
+    if (other == words or not 1 <= len(other) <= 150 or len(words) > 150
+            or looping(other) or agreement(words, other) < 0.65):
+        return original
+    output = tokens_in(original)
+    checked = 0
+    changes = []
+    for tag, i, j, a, b in SequenceMatcher(None, words, other, autojunk=False).get_opcodes():
+        insert = tag == "insert" and b - a == 1
+        if (not insert and (tag != "replace" or j - i != b - a or j - i > 2)
+                or not i or not a or j == len(words) or b == len(other)
+                or words[i - 1] != other[a - 1] or words[j] != other[b]):
+            continue
+        if insert and other[a] in (words[i - 1], words[j]):
+            continue
+        proposal = words[:i] + other[a:b] + words[j:]
+        votes = agreement(proposal, timed) - overlap
+        if votes < 0:
+            continue
+        # Bound the extra alignment work on long, fast passages.
+        if checked == 6:
+            break
+        checked += 1
+        gain = support(clip, proposal) - score
+        count = sum(map(len, other[a:b]))
+        if insert:
+            # A filler in a gap is an easy guess. Require evidence in the
+            # letters even when the timed reader heard it too.
+            if gain > max(0.9, 0.3 * count):
+                word = tokens[a]
+                if output[i - 1].endswith((".", "!", "?")):
+                    word = word[:1].upper() + word[1:]
+                changes.append((i, j, [word]))
+        elif (votes > 0 and gain >= -0.55 * count) or gain > max(LETTER, 0.3 * count):
+            changes.append((i, j, tokens[a:b]))
+    for i, j, values in reversed(changes):
+        output[i:j] = values
+    return dict(original, text=" ".join(output)) if changes else original
+
+
+def keep_ending(original, candidate, clip):
+    """Keep a supported final word when an otherwise better retry clips it."""
+    old, new = tokens_in(original), tokens_in(candidate)
+    if len(old) < 3 or len(new) < 2:
+        return candidate["text"]
+    last = key(old[-1])
+    if (last == key(old[-2]) or list(map(key, old[-3:-1])) != list(map(key, new[-2:]))
+            or looping(new)):
+        return candidate["text"]
+    with_end = new[:-1] + old[-2:]
+    gain = support(clip, with_end) - support(clip, new)
+    return " ".join(with_end) if gain > max(LETTER, 0.4 * len(last)) else candidate["text"]
+
+
+def retry_sections(voice, source, app, backend, reference, sections, probs, notify):
+    """Recheck difficult singing with some original context, only for ASR.
+
+    Send just the uncertain stretches through one extra model load. Do not
+    change the vocal stem, audio for timing, or the standalone transcript.
+    """
+    import soundfile as sf
+    import word_listen
+
+    if not source or not Path(source).is_file() or Path(voice) == Path(source):
+        return sections
+    choices = sorted(uncertain(reference, sections, probs), key=lambda v: v[1])
+    if not choices:
+        return sections
+    rate = 44100
+    requests, windows = [], []
+    written = 0
+
+    def read(stream, a, b):
+        stream.seek(a)
+        return stream.read(b - a, dtype="float32", always_2d=True).mean(1)
+
+    with tempfile.TemporaryDirectory(prefix="scorework-retry-") as folder:
+        sample = Path(folder) / "vocals.flac"
+        with sf.SoundFile(voice) as vocal, sf.SoundFile(source) as master:
+            if (vocal.samplerate != rate or master.samplerate != rate
+                    or abs(len(vocal) - len(master)) > 0.08 * rate):
+                return sections
+            with sf.SoundFile(sample, "w", samplerate=rate, channels=1) as track:
+                for evidence in choices[:8]:
+                    part = sections[evidence[0]]
+                    a, b = (round(part[k] * rate) for k in ("start", "end"))
+                    if a < 0 or b > min(len(vocal), len(master)) or written + b - a > 120 * rate:
+                        continue
+                    track.write(0.78 * read(vocal, a, b) + 0.22 * read(master, a, b))
+                    windows.append((written / rate, (written + b - a) / rate))
+                    written += b - a
+                    requests.append(evidence)
+        if not requests:
+            return sections
+        notify("Listening again to uncertain singing")
+        retries = word_listen.check(sample, app, notify, backend, windows=windows)
+    revised = list(sections)
+    for evidence, take in zip(requests, retries, strict=True):
+        i = evidence[0]
+        old = sections[i]
+        clip = probs[round(old["start"] * RATE) : round(old["end"] * RATE)]
+        if prefer_retry(take, evidence, clip):
+            revised[i] = dict(old, text=keep_ending(old, take, clip))
+        else:
+            revised[i] = local_corrections(old, take, evidence, clip)
+    return revised
+
+
 def combine(reference, sections, probs, env=None):
     """Choose the better supported transcript for each stretch of singing."""
     result = []
@@ -226,7 +402,7 @@ def combine(reference, sections, probs, env=None):
             start = (sections[i - 1]["end"] + start) / 2
         if i + 1 < len(sections) and sections[i + 1]["start"] < end:
             end = (end + sections[i + 1]["start"]) / 2
-        tokens = [t for t in part["text"].replace("—", " ").split() if key(t)]
+        tokens = tokens_in(part)
         local = [w for w in reference if start <= 0.5 * (w["start"] + w["end"]) < end]
         clip = probs[round(start * RATE) : round(end * RATE)]
         timed = None
@@ -294,18 +470,24 @@ def transcribe(voice, source, app, double_check, tell, warnings, backend="auto",
     import gpu_audio
 
     with tempfile.TemporaryDirectory(prefix="scorework-voice-") as folder:
+        retry_source = None
         gpu = (gpu_audio.separator(app, source, backend, warnings)
                if clean_vocals and backend != "cpu" else None)
         if gpu:
             tell(0, f"Isolating a cleaner voice on {gpu['name']}")
             try:
                 voice = gpu_audio.lyric_voice(voice, source, app, gpu, folder)
+                # Reuse the exact PCM mix the separator heard, including
+                # recordings that required resampling or FFmpeg decoding.
+                retry_source = Path(folder) / "mix.wav"
             except (RuntimeError, OSError) as exc:
                 warnings.append("Read the lyrics from the standard vocal track. " + str(exc))
-        return read(voice, source, app, double_check, tell, warnings, backend)
+        words = read(voice, source, app, double_check, tell, warnings, backend,
+                     retry_source=retry_source)
+        return lyric_rhythm.separate_onsets(words)
 
 
-def read(voice, source, app, double_check, tell, warnings, backend):
+def read(voice, source, app, double_check, tell, warnings, backend, *, retry_source=None):
     import lyrics
     import whisper
     import word_listen
@@ -344,6 +526,16 @@ def read(voice, source, app, double_check, tell, warnings, backend):
             parts = word_listen.check(
                 voice, app, lambda text: tell(share + 0.1, text), backend
             )
+            if retry_source is not None:
+                # This quick second listen compensates for over-separation.
+                # Don't load another large CPU model if the GPU is busy.
+                try:
+                    parts = retry_sections(
+                        voice, retry_source, app, "vulkan", words, parts, probs,
+                        lambda text: tell(share + 0.14, text),
+                    )
+                except Exception as exc:
+                    warnings.append("Kept the isolated reading for uncertain lyrics. " + str(exc))
             x = whisper.load_audio(str(voice))
             combined, used = combine(words, parts, probs, envelope(x))
             if used:

@@ -94,18 +94,24 @@ def generate(opts, engine, announce=None, prior_warnings=()):
                 finally:
                     sys.path.pop(0)
         voice = stems / "vocals.flac"
-        probs = None
-        if words or cues:
-            tell(17, "Listening for syllables in the isolated voice")
+
+        def emissions():
             try:
-                probs = align_words.emissions(voice, assets / "align.pth")
+                return align_words.emissions(voice, assets / "align.pth")
             except Exception as exc:
                 if not stereo:
                     raise
                 import numpy as np
 
                 warnings.append("Using estimated syllable timing. " + str(exc))
-                probs = np.empty((0, len(align_words.LABELS)))
+                return np.empty((0, len(align_words.LABELS)))
+
+        probs = None
+        if words:
+            tell(17, "Listening for syllables in the isolated voice")
+            probs = emissions()
+        elif cues:
+            probs = emissions
         if stereo and source == "Automatic" and not recovery:
             import cue_recovery
 
@@ -142,12 +148,15 @@ def generate(opts, engine, announce=None, prior_warnings=()):
                 import numpy as np
 
                 probs = np.empty((0, len(align_words.LABELS)))
+            # Reviewed lines may only change one word. Keep the existing
+            # attacks so the rest of the sheet and performance stay together.
             words = vocal_cues.prepare(
-                cues, env, probs, singing.dictionary(assets / "cmudict.dict"), words
+                cues, env, probs, singing.dictionary(assets / "cmudict.dict"), words,
+                saved=vocal_cues.saved_timing(previous) if source == "Reviewed" else None,
             )
-            (out / "Lyrics.lrc").write_text(vocal_cues.to_lrc(cues))
+            (out / "Lyrics.lrc").write_text(vocal_cues.to_lrc(cues), encoding="utf-8")
             (out / "Lyrics.txt").write_text(
-                "\n".join(s for _, s, _ in cues if s) + "\n"
+                "\n".join(s for _, s, _ in cues if s) + "\n", encoding="utf-8"
             )
             (out / "Words.json").write_text(json.dumps(words, indent=2))
         placed = 0
@@ -191,6 +200,7 @@ def generate(opts, engine, announce=None, prior_warnings=()):
             tell(48, "Guitar  ·  Fitting bends and partials")
             score["partials"] = partials.fit(band_analysis.read(stems / "guitar.flac"))
         import diction
+        import vocal_takes
 
         mode = opts.get("singer", "studio") if score["phrases"] else "studio"
         if stereo:
@@ -204,6 +214,7 @@ def generate(opts, engine, announce=None, prior_warnings=()):
             anchor = json.loads((previous / "Performance.json").read_text()).get(
                 "reference_phrase"
             )
+        takes = None
         if stereo:
             import full_stereo
 
@@ -214,7 +225,14 @@ def generate(opts, engine, announce=None, prior_warnings=()):
             singer = diction.build(
                 mode, assets, stems / "vocals.flac", folder, score["phrases"], anchor
             )
-            diction.prepare_profile(singer, tell, 60)
+            diction.prepare_profile(singer, tell, 49)
+            if score["phrases"] and vocal_takes.enabled(opts):
+                if singer is None:
+                    singer = diction.Cached(assets, folder)
+                takes = vocal_takes.compare(
+                    score["phrases"], singer, engine.APP, opts.get("backend", "auto"),
+                    lambda message: tell(50, message), warnings, previous=previous,
+                )
         arrangement = out / "Arrangement.json"
         arrangement.write_text(json.dumps(score, ensure_ascii=False, allow_nan=False))
 
@@ -254,7 +272,7 @@ def generate(opts, engine, announce=None, prior_warnings=()):
                     + f"  ·  {name} {j + 1} of {total}",
                 )
             else:
-                tell(50 + i * 3, "Synthesizing  ·  " + name)
+                tell((61 + i if takes else 50 + i * 3), "Synthesizing  ·  " + name)
 
         # No stem samples enter the mixer. Optional voice conditioning is
         # confined to the singer, which returns only generated target audio.
@@ -303,6 +321,8 @@ def generate(opts, engine, announce=None, prior_warnings=()):
         )
         if match_stats:
             report["lyric_match"] = match_stats
+        if takes is not None:
+            report["vocal_takes"] = takes
         if stereo:
             report.update(
                 lead_mode="rvc_stereo",

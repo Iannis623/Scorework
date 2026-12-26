@@ -20,6 +20,7 @@ from PyQt6.QtGui import (
     QRawFont,
 )
 
+import band_reading
 import sheet_model as sm
 from sheet_layout import GAP, HALF, PAD
 
@@ -171,6 +172,7 @@ class Engraver:
         self.glyphs = glyphs
         self.connections = collections.defaultdict(list)
         self.chords = {}
+        self.directions = {}
         self.beams = collections.defaultdict(list)
         self.beamed = set()
         self.make_links()
@@ -185,6 +187,7 @@ class Engraver:
                 self.join(a, b, "ties")
         for i, heads in self.l.heads.items():
             groups = collections.defaultdict(list)
+            attacks = collections.defaultdict(list)
             for h in heads:
                 n = h.note
                 groups[
@@ -192,10 +195,29 @@ class Engraver:
                 ].append(h)
             for group in groups.values():
                 group.sort(key=lambda h: h.y)
+                n = group[0].note
+                attacks[n["staff"], n["at"], n.get("grace", 0)].append(group)
                 for head in group:
                     self.chords[head.note["id"], head.bar, head.note["at"]] = group
-        for group in self.d["beams"]:
-            heads = [self.l.by_id[k][0] for k in group if self.l.by_id[k]]
+            if self.d.get("band"):
+                # Let the upper and lower voice have independent stems
+                # when a sustained tone and a short attack start together.
+                for parts in attacks.values():
+                    if len(parts) > 1:
+                        parts.sort(key=lambda g: sum(h.y for h in g) / len(g))
+                        for k, chord in enumerate(parts):
+                            for head in chord:
+                                self.directions[id(head)] = k < len(parts) / 2
+        beams = list(self.d["beams"])
+        if self.d.get("band"):
+            reserved = {uid for group in beams for uid in group}
+            for i, music in self.l.music.items():
+                for group in band_reading.automatic_beams(music, self.d["bars"][i], reserved):
+                    beams.append([n["id"] for n in group])
+        for group in beams:
+            if not self.l.visible.issuperset(group):
+                continue
+            heads = [self.l.by_id[k][0] for k in group]
             if (
                 len(heads) < 2
                 or heads[-1].bar != heads[0].bar
@@ -246,13 +268,16 @@ class Engraver:
             RIGHT,
             strong=True,
         )
-        names = "   /   ".join(s["name"] for s in self.d["staffs"])
+        names = "   /   ".join(self.d["staffs"][i]["name"] for i in self.l.staffs)
+        if self.l.view and self.l.view.simplified:
+            names += "      ·      " + band_reading.DETAIL_NAMES[self.l.view.detail]
         text(p, (PAD, 40, w - 2 * PAD, 19), names, 12, MUTED)
         line(p, PAD, 65, w - PAD, 65, QColor("#e2e0e5"), 1.0)
 
-    def header(self, p, row):
+    def header(self, p, row, label=None):
         bar = self.d["bars"][row.start]
-        for staff, y in enumerate(row.lines):
+        for staff in row.staffs:
+            y = row.lines[staff]
             x = row.clef_x
             for gap in range(5):
                 line(p, x, y + gap * GAP, self.l.width - PAD, y + gap * GAP, RULE, 0.88)
@@ -268,7 +293,7 @@ class Engraver:
                     (4, y + 11, x - 10, 18),
                     name.split()[0],
                     11,
-                    RULE,
+                    HOVER if label == (row.start, staff) else RULE,
                     RIGHT,
                     strong=True,
                 )
@@ -286,21 +311,21 @@ class Engraver:
                 )
             if row.start == 0:
                 self.meter(p, bar["meter"], row.header - 12, y)
-        if len(row.lines) > 1:
-            y = row.lines[0]
-            end = row.lines[-1] + 40
+        if len(row.staffs) > 1:
+            y = row.lines[row.staffs[0]]
+            end = row.lines[row.staffs[-1]] + 40
             line(p, row.clef_x, y, row.clef_x, end)
             if self.d.get("part_name") == "Piano":
                 self.glyphs.draw(p, 0xE000, row.clef_x - 9, end, INK, 3.0, end - y)
-        text(
-            p,
-            (row.clef_x - 4, row.top + 3, 32, 15),
-            bar["number"],
-            11,
-            MUTED,
-            LEFT,
-            strong=True,
-        )
+        self.bar_number(p, row.start)
+
+    def bar_number(self, p, index):
+        view = self.l.view
+        caption = self.d["bars"][index]["number"]
+        if view and view.expanded == index:
+            caption = f"{caption}  ·  All notes"
+        color = PURPLE if view and view.simplified else MUTED
+        text(p, self.l.number_box(index), caption, 11, color, LEFT, strong=True)
 
     def rest(self, p, x, y, dur, full=False):
         base, dots, triple = sm.duration_type(dur)
@@ -332,7 +357,7 @@ class Engraver:
                         self.rest(p, x + min(w * 0.25, 6), y, duration)
             at = max(at, n["at"] + n["dur"])
 
-    def annotations(self, p, measure, bar):
+    def annotations(self, p, measure, bar, lyric_cues):
         for mark in self.l.marks[measure.index]:
             x = measure.point(mark["at"])
             staff = mark["staff"]
@@ -342,6 +367,12 @@ class Engraver:
                 text(p, (x - 5, y - 37, 76, 19), label, 13, INK, strong=True)
             elif mark["kind"] == "section":
                 text(p, (x + 7, y - 59, 136, 18), label, 12, RULE, strong=True)
+            elif mark["kind"] == "lyric":
+                selected = (staff, mark["at"]) in lyric_cues
+                area = (x - 7, y + 61, 7.7 * len(label) + 14, 18)
+                if selected:
+                    p.fillRect(QRectF(*area), QColor(119, 75, 224, 36))
+                text(p, area, label, 12, PURPLE if selected else RULE, italic=True)
             elif mark["kind"] == "dynamics":
                 text(
                     p,
@@ -383,7 +414,7 @@ class Engraver:
             self.glyphs.draw(
                 p,
                 ACC[h.accidental],
-                x - (13 + h.slot * 11) * h.scale,
+                x - n.get("_shift", 0) - (13 + h.slot * 11) * h.scale,
                 y,
                 color,
                 0.85 * h.scale,
@@ -399,7 +430,7 @@ class Engraver:
         if drag:
             return
         group = self.chords[n["id"], h.bar, n["at"]]
-        up = sum(a.pos for a in group) < 4 * len(group)
+        up = self.directions.get(id(h), sum(a.pos for a in group) < 4 * len(group))
         direction = -1 if up else 1
         if (
             group[0] is h
@@ -408,7 +439,7 @@ class Engraver:
         ):
             anchor = group[-1] if up else group[0]
             far = group[0] if up else group[-1]
-            stem = anchor.x - 5.3 * direction * h.scale
+            stem = self.stem_x(group, up)
             tip = far.y + direction * 32 * h.scale
             line(p, stem, anchor.y, stem, tip, color, 1.26 * h.scale)
             tails = flags(n)
@@ -455,14 +486,22 @@ class Engraver:
                 base_y = min(y - 11, self.l.measures[h.bar].lines[n["staff"]] - 6)
             self.glyphs.draw(p, val, x, base_y, color, 0.80)
 
+    @staticmethod
+    def stem_x(group, up):
+        # A second straddles the stem. Both heads meet it even when the
+        # stem points down and the top head was displaced to the right.
+        return (min(h.x for h in group) + 5.3 * group[0].scale if up else
+                max(h.x for h in group) - 5.3 * group[0].scale)
+
     def beam(self, p, heads, color):
         groups = [self.chords[h.note["id"], h.bar, h.note["at"]] for h in heads]
-        up = sum(h.pos for h in heads) < 4 * len(heads)
+        positions = [h.pos for g in groups for h in g]
+        up = sum(positions) < 4 * len(positions)
         side = -1 if up else 1
         vertices = [(g[-1] if up else g[0]) for g in groups]
         tips = [(g[0] if up else g[-1]).y for g in groups]
         edge = min(tips) - 29 if up else max(tips) + 29
-        xs = [h.x - 5.3 * side for h in vertices]
+        xs = [self.stem_x(group, up) for group in groups]
         slope = sm.limit((tips[-1] - tips[0]) / max(1, xs[-1] - xs[0]), -0.13, 0.13)
         ys = [edge + (x - 0.5 * (xs[0] + xs[-1])) * slope for x in xs]
         for x, y, h in zip(xs, ys, vertices):
@@ -503,6 +542,14 @@ class Engraver:
                 if ri == last
                 else row.lines[right.note["staff"]] + (41 if side > 0 else -1)
             )
+            # A tie crossing a line break stays at the pitch of its own
+            # chord tone. Converging every tie on the same ledger line
+            # obscures both the downbeat and the end of the previous row.
+            if kind == "ties" and first != last:
+                if ri == first:
+                    y1 = y0
+                elif ri == last:
+                    y0 = y1
             amount = sm.limit(0.14 * (x1 - x0), 5, 12 if kind == "ties" else 23)
             offset = side * (8 if kind == "ties" else 12)
             color = (
@@ -514,7 +561,21 @@ class Engraver:
                 p, x0, y0 + offset, x1, y1 + offset, side * amount, color, side * 1.65
             )
 
-    def draw(self, p, bounds, selection, hovered, section, playhead, focus):
+    def loop_bracket(self, p, row, loop):
+        """Only mark the active measures in the margin, outside the notes and lyrics."""
+        first, last = loop
+        if last < row.start or first >= row.end:
+            return
+        left = row.clef_x - 8 if first <= row.start else self.l.measures[first].x
+        right = self.l.measures[min(last, row.end - 1)].right
+        y = row.top + 1
+        line(p, left, y, right, y, CURSOR, 2)
+        if row.start <= first:
+            line(p, left, y, left, y + 9, CURSOR, 2)
+        if last < row.end:
+            line(p, right, y, right, y + 9, CURSOR, 2)
+
+    def draw(self, p, bounds, selection, hovered, section, playhead, focus, lyric_cues=(), label=None, loop=None):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         p.fillRect(bounds, PAPER)
@@ -528,6 +589,8 @@ class Engraver:
         end = self.l.row_at(bounds.bottom() + 70)
         for ri in range(first, end + 1):
             row = self.l.rows[ri]
+            top = row.lines[row.staffs[0]]
+            bottom = row.lines[row.staffs[-1]]
             for i in range(row.start, row.end):
                 m = self.l.measures[i]
                 if section is not None and i == section.index:
@@ -540,9 +603,9 @@ class Engraver:
                     line(
                         p,
                         section.x,
-                        row.lines[0] - 8,
+                        top - 8,
                         section.x,
-                        row.lines[-1] + 48,
+                        bottom + 48,
                         QColor("#ab8ef0"),
                         1.1,
                     )
@@ -558,13 +621,19 @@ class Engraver:
                     step = sm.PPQ * 4 // bar["meter"][1]
                     for t in range(bar["at"] + step, bar["at"] + bar["dur"], step):
                         tx = m.point(t)
-                        for y in row.lines:
+                        for staff in row.staffs:
+                            y = row.lines[staff]
                             line(p, tx, y - 9, tx, y + 49, QColor("#e7e5ee"), 1.0)
-            self.header(p, row)
+            self.header(p, row, label)
+            if loop is not None:
+                self.loop_bracket(p, row, loop)
             for i in range(row.start, row.end):
                 m = self.l.measures[i]
                 b = self.d["bars"][i]
-                for staff, y in enumerate(row.lines):
+                if self.d.get("band") and i != row.start:
+                    self.bar_number(p, i)
+                for staff in row.staffs:
+                    y = row.lines[staff]
                     if m.signature:
                         self.meter(p, b["meter"], m.x + 15, y)
                     self.rests(p, m, staff, b)
@@ -573,7 +642,7 @@ class Engraver:
                     line(
                         p, m.right, row.lines[0], m.right, row.lines[-1] + 40, INK, 1.05
                     )
-                self.annotations(p, m, b)
+                self.annotations(p, m, b, lyric_cues)
                 for h in self.l.heads[i]:
                     uid = h.note["id"]
                     color = (
@@ -590,8 +659,8 @@ class Engraver:
                     )
             self.links(p, ri, row, selection)
             if hot and hot.row == ri:
-                line(p, xx, row.lines[0] - 12, xx, row.lines[-1] + 50, CURSOR, 1.9)
+                line(p, xx, top - 12, xx, bottom + 50, CURSOR, 1.9)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(CURSOR)
-                p.drawEllipse(QPointF(xx, row.lines[0] - 12), 3.1, 3.1)
+                p.drawEllipse(QPointF(xx, top - 12), 3.1, 3.1)
                 p.setBrush(Qt.BrushStyle.NoBrush)

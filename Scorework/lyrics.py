@@ -3,6 +3,7 @@
 import re
 import json
 import numpy as np
+import lyric_rhythm
 
 
 def regions(a, rate=16000):
@@ -50,6 +51,69 @@ def chunks(spans, audio=None):
         yield left, right
 
 
+class _DecodeLoop(Exception):
+    """Every remaining candidate is stuck repeating the same tokens."""
+
+
+class _LoopCheck:
+    """Read-only check for the local Whisper decoder, after its normal filters."""
+
+    def __init__(self, start, end):
+        self.start, self.end = start, end
+
+    def stuck(self, row):
+        # Ignore the two newest tokens, where beam alternatives can still
+        # differ. Count only uninterrupted lyrics, never the prompt or a
+        # chorus with advances in the timestamp tokens.
+        tail = row[-58:-2]
+        for i in range(len(tail) - 1, -1, -1):
+            if tail[i] >= self.end:
+                tail = tail[i + 1:]
+                break
+        for period in range(1, 8):
+            size = max(32, period * 8)
+            if len(tail) >= size and tail[-size:-period] == tail[-size + period:]:
+                return True
+        return False
+
+    def apply(self, logits, tokens):
+        count = tokens.shape[-1] - self.start
+        if count >= 36 and count % 4 == 0:
+            rows = tokens[:, self.start:].tolist()
+            if rows and all(self.stuck(row) for row in rows):
+                raise _DecodeLoop
+
+
+class _WhisperReader:
+    """Keep the loop check local to timed lyric recognition."""
+
+    def __init__(self, model):
+        self.model = model
+
+    def __getattr__(self, key):
+        return getattr(self.model, key)
+
+    def __call__(self, *args, **kwargs):
+        return self.model(*args, **kwargs)
+
+    def transcribe(self, audio, **kwargs):
+        import whisper
+
+        return whisper.transcribe(self, audio, **kwargs)
+
+    def decode(self, mel, options):
+        # Whisper's transcribe() calls decode() once per audio window.
+        # Build the same task as the pinned whisper.decode, without editing
+        # shared model state or changing scores, timing or the beam size.
+        from whisper.decoding import DecodingTask
+
+        if mel.ndim != 2:
+            return self.model.decode(mel, options)
+        task = DecodingTask(self.model, options)
+        task.logit_filters.append(_LoopCheck(task.sample_begin, task.tokenizer.eot))
+        return task.run(mel.unsqueeze(0))[0]
+
+
 def decode(model, a, start, end, depth=0):
     """Read one passage without a text prompt.
 
@@ -57,25 +121,29 @@ def decode(model, a, start, end, depth=0):
     the decoder repeat it. Reread a looping passage in two shorter phrases.
     """
     left = max(0, start - 0.4)
-    res = model.transcribe(
-        a[round(left * 16000) : round((end + 0.35) * 16000)],
-        language="en",
-        fp16=False,
-        beam_size=5,
-        condition_on_previous_text=False,
-        temperature=0,
-        word_timestamps=True,
-    )
-    if (
-        depth < 2
-        and end - start > 8
-        and any(s["compression_ratio"] > 2.45 for s in res["segments"])
-    ):
+    try:
+        res = model.transcribe(
+            a[round(left * 16000) : round((end + 0.35) * 16000)],
+            language="en",
+            fp16=False,
+            beam_size=5,
+            condition_on_previous_text=False,
+            temperature=0,
+            word_timestamps=True,
+        )
+        segments = res["segments"]
+        retry = end - start > 8 and any(s["compression_ratio"] > 2.45 for s in segments)
+    except _DecodeLoop:
+        # A scream or held vowel can fill all 224 tokens. Splitting once
+        # more on a short phrase can still recover words before that vowel.
+        segments = []
+        retry = end - start > 4
+    if depth < 2 and retry:
         third = (end - start) / 3
         cut = valley(a, start + third, end - third)
         return decode(model, a, start, cut, depth + 1) + decode(model, a, cut, end, depth + 1)
     words = []
-    for s in res["segments"]:
+    for s in segments:
         if s["avg_logprob"] < -1.2 or s["compression_ratio"] > 2.45:
             continue
         for w in s["words"]:
@@ -83,7 +151,7 @@ def decode(model, a, start, end, depth=0):
             begin = max(start - 0.12, left + w["start"])
             finish = min(end + 0.2, left + w["end"])
             if (
-                not re.search("[a-zA-Z]", text)
+                not re.search("[a-zA-Z]", lyric_rhythm.spoken(text))
                 or begin >= end + 0.04
                 or finish < start
             ):
@@ -108,7 +176,7 @@ def recognize(path, model_path, progress):
     batches = list(chunks(spans, a))
     if not batches:
         return [], []
-    model = whisper.load_model(str(model_path), device="cpu")
+    model = _WhisperReader(whisper.load_model(str(model_path), device="cpu"))
     words = []
     for i, (start, end) in enumerate(batches):
         progress(i, len(batches))
@@ -119,13 +187,31 @@ def recognize(path, model_path, progress):
 def clean(words, spans):
     """Reject spurious short bursts and move pause-spanning words to the next attack."""
     result = []
-    for src in words:
+    for i, src in enumerate(words):
         w = dict(src)
         start, end = w["start"], w["end"]
+        # A clipped consonant can decode into a chain like “T -T -T”.
+        # Keep the first letter. Leave vowels, spelled-out names and
+        # hyphenated words alone. This only touches model output.
+        fragment = re.fullmatch(r"[-‐‑]([bcdfghjklmnpqrstvwxz])[,.!?]?", w["word"], re.I)
+        if fragment and i and start - words[i - 1]["end"] <= 0.18:
+            previous = words[i - 1]["word"].lstrip("-‐‑").rstrip(",.!?")
+            if previous.casefold() == fragment[1].casefold():
+                continue
         candidates = [
             (a, b)
             for a, b in spans
-            if b - a > 0.55 and b + 0.1 >= start and a - 0.2 <= end
+            if b + 0.1 >= start and a - 0.2 <= end
+            and (
+                b - a > 0.55
+                or (
+                    # Preserve short, emphatic answers but not a guessed
+                    # word whose timestamp only grazes a transient.
+                    b - a >= 0.25
+                    and w.get("confidence", 0) >= 0.78
+                    and min(b, end) - max(a, start) >= max(0.1, 0.55 * (end - start))
+                )
+            )
         ]
         if not candidates:
             continue
@@ -174,7 +260,6 @@ def group_words(words):
 
 def _retitle(line, body):
     """Keep onset times for replacements. Fit added words inside this cue only."""
-    import difflib
     import word_edits
 
     def correct(previous, word):
@@ -186,24 +271,25 @@ def _retitle(line, body):
         return result
 
     tokens = body.split()
+    if not tokens:
+        return []
     if len(tokens) == len(line):
         return [correct(w, word) for w, word in zip(line, tokens)]
-    # Keep matched onsets wherever possible. An insertion splits the interval
-    # before the next anchor. Generation refines these estimates against audio.
-    before = [word_edits.clean(w["word"]) for w in line]
-    after = [word_edits.clean(w) for w in tokens]
-    fixed = {0: 0, len(tokens): len(line)}
-    for i, j, count in difflib.SequenceMatcher(None, before, after, autojunk=False).get_matching_blocks():
-        for offset in range(count):
-            if i + offset and j + offset:
-                fixed[j + offset] = i + offset
-    keys = sorted(fixed)
-    times = [w["start"] for w in line] + [line[-1]["end"]]
-    boundaries = np.interp(range(len(tokens) + 1), keys, [times[fixed[k]] for k in keys])
+    # Matching works even on a machine without a singer or its dictionary.
+    # Approximate syllables here. The singer refines them against the voice.
+    times = [round(w["start"] * 1000) for w in line] + [round(line[-1]["end"] * 1000)]
+    weights = [
+        max(1, len(re.findall("[aeiouy]+", word_edits.clean(w).rstrip("e"))))
+        for w in tokens
+    ]
+    boundaries, fixed = lyric_rhythm.boundaries(
+        [w["word"] for w in line], tokens, times, weights,
+        max(1, min(55, (times[-1] - times[0]) // len(tokens))),
+    )
     result = []
     for i, token in enumerate(tokens):
         w = correct(line[fixed[i]] if i in fixed else {}, token)
-        start, end = map(float, boundaries[i : i + 2])
+        start, end = (t / 1000 for t in boundaries[i : i + 2])
         if i + 1 < len(tokens) and w.get("end", end) > start:
             end = min(w.get("end", end), end)
         w.update(start=round(start, 3), end=round(end, 3))
@@ -255,8 +341,8 @@ def sidecars(out, words):
         end = line[-1]["end"]
         if i == len(lines) - 1 or lines[i + 1][0]["start"] - end > 4:
             lrc.append(stamp(end + 1.1))
-    (out / "Lyrics.lrc").write_text("\n".join(lrc) + "\n")
-    (out / "Lyrics.txt").write_text("\n".join(plain) + "\n")
+    (out / "Lyrics.lrc").write_text("\n".join(lrc) + "\n", encoding="utf-8")
+    (out / "Lyrics.txt").write_text("\n".join(plain) + "\n", encoding="utf-8")
     (out / "Words.json").write_text(json.dumps(words, indent=2, ensure_ascii=False))
 
 

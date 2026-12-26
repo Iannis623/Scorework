@@ -559,7 +559,7 @@ def publish(root, temp, info, text):
     (temp / "take.json").write_text(
         json.dumps(info, indent=2, ensure_ascii=False) + "\n"
     )
-    (temp / "take.lrc").write_text(text)
+    (temp / "take.lrc").write_text(text, encoding="utf-8")
     created = []
     try:
         for f in (temp / "parts").iterdir():
@@ -884,6 +884,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
         related = opts.get("_related") or patches
         current = opts.get("_index", 0) + i
         fit_gap = False
+        gap_take = None
         if direct_voice:
             engine.tell(
                 8 + int(82 * (i + 0.48) / count), "Fitting recording  ·  " + message
@@ -1087,6 +1088,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
                     if gap:
                         cut["syllable_gap"] = gap
                         fit_gap = gap["early_or_late"]
+                gap_source = dict(cut) if cut.get("syllable_gap", {}).get("early_or_late") else None
                 audio = build_patch(
                     paths,
                     source,
@@ -1112,6 +1114,18 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
                 continue
             result.append((word_review.rank(cut), cut, audio))
             heard = cut.get("recognized", {})
+            if (gap_source and gap_take is None and method == "auto" and blend == "auto"
+                    and take == 1 and not space and not recording and not cut.get("pitch_steps")
+                    and word_prosody.clear_take(cut)):
+                # The word, singer and tune already work. Compare another
+                # occurrence of this melody if available. A missing repeat
+                # is no reason to render every other voice from scratch.
+                gap_take = cut, gap_source, sung, curve, voicing
+                styles = []
+                if "repeat" in contextual[attempt + 1:]:
+                    contextual[attempt + 1:] = ["repeat"]
+                    continue
+                break
             if (
                 not checker
                 or blend != "auto"
@@ -1245,36 +1259,72 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
             raise ValueError(
                 "No usable vocal take for this edit. Check the word timing."
             )
-        _, chosen, audio = max(result, key=lambda item: item[0])
-        if (checker or model is not None) and not chosen.get("sample_info", {}).get(
-            "kept_tone"
-        ):
-            audio = refine_delivery(
-                paths,
-                chosen,
-                audio,
-                placed,
-                gain,
-                model,
-                checker,
-                passes,
-                word_context.measure_melody(tracker, placed)
-                if space and checker
-                else melody_check,
+        def finish(candidate, rendered):
+            if (checker or model is not None) and not candidate.get("sample_info", {}).get("kept_tone"):
+                rendered = refine_delivery(
+                    paths, candidate, rendered, placed, gain, model, checker, passes,
+                    word_context.measure_melody(tracker, placed) if space and checker else melody_check,
+                )
+            return word_overtones.refine(
+                paths, source, candidate, rendered, gain, model, checker, passes, tracker,
+                melody_check, limit,
             )
-        audio = word_overtones.refine(
-            paths,
-            source,
-            chosen,
-            audio,
-            gain,
-            model,
-            checker,
-            passes,
-            tracker,
-            melody_check,
-            limit,
-        )
+
+        _, chosen, audio = max(result, key=lambda item: item[0])
+        audio = finish(chosen, audio)
+        if (
+            checker and guides and not layered and not recording and not space
+            and not share and "word" in contextual and not gap_take
+            and word_review.retry_word(chosen)
+        ):
+            # Keep a successful performance and every explicit voice choice.
+            # For a missed short word, try a different delivery on exactly
+            # the same beat, then judge the actual audio including the band.
+            engine.tell(
+                8 + int(82 * (i + 0.81) / count),
+                "Checking a clearer delivery  ·  " + message,
+            )
+            trial = dict(p, guide_used="word", guide_phrase=p["phrase"], guide_take=3)
+            try:
+                sung = guides.render(
+                    phrase, dict(pronunciations[i], take=trial["guide_take"]),
+                    phones, "word", report=trial,
+                )
+                style = "shout" if rough and word_context.has_grit(reference, sung) else "front"
+                if style != "shout":
+                    sung = word_context.match_register(tracker, placed, sung, trial)
+                candidate = build_patch(
+                    paths, source, trial, next_time, model, sung, phones, gain,
+                    style=style, checker=checker, melody_check=melody_check, passes=passes,
+                )
+                if sum(trial["recognized"].values()) >= 2:
+                    candidate = finish(trial, candidate)
+                result.append((word_review.rank(trial), trial, candidate))
+                if word_review.clearer_word(chosen, trial):
+                    chosen, audio = trial, candidate
+            except (ValueError, ImportError, RuntimeError, OSError):
+                # The optional retry must never invalidate a usable first take.
+                pass
+        if gap_take is not None and chosen is gap_take[0]:
+            _, trial, guide, contour, style = gap_take
+            try:
+                fit = word_prosody.fit_syllable(
+                    guide, placed, contour, trial["lyric_fit"], trial["syllable_gap"]
+                )
+                if fit is not None:
+                    revised, trial["syllable_gap"] = fit
+                    engine.tell(8 + int(82 * (i + 0.78) / count), "Checking syllable timing  ·  " + message)
+                    candidate = build_patch(
+                        paths, source, trial, next_time, model, revised, phones, gain,
+                        style=style, checker=checker, melody_check=melody_check, passes=passes,
+                    )
+                    candidate = finish(trial, candidate)
+                    result.append((word_review.rank(trial), trial, candidate))
+                    if word_prosody.keep_syllable(chosen, trial):
+                        chosen, audio = trial, candidate
+            except (ValueError, RuntimeError, OSError):
+                # A failed optional timing comparison keeps the checked take.
+                pass
         p.update(chosen)
         p["variants"] = len(result)
         p["checks"] = [
@@ -1326,7 +1376,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
             (
                 opts.get("_finish_balance")
                 or opts.get("_final_preview")
-                and checker is not None
+                and (checker is not None or model is not None)
             )
             and i not in kept
             and not cut.get("pitch_only")
@@ -1337,7 +1387,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
             mode = word_edits.balance(cut)
             passage = word_balance.Passage(paths, gain, cut, rendered[i])
             if mode == "smooth":
-                passage.protect_words(checker)
+                passage.protect_words(checker, model)
             if not opts.get("_finish_balance"):
                 continue
             rendered[i], report = passage.make(mode)
@@ -1352,7 +1402,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
 
 
 def render(opts, engine, root, latest, assets, phrases):
-    base = (latest / "Lyrics.lrc").read_text()
+    base = (latest / "Lyrics.lrc").read_text(encoding="utf-8-sig")
     lyrics = opts["new_text"]
     melody = opts.get("sheet_melody", [])
     patches = word_edits.plans(

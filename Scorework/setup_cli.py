@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 if __name__ == "__main__":
     sys.path.insert(0, str(HERE))
 import model_store as store
+import model_removal
 import requirements_check as check
 import worker_setup as worker
 import platform_support as host
@@ -210,6 +211,14 @@ def deploy(root):
     output(f"Scorework {VERSION} · {bin_dir / ('Scorework.cmd' if host.WINDOWS else 'scorework')}")
 
 
+def include_playback(root):
+    """Provide playback on first install and repair, respect removal on updates."""
+    if not (root / "app/scorework").is_file():
+        return True
+    playback = store.inspect_pack(root, "playback")
+    return playback["managed"] or playback["state"] != "missing"
+
+
 def release_install(root, args):
     """Same transaction for first install, repair and in-app release upgrades."""
     if not host.WINDOWS and os.geteuid() == 0:
@@ -243,8 +252,11 @@ def release_install(root, args):
             issues = check.runtime(root)
             if issues:
                 raise RuntimeError(" ".join(issues))
-            output("Checking the playback bank…")
-            store.install(root, "playback", offline=args.offline, cache=args.cache, log=output)
+            if include_playback(root):
+                output("Checking the playback bank…")
+                store.install(root, "playback", offline=args.offline, cache=args.cache, log=output)
+            else:
+                output("Leaving Score playback uninstalled. Add it later from Models.")
             output("Installing the desktop application…")
             deploy(root)
 
@@ -304,6 +316,13 @@ def parse(argv, from_source):
         choices=list(store.CATALOG),
         help="Verify and restore the most recent saved copy of a managed pack offline",
     )
+    for option, target in (("--remove", "installed pack"), ("--remove-saved", "latest saved copy")):
+        action.add_argument(
+            option, choices=list(store.CATALOG), metavar="PACK",
+            help=f"Permanently delete the {target}. Preview with --dry-run or confirm with --yes",
+        )
+    cli.add_argument("--yes", action="store_true", help="Confirm a single model removal")
+    cli.add_argument("--expect-files", help=argparse.SUPPRESS)
     if from_source:
         action.add_argument(
             "--release", action="store_true",
@@ -346,7 +365,7 @@ def parse(argv, from_source):
     cli.add_argument(
         "--dry-run",
         action="store_true",
-        help="Show selected packs, terms and sizes without writing anything",
+        help="Preview installation or removal without writing anything",
     )
     cli.add_argument(
         "--offline", action="store_true", help="Only use existing files and local caches"
@@ -358,15 +377,20 @@ def parse(argv, from_source):
         help="Machine-readable output for --doctor, --list or --verify",
     )
     args = cli.parse_args(argv)
-    read = args.list or args.doctor or args.verify or args.retire or args.restore
+    removing = args.remove or args.remove_saved
+    read = args.list or args.doctor or args.verify or args.retire or args.restore or removing
+    if removing and not (args.yes or args.dry_run):
+        cli.error("Use --dry-run to review the removal, or --yes to confirm it.")
+    if (args.yes or args.expect_files) and (not removing or args.dry_run):
+        cli.error("Confirm only a single --remove or --remove-saved operation.")
     if args.json and not (args.list or args.doctor or args.verify):
         cli.error("--json requires --list, --doctor or --verify")
     if (args.models and (read or args.app_only or args.test or args.release)) or (
         args.system and (read or args.offline or args.app_only)
     ):
         cli.error("Use a separate command for each setup action.")
-    if args.dry_run and (read or args.test or args.app_only):
-        cli.error("--dry-run previews installation only")
+    if args.dry_run and ((read and not removing) or args.test or args.app_only):
+        cli.error("--dry-run previews installation or removal only")
     if not from_source and not (read or args.models):
         args.list = True
     if args.rebuild_worker and args.models_only:
@@ -406,6 +430,21 @@ def run(args, from_source):
         if args.json:
             print(json.dumps(results, indent=2))
         return int(any(item["issues"] for item in results.values()))
+    if args.remove or args.remove_saved:
+        key, saved = args.remove or args.remove_saved, bool(args.remove_saved)
+        if args.dry_run:
+            plan = model_removal.preview(root, key, saved=saved)
+            what = "saved copy" if saved else "installed pack"
+            output(f"Would remove the {what} of {store.CATALOG[key]['title']} "
+                   f"(about {store.size_text(plan.size)} of model files) from {plan.source}.")
+            if not plan.managed:
+                output("The older installation must pass verification before removal.")
+            if store.library_folder(key):
+                output("Unrecognized supporting libraries will be kept in the retired folder.")
+            return 0
+        with worker.lock(root):
+            model_removal.remove(root, key, saved=saved, expected=args.expect_files, log=output)
+        return 0
     if args.retire:
         with worker.lock(root):
             output("Moved to " + str(store.retire(root, args.retire)))
@@ -419,6 +458,8 @@ def run(args, from_source):
     keys = [] if args.app_only or args.test else parse_keys(args.models or "playback")
     if not (args.models_only or args.app_only or args.test):
         keys = store.plan(["playback", *keys])
+    if args.release and not include_playback(root):
+        keys = []
     if keys:
         display_plan(root, keys)
     if args.dry_run:

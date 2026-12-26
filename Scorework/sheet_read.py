@@ -12,7 +12,6 @@ import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-import mido
 import sheet_model as sm
 
 Q = sm.PPQ
@@ -231,6 +230,7 @@ def xml(path):
         doc.findtext("work/work-title") or doc.findtext("movement-title") or path.stem
     )
     data["creator"] = doc.findtext("identification/creator", "")
+    own = doc.findtext("identification/encoding/software") == "Scorework"
     part = doc.find("part")
     count = max(1, int(part.findtext(".//attributes/staves", "1")))
     label = doc.findtext("part-list/score-part/part-name", "Instrument")
@@ -243,6 +243,19 @@ def xml(path):
         )
         for i in range(count)
     ]
+    if own:
+        # A vocal staff is a separate instrument, even in an excerpt that
+        # happens to contain only rests for that singer.
+        entry = doc.find("part-list/score-part")
+        if entry is not None:
+            for i, definition in enumerate(data["staffs"], 1):
+                instrument = entry.find(f"score-instrument[@id='P1-I{i}']")
+                midi = entry.find(f"midi-instrument[@id='P1-I{i}']")
+                if instrument is not None and midi is not None:
+                    definition.update(
+                        name=instrument.findtext("instrument-name", definition["name"]),
+                        program=int(midi.findtext("midi-program", "1")) - 1,
+                    )
     data["part_name"] = label
     key, minor = 0, False
     meter = [4, 4]
@@ -287,6 +300,15 @@ def xml(path):
                     raise ValueError("Malformed voice timing in the score.")
                 continue
             staff = int(child.findtext("staff", "1")) - 1
+            if child.tag == "harmony" and own:
+                root = child.findtext("root/root-step")
+                kind = child.find("kind")
+                if root and kind is not None:
+                    alter = child.findtext("root/root-alter", "")
+                    chord = root + {"1": "#", "-1": "b"}.get(alter, "") + kind.get("text", "")
+                    when = at + round(int(child.findtext("offset", "0")) * Q / division)
+                    data["marks"].append(dict(at=when, staff=staff, kind="chord", text=chord))
+                continue
             if child.tag == "direction":
                 when = at + round(int(child.findtext("offset", "0")) * Q / division)
                 sound = child.find("sound")
@@ -303,6 +325,7 @@ def xml(path):
                             "dynamics",
                             "pedal",
                             "words",
+                            "rehearsal",
                             "wedge",
                             "octave-shift",
                         ):
@@ -311,9 +334,12 @@ def xml(path):
                                 if mark.tag == "dynamics" and len(mark)
                                 else (mark.text or mark.get("type", ""))
                             )
+                            kind = "section" if mark.tag == "rehearsal" else mark.tag
+                            if own and kind == "words" and re.fullmatch(r"lyric-\d+-\d+", child.get("id", "")):
+                                kind = "lyric"
                             data["marks"].append(
                                 dict(
-                                    kind=mark.tag,
+                                    kind=kind,
                                     at=when,
                                     staff=staff,
                                     text=text,
@@ -399,10 +425,18 @@ def xml(path):
             n["grace"] = i - len(g)
     for st, counter in voices.items():
         data["staffs"][st]["voice"] = counter.most_common(1)[0][0]
+    if own and label == "Lead sheet" and doc.find(".//midi-program") is None:
+        # Older Scorework files included words but omitted instrument IDs.
+        sung = {n["staff"] for n in data["notes"] if n.get("lyric")}
+        sung.update(m["staff"] for m in data["marks"] if m["kind"] == "lyric")
+        for st in sung:
+            data["staffs"][st].update(name="Voice", program=53)
     return data
 
 
 def midi_clock(file, end):
+    import mido
+
     midi = mido.MidiFile(file)
     tick = 0
     tempo = 500000
@@ -422,6 +456,8 @@ def midi_clock(file, end):
 
 
 def performed(file):
+    import mido
+
     sec = 0.0
     groups = []
     for msg in mido.MidiFile(file):
@@ -491,13 +527,13 @@ def align(notes, performance, stop, fallback):
     return result
 
 
-def clocks(data, root):
+def clocks(data, root, *, use_midi=True):
     stop = sm.end_time(data)
     fallback = [[0, 0.0], [stop, stop / Q * 60.0 / data["bpm"]]]
     scorefile = root / (
         "Lead sheet.mid" if data["source"].lower().endswith(".abc") else "Score.mid"
     )
-    if scorefile.is_file():
+    if use_midi and scorefile.is_file():
         fallback = midi_clock(scorefile, stop)
     audio = fallback
     review = root / "Song review.json"
@@ -509,7 +545,7 @@ def clocks(data, root):
             and abs(stop / (Q * (len(times) - 1)) - 1) < 0.06
         ):
             audio = [[i * Q, float(t)] for i, t in enumerate(times)]
-    elif (root / "Performance.mid").is_file():
+    elif use_midi and (root / "Performance.mid").is_file():
         skip = {end for _, end in data["ties"]}
         notes = [n for n in data["notes"] if n["id"] not in skip]
         audio = align(notes, performed(root / "Performance.mid"), stop, fallback)

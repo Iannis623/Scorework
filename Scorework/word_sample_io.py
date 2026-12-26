@@ -394,6 +394,7 @@ def process(req, assets):
         return dict(entry=save_item(root, req["meta"], pcm))
     offset = float(req.get("offset") or 0)
     note = ""
+    matched = None
     if op == "song":
         pcm, offset, a, b, cut = song_window(
             root,
@@ -403,6 +404,7 @@ def process(req, assets):
             req.get("dest"),
             req.get("offset"),
         )
+        matched = [round(cut[key] * RATE) - round(offset * RATE) for key in ("start", "end")]
         note = (
             "Matched the start of the other line"
             if cut.get("timing") == "matched lead-in"
@@ -432,6 +434,7 @@ def process(req, assets):
         end=b,
         offset=offset,
         note=note,
+        matched=matched,
     )
 
 

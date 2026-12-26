@@ -268,6 +268,76 @@ def syllable_gap(sung, reference, melody, profile):
     )
 
 
+def fit_syllable(sung, reference, melody, profile, gap):
+    """Try a small timing correction on the generated guide, never on the band.
+
+    Shift the closure as a unit, stretching the two vowels on either side.
+    The observed dip and the pitch step are estimates, so keep the movement
+    small and listen again before accepting a new take.
+    """
+    if not gap or not gap.get("early_or_late") or sung.shape != reference.shape:
+        return None
+    from word_recording import warp
+
+    duration = len(sung) / RATE
+    observed = gap["observed_ms"] / 1000
+    target = gap["target_ms"] / 1000
+    guard = min(0.08, duration * 0.08)
+    edge = 0.95 * guard
+    room = min(observed, duration - observed) - guard - edge
+    maximum = min(0.106, room * 0.30)
+    if maximum < 0.020:
+        return None
+    move = np.clip((target - observed) * 0.25, -maximum, maximum)
+    center = observed + move
+    t = np.linspace(0, duration, 200)
+    delta = np.interp(
+        t, [0, guard, center - edge, center + edge, duration - guard, duration],
+        [0, 0, -move, -move, 0, 0],
+    )
+    trial = warp(sung, len(sung), delta / duration)
+    # Cross back into the exact attack and release. A grain's correlation
+    # search can shift even the tail where the requested displacement is 0.
+    span = min(len(sung) // 2, round(guard * RATE))
+    weight = smoothstep(np.arange(span), span // 3, span - 1)[:, None]
+    trial[:span] = sung[:span] + weight * (trial[:span] - sung[:span])
+    trial[-span:] = sung[-span:] + weight[::-1] * (trial[-span:] - sung[-span:])
+    new = syllable_gap(trial, reference, melody, profile)
+    if not new or abs(new["offset_ms"]) > abs(gap["offset_ms"]) - 15:
+        return None
+    return trial, dict(new, previous_ms=gap["offset_ms"])
+
+
+def clear_take(cut):
+    """Only stop looking for another guide after a strong, measured result."""
+    heard = cut.get("recognized", {})
+    pitch = cut.get("melody_check") or {}
+    return bool(
+        all(heard.get(k) for k in ("vocal", "mix", "alone"))
+        and (cut.get("voice_fit") or 0) >= 0.9
+        and pitch.get("median", 99) <= 0.75
+        and cut.get("flow", {}).get("mean_absolute_db", 99) <= 0.7
+    )
+
+
+def keep_syllable(prior, revised):
+    """Validate the finished word after harmonies, level and tone matching."""
+    if not clear_take(revised) or not keep(prior, revised):
+        return False
+    old = prior.get("syllable_gap") or {}
+    new = revised.get("syllable_gap") or {}
+    if abs(new.get("offset_ms", 9999)) > abs(old.get("offset_ms", 0)) - 15:
+        return False
+    before = prior.get("delivery") or {}
+    after = revised.get("delivery") or {}
+    if after.get("timing_ms", 9999) > before.get("timing_ms", 0) + 2.0:
+        return False
+    # A pitch-class match alone can still move a duet to the wrong octave.
+    a, b = prior.get("melody_check") or {}, revised["melody_check"]
+    return (b.get("register_within", 0) + 2 >= 0.9 * a.get("register_within", 0)
+            and b["median"] <= a.get("median", 0) + 0.12)
+
+
 def register_delta(observed, target):
     """Signed semitone errors without treating octave changes as matches."""
     obs = np.asarray(observed, dtype=float)
