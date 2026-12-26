@@ -142,7 +142,10 @@ def desktop(root, folder):
         assert manager.verify_action
         manager.action.click()
         wait(lambda: not manager.proc, 30)
-        assert "Verified playback" in manager.log.toPlainText()
+        log = manager.log.toPlainText()
+        assert "Verified " + model_store.CATALOG["playback"]["title"] in log, log
+        playback = json.loads(manager.raw)["playback"]
+        assert playback["state"] == "ready" and not playback["issues"], playback
         manager.reject()
         w.addFiles([str(audio)])
         w.fields["bpm"][1].setValue(120)
