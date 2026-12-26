@@ -55,6 +55,10 @@ def exercise(base):
         def act():
             dialog = app.activeModalWidget()
             try:
+                # The timer can fire before Qt activates the modal on a busy
+                # runner. Shortcuts need the active window to receive keys.
+                dialog.activateWindow()
+                assert QTest.qWaitForWindowActive(dialog, 3000), dialog.windowTitle()
                 callback(dialog)
             except Exception:
                 failed.append(traceback.format_exc())
@@ -93,6 +97,7 @@ def exercise(base):
     def browse(d):
         search, items = d.findChild(QLineEdit), d.findChild(QListWidget)
         search.setFocus()
+        assert search.hasFocus(), app.focusWidget()
         assert items.count() == 4 and items.currentItem().text() == b.name
         QTest.keyClick(search, Qt.Key.Key_Down)
         assert items.currentItem().text() == a.name
