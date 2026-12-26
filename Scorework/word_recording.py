@@ -11,11 +11,14 @@ from pathlib import Path
 import numpy as np
 from scipy import signal, ndimage, special
 
+import model_store
+import model_audio
 import singing
 import word_context
 import word_edits as we
 import word_melody
 import word_phones
+import word_fit
 import word_samples as ws
 from word_voice import RATE, envelope, rms, smoothstep, compress, roughness
 
@@ -90,52 +93,112 @@ def check_phones(seq):
 
 
 @lru_cache(maxsize=1)
-def model(location):
+def model(location, version):
     return singing.onnx(location / "model.int8.onnx"), {
         v: k for k, v in json.loads((location / "vocab.json").read_text()).items()
     }
 
 
-def events(assets, x):
+def events(assets, x, *, shift=0, combine=False, margin=0):
     """Local English sound peaks, in seconds from the start of the clip."""
     root = Path(assets) / "WordPhones"
-    if not (root / "model.int8.onnx").is_file():
+    if not model_store.ready(Path(assets).parent.parent, "phones"):
         return []
-    net, vocab = model(root)
-    track = x.mean(axis=1)
-    if rms(track) < 0.2 * rms(x):
-        track = x[:, 0]
-    wave = np.pad(signal.resample_poly(track, 160, 441), (3200, 3200))
+    net, vocab = model(root, model_store.fingerprint(root.parents[2], "phones"))
+    track = model_audio.mono(x)
+    padding = 3200 + margin
+    wave = np.pad(signal.resample_poly(track, 160, 441), (padding + shift, padding - shift))
     wave = (wave - wave.mean()) / (wave.std() + 1.0e-7)
     pred = net.run(None, {net.get_inputs()[0].name: wave[None].astype("f")})[0][0]
-    ids = pred.argmax(-1)
-    prob = special.softmax(pred, axis=-1)
-    return [
-        (max(0.0, 0.020 * i - 0.20), vocab.get(int(k), ""), float(prob[i, k]))
-        for i, k in enumerate(ids)
-        if k not in (0, 123, 124) and (not i or ids[i - 1] != k) and prob[i, k] > 0.14
-    ]
+    return sound_peaks(special.softmax(pred, axis=-1), vocab, shift + margin, combine=combine)
 
 
-def heard(assets, x):
-    """Suggested sounds remain editable before saving."""
-    return clean_phone([p for t, p, c in events(assets, x) if c > 0.29])
+def _combine_variants(prob, vocab, ids, strengths):
+    """Pool only stress and allophone variants of the same sound.
 
-
-@lru_cache(maxsize=1)
-def dictionary(file):
-    data = {}
-    for line in file.read_text().splitlines():
-        bits = line.strip().split()
-        if len(bits) < 2:
+    Keep the strongest emitted label for stress. A blank, a different
+    vowel or a special token still wins if its probability is higher.
+    """
+    labels = ids.copy()
+    families = {}
+    for i, token in vocab.items():
+        name = token.rstrip("*")
+        vowel = name.rstrip("012")
+        if vowel in word_phones.VOWELS:
+            name = vowel
+        if name in word_phones.VOWELS or name in word_phones.CONS:
+            families.setdefault(name, []).append(i)
+    for columns in families.values():
+        if len(columns) < 2:
             continue
-        word = bits[0].split("(")[0].casefold()
-        phones = bits[1:]
-        if "#" in phones:
-            phones = phones[: phones.index("#")]
-        if phones and all(p in word_phones.VALID for p in phones):
-            data.setdefault(word, []).append(phones)
-    return data
+        scores = prob[:, columns]
+        total = scores.sum(axis=1)
+        active = total > strengths
+        ids[active] = columns[0]
+        labels[active] = np.asarray(columns)[scores[active].argmax(axis=1)]
+        strengths[active] = total[active]
+    return labels
+
+
+def sound_peaks(prob, vocab, shift=0, *, combine=False):
+    """Keep one point per CTC run, with its first time and strongest evidence."""
+    if not len(prob):
+        return []
+    ids = prob.argmax(-1)
+    strengths = prob[np.arange(len(ids)), ids]
+    labels = _combine_variants(prob, vocab, ids, strengths) if combine else ids
+    runs = np.r_[0, np.flatnonzero(np.diff(ids)) + 1, len(ids)]
+    answer = []
+    for a, b in zip(runs, runs[1:]):
+        best = a + int(strengths[a:b].argmax())
+        token = vocab.get(int(labels[best]), "")
+        if not token.strip() or "<" in token or "[" in token:
+            continue
+        confidence = float(strengths[best])
+        if confidence > 0.14:
+            time = (320 * int(a) - 3200 - shift) / 16000
+            answer.append((max(0.0, time), token, confidence))
+    return answer
+
+
+def heard(assets, x, options=()):
+    """Recheck a short ambiguous word on either side of the 20 ms frame grid."""
+    combine = bool(options) and len(x) <= 2 * RATE
+
+    def decode_at(shift, margin=0):
+        seq = events(assets, x, shift=shift, combine=combine, margin=margin)
+        return clean_phone([p for _, p, c in seq if c > (.27 if combine else .29)])
+
+    first = decode_at(0)
+    if not options or first in options or len(x) > 2 * RATE:
+        return first
+    # Change padding by 9 ms, never the sound or playback speed. Let the
+    # independent readings agree. Don't fill in a missing sound from the lexicon.
+    candidates = [s for s in (first, decode_at(-144), decode_at(144)) if s]
+    if len(candidates) < 2:
+        return first
+    if not first and candidates[0] != candidates[1]:
+        return []
+
+    def disagreement(s):
+        return sum(distance(s, t) / max(len(s), len(t)) for t in candidates)
+
+    best = min(candidates, key=disagreement)
+    if best in options or all(s == best for s in candidates):
+        return best
+    # A tightly trimmed recording can change the reader's first or last
+    # sound. Try 120 ms more silence on each side, still within this
+    # selection. Choose an actual reading, never splice phones or add one
+    # from the proposed lyric. All five passes count equally.
+    candidates.extend(s for s in (decode_at(-144, 1920), decode_at(144, 1920)) if s)
+    return min(candidates, key=disagreement)
+
+
+def options_for(assets, word):
+    if len(we.TOKEN.findall(word)) != 1:
+        return []
+    lex = word_fit.dictionary(Path(assets) / "cmudict.dict")
+    return list(word_phones.readings(we.clean(word), lex))
 
 
 def distance(x, y):
@@ -183,7 +246,7 @@ def focus(assets, x, word):
         or not (Path(assets) / "WordPhones/model.int8.onnx").is_file()
     ):
         return default
-    options = dictionary(Path(assets) / "cmudict.dict").get(we.clean(word), [])
+    options = options_for(assets, word)
     options = [q for q in options if 2 <= len(q) <= 18]
     if not options:
         return default
@@ -256,9 +319,8 @@ def focus(assets, x, word):
 
 
 def analyze(assets, x, word):
-    found = heard(assets, x)
-    pool = dictionary(Path(assets) / "cmudict.dict")
-    options = pool.get(we.clean(word), []) if len(we.TOKEN.findall(word)) == 1 else []
+    options = options_for(assets, word)
+    found = heard(assets, x, options)
     # Prefer a close *valid* variant, especially for soft consonants.
     # No phoneme substitutions are inferred for a phrase or a scream.
     expected = (
@@ -270,6 +332,7 @@ def analyze(assets, x, word):
     )
     return dict(
         heard=found,
+        check_ending=check_ending(options, found),
         standard=expected,
         ambiguous=bool(found and expected and found != expected),
         peak=round(float(abs(x).max()), 5),
@@ -366,13 +429,14 @@ def warp(x, n, relative):
     jitter = min(step // 2, round(0.005 * RATE))
     out = np.zeros((n, 2), dtype="f")
     out[:width] = x[:width]
-    mono = x.mean(axis=1)
+    mono, side = model_audio.fold(x)
     prev = 0
     count = int(np.ceil((n - width) / step))
     for j in range(1, count + 1):
         off = round((n - width) * j / count)
         overlap = prev + width - off
-        ref = out[off : off + overlap].mean(1)
+        part = out[off : off + overlap]
+        ref = (part[:, 0] - part[:, 1]) * 0.5 if side else part.mean(1)
         at = j / count
         where = at + np.interp(at, np.linspace(0, 1, len(relative)), relative)
         goal = round((size - width) * np.clip(where, 0, 1))
@@ -514,7 +578,7 @@ def retune(tracker, x, reference, *, song=False):
     """Fit the pitched part of an insert to the isolated melody where reliable."""
 
     def notes(v):
-        mono = v.mean(1)
+        mono = model_audio.mono(v)
         return word_melody.dominant(mono, word_context._notes(tracker, mono))
 
     dest = notes(reference)
@@ -596,7 +660,7 @@ class Recording:
             data["held_vowel"] = True
         else:
             x = stretch(self.audio, len(reference), self.style)
-        if self.style != "scream" and roughness(x.mean(1)) < 0.69:
+        if self.style != "scream" and roughness(model_audio.mono(x)) < 0.69:
             x, check = retune(
                 tracker,
                 x,

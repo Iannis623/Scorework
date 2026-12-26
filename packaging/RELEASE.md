@@ -1,18 +1,17 @@
-Scorework @VERSION@ keeps your lyrics in sync with the lead sheet and makes busy band arrangements easier to read.
+Scorework @VERSION@ lets you change how a word is sung while keeping its spelling on the sheet.
 
-- Choose Edit vocals → Save lyrics to update the words on editable lead sheets. Your note edits and the original PDF stay intact.
-- On the band sheet, choose Essentials for fewer notes, pick the instruments you want or click a purple bar number for full detail. Playback keeps the complete arrangement.
-- Right-click a bar number to loop a passage, save a WAV clip or export just those bars to PDF and MusicXML.
-- Press Ctrl+F to find repeated words, undo choices in Match lyrics, move several lines together or import and export SRT and WebVTT subtitles.
-- In Edit vocals → Pronunciation, swap two words, reuse a recording or let Auto sing a change. Preview the word with the surrounding music to check the timing and blend.
-- Drag the waveform to seek, press Ctrl+G to jump to a time or choose Locate original to reconnect a moved file.
-- Open Models and tick On disk to see pack sizes, remove unused models or move them aside for later.
+- In Edit vocals → Pronunciation, select a word and choose Hear spoken example. Pick another dictionary reading, try Sing as… or compare a recording with the dictionary.
+- Open Lyrics and choose Held words to find long vowels. Scorework can estimate sustained screams and short guttural grunts from an isolated vocal and carry their delivery into an edit.
+- Under Timing and preview → Voice and mix settings, try Clear consonants for a buried word or Hold last syllable for a long note. Compare clip plays the result with or without the band.
+- Choose Check clip → Readings… to see what Whisper heard in the mix, the vocal line and the word alone. Compare with Qwen3 adds an optional second opinion.
+- Open Models → This computer → Verify installed models to check all installed packs offline. Repair… backs up damaged files before replacing them.
+- Vocal previews use less memory and reuse more checks when you revisit an edit.
 
 To update, open Help → Check for updates…, download the installer and choose Install and restart. Your projects, settings and installed models stay in place.
 
 <!-- downloads -->
 
-[Lyrics on the sheet](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#lyrics-on-the-sheet) · [Band arrangements](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#change-the-generated-band) · [Edit vocals](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#change-a-sung-word) · [Manage models](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#free-space-or-keep-a-model-for-later) · [Report a problem](https://github.com/Iannis623/Scorework/issues)
+[Pronunciation](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#change-a-pronunciation-without-changing-the-lyric) · [Held words](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#find-a-held-word) · [Edit vocals](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#change-a-sung-word) · [Manage models](https://github.com/Iannis623/Scorework/blob/v@VERSION@/Scorework/Guide.md#when-a-tool-needs-more-models) · [Report a problem](https://github.com/Iannis623/Scorework/issues)
 
 ## Install
 

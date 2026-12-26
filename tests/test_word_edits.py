@@ -187,6 +187,34 @@ def test_audio(folder):
     wave = np.pad(g, (15 * 512, 15 * 512))
     phones = ["m", "uw", "n"]
     guide = vv.word_crop(wave, b - a, phones)
+    # A trailing plosive in the singer's padding belongs in the fixed cut.
+    end = 15 * 512 + len(g)
+    sharp = wave.copy()
+    t_tail = np.arange(900) / sr
+    sharp[end + 650:end + 1550] = .15 * np.hanning(900) * np.sin(2 * np.pi * 7440 * t_tail)
+    assert not vv.final_stop(wave, end, len(g), ["ae", "t"])
+    assert not vv.final_stop(sharp, end, len(g), phones)
+    assert 1550 <= vv.final_stop(sharp, end, len(g), ["ae", "t"]) <= .135 * len(g)
+    stop = vv.word_crop(sharp, len(g), ["ae", "t"])
+    assert len(stop) == len(g) and np.max(np.abs(np.diff(stop[-4300:]))) > .075
+    assert np.max(np.abs(np.diff(guide[-4300:]))) < .02
+    assert np.isfinite(vv.fit_fast_word(sharp, len(g), len(g) // 2, ["ae", "t"])).all()
+
+    v = x[a:b].copy()
+    bed = np.ones_like(v) * .15
+    active = np.ones(len(v))
+    active[:150] = active[-150:] = 0
+    shape = wm.word_texture.articulation
+    assert np.array_equal(v, shape(v, bed, phones, active))
+    assert np.array_equal(v, shape(v, np.zeros_like(v), ["d", "eh", "th"], active))
+    altered = shape(v, bed, ["d", "eh", "th"], active)
+    assert np.max(abs(altered - v)) > .001 and np.array_equal(altered[active == 0], v[active == 0])
+    assert np.allclose(v[:, 0] - v[:, 1], altered[:, 0] - altered[:, 1], atol=1e-6)
+    assert abs(vv.rms(altered) - vv.rms(v)) < .004
+    clear = wm.word_texture.clear_lead(v, guide, bed, ["d", "eh", "th"])
+    assert clear.shape == v.shape and np.isfinite(clear).all()
+    assert .9 <= vv.rms(clear) / vv.rms(v) <= 1.15
+    assert np.all(bed == .15)
     y, mask = vv.splice(x, guide, phones, a, b)
     assert np.array_equal(x[:a], y[:a]) and np.array_equal(x[b:], y[b:])
     assert vv.rms(x[a:b] - y[a:b]) > 0.008 and np.all(np.isfinite(y))

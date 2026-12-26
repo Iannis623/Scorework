@@ -6,6 +6,7 @@ letter model to resolve conflicts. Reviewed lyrics never enter this pass.
 """
 
 from collections import Counter
+from itertools import groupby
 import difflib
 import re
 import numpy as np
@@ -36,6 +37,98 @@ def likelihood(probs, words):
     if not np.isfinite(best) or best < -1.0e4:
         return None
     return float(best + 2.1 * len(chars))
+
+
+class TakeLetters:
+    """Break close ties between missed takes using a different local model.
+
+    Decode the edited syllable without a keyword, prompt or surrounding
+    transcript. A spelling match can guide selection, never turn a failed
+    check in the mix into a pass. Load lazily and only once per job.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.net = None
+        self.unavailable = False
+
+    def read(self, cut, audio):
+        import torch
+        import word_review
+
+        lo, _, tracks = audio
+        a, b = [round(t * word_review.RATE) - lo for t in we.audible_span(cut)]
+        if a < -1 or b > len(tracks[0]) + 1:
+            return ""
+        spot = slice(max(0, a), b)
+        word = word_review.waveform(sum(track[spot] for track in tracks[1:]))
+        strength = word.std()
+        if strength < .0001 or not np.isfinite(strength):
+            return ""
+        wave = np.pad(word * (.12 / strength), (3200, 3200)).astype("f")
+        if self.net is None:
+            self.net = align_words.letter_model(self.path)
+        with torch.inference_mode():
+            ids = self.net(torch.from_numpy(wave)[None])[0][0].argmax(1).tolist()
+        letters = "".join(align_words.LABELS[i] for i, _ in groupby(ids) if i)
+        return letters.strip("|").lower()
+
+    @staticmethod
+    def close(previous, trial):
+        # Protect words already heard, especially the vocal in context.
+        heard = trial.get("recognized", {})
+        if any(ok and not heard.get(k) for k, ok in previous["recognized"].items()):
+            return False
+        if (trial.get("voice_fit") or 0.) < max(.90, previous["voice_fit"] - .05):
+            return False
+        if trial.get("syllable_gap", {}).get("early_or_late"):
+            return False
+        flow = previous.get("flow", {}).get("mean_absolute_db", .5)
+        if trial.get("flow", {}).get("mean_absolute_db", 1.) > min(.65, flow + .18):
+            return False
+        melody = previous.get("melody_check")
+        if melody and (trial.get("melody_check") or {}).get("median", 99) > max(.85, melody["median"] + .18):
+            return False
+        before = previous.get("delivery")
+        return not before or (trial.get("delivery") or {}).get("timing_ms", 999) <= before["timing_ms"] + 10
+
+    def choose(self, ranked, best):
+        score, leader, sound = best
+        if self.unavailable or len(ranked) < 2:
+            return best
+        heard = leader.get("recognized", {})
+        if (
+            heard.get("mix") is not False or (heard.get("vocal") and heard.get("alone"))
+            or not leader.get("voice_fit") or leader.get("delivery_used")
+            or leader.get("sample_info") or leader.get("pronounce")
+            or leader.get("pitch_steps") or leader.get("sung_span")
+            or not .37 <= leader["end"] - leader["start"] <= 1.8
+            or we.voicing(leader) != "auto" or we.guide(leader) != "auto"
+            or we.take_number(leader) != 1
+        ):
+            return best
+        words = we.TOKEN.findall(leader["new"])
+        if len(words) != 1 or not re.fullmatch("[a-zA-Z]{3,15}", words[0]):
+            return best
+        target = words[0].lower()
+        rivals = sorted(
+            (row for row in ranked if row[1] is not leader and score - row[0] <= .085
+             and self.close(leader, row[1])),
+            key=lambda row: row[0], reverse=True,
+        )
+        if not rivals:
+            return best
+        try:
+            if self.read(leader, sound) != target:
+                for row in rivals[:3]:
+                    if self.read(row[1], row[2]) == target:
+                        row[1]["letter_choice"] = True
+                        return row
+        except (RuntimeError, ValueError, ImportError, OSError, MemoryError):
+            # Insufficient memory or an unavailable optional reader must
+            # never prevent rendering the already synthesized word.
+            self.unavailable = True
+        return best
 
 
 def candidates(words, sections, probs):

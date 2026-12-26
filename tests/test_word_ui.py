@@ -382,13 +382,24 @@ def exercise(base, ui):
                 and dlg.guide.findData("ensemble") >= 0
                 and dlg.guide.findData("octaves") >= 0
             )
+            dlg.guide.setCurrentIndex(dlg.guide.findData("hold"))
+            dlg.check_fit()
+            assert dlg.read_cuts()[0]["guide"] == "hold"
+            assert "syllable" in dlg.fit_label.text().lower()
             dlg.guide.setCurrentIndex(dlg.guide.findData("word"))
             chosen_guides[0] = "word"
         assert dlg.guides == chosen_guides
         dlg.take.setCurrentIndex(2)
         assert dlg.takes == [3, 1]
         assert dlg.blend.currentData() == "auto"
+        assert dlg.blend.findData("grunt") >= 0 and dlg.blend.findData("scream") >= 0
+        dlg.blend.setCurrentIndex(dlg.blend.findData("scream"))
+        dlg.check_fit()
+        assert "Sustained scream" in dlg.fit_label.text()
+        assert dlg.read_cuts()[0]["voicing"] == "scream"
         dlg.blend.setCurrentIndex(dlg.blend.findData("harmony"))
+        dlg.check_fit()
+        assert "scream" not in dlg.fit_label.text()
         assert dlg.blends == ["harmony", "auto"]
         assert dlg.try_mix in dlg.more_clips.menu().actions()
         dlg.try_mix.trigger()

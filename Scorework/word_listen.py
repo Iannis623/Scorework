@@ -12,6 +12,11 @@ import re
 import sys
 import tempfile
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import model_store
+
 MODEL = "Qwen3-ASR-1.7B-hf"
 VERSION = "isolated-en-v3"
 WORD = re.compile(r"[a-zA-Z]+(?:['’][a-zA-Z]+)*")
@@ -44,24 +49,13 @@ def without_loop(text, seconds):
 
 
 def available(app):
-    home = Path(app) / "models/performance" / MODEL
-    return all(
-        (home / piece).is_file()
-        for piece in (
-            "installed.json",
-            "model/model.safetensors",
-            "model/config.json",
-            "model/tokenizer.json",
-            "packages/transformers/models/qwen3_asr/processing_qwen3_asr.py",
-            "packages/tokenizers/__init__.py",
-        )
-    )
+    return model_store.ready(Path(app), "reader")
 
 
 def cache_file(voice, app, backend="auto"):
     # The CPU and Vulkan decoders can disagree on identical audio. Keep Auto
     # separate too, as its result may have come from either implementation.
-    keys = [VERSION, backend]
+    keys = [VERSION, backend, reader_stamp(app, backend)]
     for name in (
         Path(voice),
         Path(app) / "models/performance" / MODEL / "installed.json",
@@ -70,6 +64,13 @@ def cache_file(voice, app, backend="auto"):
         keys.extend([stat.st_size, stat.st_mtime_ns, stat.st_dev, stat.st_ino])
     tag = hashlib.sha256(json.dumps(keys).encode()).hexdigest()[:20]
     return Path(voice).parent / ".lyric-checks" / ("Qwen3-" + tag + ".json")
+
+
+def reader_stamp(app, backend):
+    packs = ["reader"]
+    if backend != "cpu":
+        packs.append("song")
+    return model_store.fingerprint(Path(app), *packs)
 
 
 def load(voice, app, backend="auto"):
@@ -239,6 +240,58 @@ class Reader:
             new = ids[:, inputs["input_ids"].shape[1] :]
             text = self.proc.decode(new, return_format="transcription_only")[0]
         return " ".join(text.split()).strip()
+
+
+def read_clips(app, clips, backend="auto"):
+    """Unprompted, independent reading of a short edit in a fresh worker.
+
+    These are the rendered clips, never the isolated reference or a text
+    hint. Keep silent slots in place and load the decoder only once.
+    """
+    import numpy as np
+    import gpu_audio
+    import word_review
+
+    if backend not in ("auto", "cpu", "vulkan"):
+        raise ValueError("Choose Auto, GPU or CPU.")
+    if not available(app):
+        raise ValueError("Install or repair the Qwen3 lyric reader in Models.")
+    if not 1 <= len(clips) <= 8:
+        raise ValueError("Choose one to six words to check.")
+    waves, positions = [], []
+    output = [""] * len(clips)
+    for i, clip in enumerate(clips):
+        if (clip.ndim != 2 or clip.shape[1] != 2 or not 0 < len(clip) <= 38 * 44100
+                or not np.isfinite(clip).all()):
+            raise ValueError("Use a short stereo preview.")
+        row = word_review.waveform(clip)
+        if len(row) < 1000 or row.std() < .0001:
+            continue
+        scale = min(.88 / np.max(abs(row)), .134 / row.std())
+        waves.append(np.pad((row * scale).astype("float32"), (2400, 3520)))
+        positions.append(i)
+    if not waves:
+        return output, "silent"
+    gpu = None
+    if backend != "cpu" and model_store.ready(Path(app), "song"):
+        gpu = gpu_audio.device(app, backend)
+    if backend == "vulkan" and gpu is None:
+        raise ValueError("The GPU reader is unavailable. Check Song lead sheets or choose Auto or CPU.")
+    if gpu is not None:
+        try:
+            decoder = gpu_audio.Reader(app, gpu)
+            decoder.prepare(waves)
+            texts = [decoder.read(wave) for wave in waves]
+        except (RuntimeError, ValueError, OSError) as exc:
+            if backend == "vulkan":
+                raise ValueError("The GPU could not read this clip. Try Auto or CPU.") from exc
+            gpu = None
+    if gpu is None:
+        decoder = Reader(app)
+        texts = [decoder.read(wave) for wave in waves]
+    for i, text in zip(positions, texts):
+        output[i] = text.strip()
+    return output, "vulkan" if gpu is not None else "cpu"
 
 
 def transcribe(voice, app, notify, backend="auto", *, windows=None):

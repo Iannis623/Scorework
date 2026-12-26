@@ -14,6 +14,7 @@ import numpy as np
 
 import align_words
 import lyric_rhythm
+import model_store
 
 RATE = 50  # letter frames per second
 FAR = -1.0e9
@@ -493,9 +494,12 @@ def read(voice, source, app, double_check, tell, warnings, backend, *, retry_sou
     import word_listen
 
     turbo = app / "models/large-v3-turbo.pt"
-    primary = turbo if double_check and turbo.is_file() else app / "models/medium.en.pt"
+    use_turbo = double_check and model_store.ready(app, "turbo")
+    if double_check and not use_turbo and turbo.is_file():
+        warnings.append("Skipped damaged Whisper Turbo files. Check the pack in Models.")
+    primary = turbo if use_turbo else app / "models/medium.en.pt"
     reader = double_check and word_listen.available(app)
-    share = 0.4 if reader else 0.35 if double_check and turbo.is_file() else 0.95
+    share = 0.4 if reader else 0.35 if use_turbo else 0.95
 
     def progress(i, n):
         tell(share * i / n, f"Whisper  ·  English vocals {i + 1} of {n}")
@@ -545,7 +549,7 @@ def read(voice, source, app, double_check, tell, warnings, backend, *, retry_sou
                     return filtered
         except Exception as exc:
             warnings.append("Skipped the Qwen3 lyric reader. " + str(exc))
-    if words and double_check and not failed_turbo:
+    if words and use_turbo and not failed_turbo:
         try:
             import second_pass
 

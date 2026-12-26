@@ -11,7 +11,7 @@ import wave
 os.environ.update(QT_QPA_PLATFORM="offscreen", SDL_AUDIODRIVER="dummy")
 from PyQt6.QtCore import Qt, QProcess, QTimer
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QFileDialog
+from PyQt6.QtWidgets import QApplication, QFileDialog, QPushButton, QLabel
 
 root = Path(__file__).resolve().parents[1]
 src = root / ("app" if (root / "app").exists() else "Scorework")
@@ -103,6 +103,62 @@ def check(data, style=""):
         assert not panel.audit_clock.timer.isActive() and panel.audit_clock.isHidden()
         assert "audit" in data and data["audit"]["band"], panel.result.text()
         assert panel.audit.text() == "Checked"
+        # The second reader is optional. Its audio must be the same as the
+        # first reader's and its result cannot alter the first transcript.
+        with tempfile.TemporaryDirectory() as name:
+            worker = Path(name) / "check.py"
+            worker.write_text(
+                'import sys,json,time\n'
+                'd=json.load(sys.stdin)\n'
+                'assert d["reader"]=="qwen" and d["voice"] and d["mix"]\n'
+                'time.sleep(.12)\n'
+                'print(json.dumps(dict(backend="cpu",readings=dict(alone="bright"),'
+                'recognized=dict(alone=True))))\n'
+            )
+            previous, original = panel.audit_worker, data["audit"]
+            panel.audit_worker = str(worker)
+            data["audit"] = dict(original, readings=dict(alone="bride"),
+                                 listening_frames=[0, RATE * 3, RATE, RATE * 2],
+                                 recognized=dict(alone=False))
+            initial = panel.timeline.current
+
+            def compare(report, title):
+                assert title == "Lyric checks"
+                report.show()
+                controls = {b.text(): b for b in report.findChildren(QPushButton)}
+                compare = controls["Compare with Qwen3"]
+                with patch("setup_dialog.require", return_value=False) as asked:
+                    compare.click()
+                    assert asked.called and "reader" in asked.call_args.args[-1]
+                    assert compare.text() == "Compare with Qwen3"
+                compare.click()
+                assert compare.text() == "Stop comparison"
+                compare.click()
+                assert compare.text() == "Compare with Qwen3" and "qwen" not in data["audit"]
+                compare.click()
+                wait(lambda: "qwen" in data["audit"])
+                assert data["audit"]["readings"]["alone"] == "bride"
+                labels = [field.text() for field in report.findChildren(QLabel)]
+                assert "bright" in labels and "bride" in labels
+                assert compare.isHidden()
+                controls["Word alone"].click()
+                wait(lambda: panel.playing and 1 <= panel.timeline.current < 2)
+                controls["Edited mix"].click()
+                wait(lambda: panel.playing and panel.timeline.current < 1)
+                assert not controls["Word alone"].isChecked()
+                controls["Edited mix"].click()
+                wait(lambda: not panel.playing and abs(panel.timeline.current - initial) < .02)
+                controls["Edited vocals"].click()
+                wait(lambda: panel.playing)
+                report.accept()
+
+            with patch.object(studio_ui, "present", side_effect=compare):
+                panel.show_readings(data)
+            wait(lambda: not panel.playing and abs(panel.timeline.current - initial) < .02)
+            assert panel.selected == "B" and not panel.vocals.isChecked()
+            assert "Whisper   ·   Review word alone" in panel.result.text()
+            assert "Qwen3   ·   Heard in word alone" in panel.result.text()
+            panel.audit_worker, data["audit"] = previous, original
         panel.reject()
         second = fixture()
         second["check"] = dict(voice_fit=0.923, recognized=dict(mix=True, alone=False))

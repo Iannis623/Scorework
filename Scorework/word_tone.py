@@ -11,6 +11,7 @@ import math
 import numpy as np
 from scipy import signal
 from singing import RATE
+import model_audio
 
 
 def bands(freq, count):
@@ -67,7 +68,7 @@ def match(
     solver = torch.optim.Adam([ctrl], lr=0.16)
 
     def mono(x):
-        return torch.from_numpy(signal.resample_poly(x.mean(1).astype("f"), 160, 441))
+        return torch.from_numpy(signal.resample_poly(model_audio.mono(x).astype("f"), 160, 441))
 
     def compare(x):
         if x.ndim == 1:
@@ -76,7 +77,8 @@ def match(
         return F.normalize(net(scaled).embeddings)
 
     ref = mono(original[left:stop])
-    raw = mono(dry)
+    signal_in, side_input = model_audio.fold(dry)
+    raw = torch.from_numpy(signal.resample_poly(signal_in, 160, 441))
     # 16 kHz windowed-sinc resampling, with a differentiable audio path.
     index = torch.arange(len(ref)).double() * 441 / 160
     ids = torch.floor(index).long()[:, None] + torch.arange(-29, 30)[None, :]
@@ -157,7 +159,10 @@ def match(
         )
         wet = wet * (1.0 + 0.88 * (level - 1.0))[:, None]
         wet = samples + guard[:, None] * (wet - samples)
-        x = (wet.mean(1)[ids] * filt).sum(1)
+        # Keep the differentiable analysis path on the same channel as
+        # the initial comparison. The EQ itself still acts on both channels.
+        signal_in = (wet[:, 0] - wet[:, 1]) * 0.5 if side_input else wet.mean(1)
+        x = (signal_in[ids] * filt).sum(1)
         same = (compare(x) * target).sum()
         if not math.isfinite(same.item()):
             return dry, {}

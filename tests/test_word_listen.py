@@ -163,9 +163,46 @@ def test_cached(root):
             assert wl.load(other / "vocals.flac", root) is None
 
 
+def test_clip_reader():
+    import gpu_audio
+
+    wave = np.tile(np.sin(.08 * np.arange(24000))[:, None], (1, 2)).astype("f")
+    clips = [wave, np.zeros_like(wave), .15 * wave]
+    with patch.object(wl, "available", return_value=True), \
+            patch.object(wl.model_store, "ready", return_value=True), \
+            patch.object(gpu_audio, "device", return_value={"index": 1}) as gpu, \
+            patch.object(gpu_audio, "Reader") as fast, patch.object(wl, "Reader") as cpu:
+        fast.return_value.read.side_effect = ["one", "two"]
+        cpu.return_value.read.return_value = "cpu"
+        assert wl.read_clips(base, clips) == (["one", "", "two"], "vulkan")
+        (waves,) = fast.return_value.prepare.call_args.args
+        assert len(waves) == 2 and max(np.max(abs(x)) for x in waves) < .89
+        assert not cpu.called
+        fast.return_value.prepare.side_effect = RuntimeError("offline")
+        assert wl.read_clips(base, clips) == (["cpu", "", "cpu"], "cpu")
+        try:
+            wl.read_clips(base, clips, "vulkan")
+        except ValueError as exc:
+            assert "GPU" in str(exc)
+        else:
+            raise AssertionError("A forced GPU run must explain failure.")
+        gpu.reset_mock()
+        assert wl.read_clips(base, clips, "cpu")[1] == "cpu" and not gpu.called
+        assert wl.read_clips(base, [clips[1]]) == ([""], "silent")
+        assert not gpu.called
+    with patch.object(wl, "available", return_value=False):
+        try:
+            wl.read_clips(base, clips)
+        except ValueError as exc:
+            assert "Models" in str(exc)
+        else:
+            raise AssertionError("Missing or damaged weights cannot run.")
+
+
 if __name__ == "__main__":
     test_bounds()
     test_retry()
+    test_clip_reader()
     with tempfile.TemporaryDirectory() as name:
         test_cached(Path(name))
     print(

@@ -2,8 +2,8 @@
 
 The spelling stays in the user's lyrics and in any note linked to the word.
 Only the singer sees the temporary dictionary entry. Optional eSpeak NG
-does text-to-phoneme conversion in a short, isolated local helper process.
-No eSpeak speech samples are generated, played or mixed.
+reads spellings and can play a short spoken example in the editor.
+Only the phonemes go to the singers. No preview audio enters a song.
 """
 
 from functools import lru_cache
@@ -176,6 +176,25 @@ def local_read(lang, tokens):
         isinstance(w, str) and len(w) <= 56 and we.TOKEN.fullmatch(w) for w in tokens
     ):
         raise ValueError("Use simple words or a short spelling in Sing as.")
+    lib, _ = local_voice(lang)
+    read = lib.espeak_TextToPhonemes
+    read.argtypes = [c.POINTER(c.c_void_p), c.c_int, c.c_int]
+    read.restype = c.c_char_p
+    answers = []
+    for token in tokens:
+        data = c.create_string_buffer(token.encode("utf-8"))
+        cursor = c.cast(data, c.c_void_p)
+        ipa = read(c.byref(cursor), 1, 2 + (ord("|") << 8))
+        if not ipa or cursor.value:
+            raise ValueError("Incomplete pronunciation. Try a shorter spelling.")
+        answers.append(ipa.decode("utf-8"))
+    return answers
+
+
+def local_voice(lang):
+    """Use synchronous output in an isolated helper, never the default speaker."""
+    import ctypes as c
+
     data_path = None
     if sys.platform == "win32":
         import espeakng_loader
@@ -190,22 +209,87 @@ def local_read(lang, tokens):
     voice = lib.espeak_SetVoiceByName
     voice.argtypes = [c.c_char_p]
     voice.restype = c.c_int
-    read = lib.espeak_TextToPhonemes
-    read.argtypes = [c.POINTER(c.c_void_p), c.c_int, c.c_int]
-    read.restype = c.c_char_p
-    # Synchronous callback mode, no playback. DONT_EXIT keeps errors local.
-    local_voice = "en-us" if lang == "en" else lang
-    if init(2, 0, data_path, 0x8000) <= 0 or voice(local_voice.encode("ascii")) != 0:
+    # Synchronous callback mode. DONT_EXIT keeps errors local.
+    name = "en-us" if lang == "en" else lang
+    rate = init(2, 0, data_path, 0x8000)
+    if rate <= 0 or voice(name.encode("ascii")) != 0:
         raise RuntimeError("The local pronunciation language is unavailable.")
-    answers = []
-    for token in tokens:
-        data = c.create_string_buffer(token.encode("utf-8"))
-        cursor = c.cast(data, c.c_void_p)
-        ipa = read(c.byref(cursor), 1, 2 + (ord("|") << 8))
-        if not ipa or cursor.value:
-            raise ValueError("Incomplete pronunciation. Try a shorter spelling.")
-        answers.append(ipa.decode("utf-8"))
-    return answers
+    return lib, rate
+
+
+def preview_phones(cut, dictionary, neighbors=("", "")):
+    """Resolve just this occurrence through the singer's dictionary path."""
+    from collections import ChainMap
+
+    if not isinstance(neighbors, (list, tuple)) or len(neighbors) != 2:
+        raise ValueError("Choose one lyric to hear.")
+    lex = ChainMap({}, dictionary)
+    alias = spelling(cut, lex, {}, neighbors=neighbors)
+    tokens = we.TOKEN.findall(alias or cut.get("pronounce") or cut["new"])
+    if not 1 <= len(tokens) <= 8:
+        raise ValueError("Choose a word or a phrase of up to eight words.")
+    sounds = [word_phones.english(w, lex) for w in tokens]
+    if sum(map(len, sounds)) > 68:
+        raise ValueError("Try a shorter pronunciation.")
+    return sounds
+
+
+def example_text(sounds):
+    """Map only approved English phones. Raw lyric/markup never reaches the synth."""
+    vowels = dict(zip("AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW".split(),
+                      "A: a V O: aU aI E 3: eI I i: oU OI U u:".split()))
+    labels = {"CH": "tS", "DH": "D", "HH": "h", "JH": "dZ", "NG": "N",
+              "SH": "S", "TH": "T", "Y": "j", "ZH": "Z"}
+    values = []
+    for group in sounds:
+        word = []
+        for ph in group:
+            if ph not in word_phones.VALID:
+                raise ValueError("Could not read that sound. Choose a dictionary pronunciation.")
+            if ph in word_phones.CONS:
+                word.append(labels.get(ph, ph.lower()))
+            elif ph in ("AH0", "ER0"):
+                word.append("@" if ph == "AH0" else "3")
+            else:
+                word.append({"1": "'", "2": ",", "0": ""}[ph[-1]] + vowels[ph[:-1]])
+        values.append("".join(word))
+    return "[[" + " ".join(values) + "]]"
+
+
+def spoken_example(sounds):
+    """Return one bounded local speech example to Scorework's own audio player."""
+    import ctypes as c
+
+    text = example_text(sounds).encode("ascii")
+    try:
+        lib, rate = local_voice("en")
+    except (OSError, ImportError, AttributeError, RuntimeError) as exc:
+        library = "the Windows worker" if sys.platform == "win32" else "libespeak-ng1"
+        raise ValueError(f"Spoken previews need {library}. You can still review the sung word.") from exc
+    data = bytearray()
+
+    @c.CFUNCTYPE(c.c_int, c.c_void_p, c.c_int, c.c_void_p)
+    def accept(samples, count, _events):
+        if samples and count > 0:
+            if len(data) + 2 * count > 2 * rate * 8:
+                return 1
+            data.extend(c.string_at(samples, count * 2))
+        return 0
+
+    lib.espeak_SetSynthCallback.argtypes = [type(accept)]
+    lib.espeak_SetSynthCallback.restype = None
+    lib.espeak_SetSynthCallback(accept)
+    synth = lib.espeak_Synth
+    synth.argtypes = [c.c_char_p, c.c_size_t, c.c_uint, c.c_int, c.c_uint, c.c_uint,
+                      c.c_void_p, c.c_void_p]
+    synth.restype = c.c_int
+    try:
+        # UTF-8, phoneme input. No SSML or output devices.
+        if synth(text, len(text) + 1, 0, 1, 0, 0x101, None, None) or not data:
+            raise ValueError("Could not speak that example. Try a shorter spelling.")
+    finally:
+        lib.espeak_Terminate()
+    return data, rate
 
 
 @lru_cache(maxsize=256)
@@ -253,11 +337,28 @@ def english_number(text):
     raise ValueError("Use Sing as to spell out this number.")
 
 
-def spelling(cut, lex, dictionary):
+def _register(seq, lex, dictionary):
+    # Alphabetic keys also pass through the older note singer unmodified.
+    key = "sw" + hashlib.sha256(" ".join(seq).encode()).hexdigest()[:20].translate(
+        str.maketrans("0123456789abcdef", "abcdefghijklmnop")
+    )
+    if key in lex and list(seq) != lex[key]:
+        raise ValueError("The local pronunciation conflicts with an existing word.")
+    lex[key] = list(seq)
+    dictionary[key] = word_phones.unstressed(seq)
+    return key
+
+
+def spelling(cut, lex, dictionary, *, neighbors=("", "")):
     """Return a singer-only alias or None. Never change words shared by two cuts."""
     if cut.get("pitch_only"):
         return None
     language = we.diction(cut)
+    manual = word_phones.manual(cut.get("pronounce", ""))
+    if manual:
+        if language != "en":
+            raise ValueError("Choose English for a dictionary sound, or type the spelling instead.")
+        return _register(manual, lex, dictionary)
     raw = unicodedata.normalize("NFC", cut.get("pronounce") or cut["new"]).replace(
         "’", "'"
     )
@@ -265,13 +366,15 @@ def spelling(cut, lex, dictionary):
     if not tokens or len(tokens) > 128 or any(len(w) > 56 for w in tokens):
         raise ValueError("Enter a short word or phrase in Sing as.")
     if language == "en":
-        if all(re.fullmatch(r"[a-zA-Z']+", w) for w in tokens):
-            return None
-        values = []
-        for word in tokens:
+        # Normalize numbers and accented letters *before* selecting a
+        # reading. One digit in a phrase mustn't disable context elsewhere.
+        words = []
+        dropped = set()
+        for match in we.TOKEN.finditer(raw):
+            word = match.group()
             for chunk in re.findall(r"\d+|[^\d]+", word):
                 if chunk.isdecimal():
-                    values.append(english_number(chunk))
+                    words.extend(english_number(chunk).split())
                     continue
                 roman = chunk.casefold().translate(
                     str.maketrans(
@@ -279,28 +382,32 @@ def spelling(cut, lex, dictionary):
                     )
                 )
                 folded = "".join(
-                    c
-                    for c in unicodedata.normalize("NFKD", roman)
+                    c for c in unicodedata.normalize("NFKD", roman)
                     if not unicodedata.combining(c)
                 )
                 if not re.fullmatch(r"[a-z']+", folded):
                     raise ValueError(
                         "Choose this word's language in Voice and mix settings or type its sound in Sing as using English letters."
                     )
-                values.append(folded)
-        return " ".join(values)
-    keys = []
-    for seq in pronounce(language, tuple(tokens)):
-        # Alphabetic keys also pass through the older note singer unmodified.
-        key = "sw" + hashlib.sha256(" ".join(seq).encode()).hexdigest()[:20].translate(
-            str.maketrans("0123456789abcdef", "abcdefghijklmnop")
-        )
-        if key in lex and list(seq) != lex[key]:
-            raise ValueError("The local pronunciation conflicts with an existing word.")
-        lex[key] = list(seq)
-        dictionary[key] = word_phones.unstressed(seq)
-        keys.append(key)
-    return " ".join(keys)
+                words.append(folded)
+            if words[-1].endswith("in") and raw[match.end():match.end() + 1] == "'":
+                dropped.add(len(words) - 1)
+        if len(words) > 128:
+            raise ValueError("Spell out a shorter phrase in Sing as.")
+        # The guide can sing just one word, losing the context that makes
+        # 'live' or 'lead' unambiguous. Bind the chosen sounds locally.
+        result = words.copy()
+        before, after = neighbors if not cut.get("pronounce") else ("", "")
+        for i, plain in enumerate(words):
+            word = plain + "'" if i in dropped else plain
+            seq = word_phones.resolve(
+                word, lex, words[i - 1] if i else before,
+                words[i + 1] if i + 1 < len(words) else after,
+            )
+            if seq and seq != lex.get(plain):
+                result[i] = _register(seq, lex, dictionary)
+        return " ".join(result) if result != [w.lower() for w in tokens] else None
+    return " ".join(_register(seq, lex, dictionary) for seq in pronounce(language, tuple(tokens)))
 
 
 if __name__ == "__main__":

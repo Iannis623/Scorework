@@ -197,6 +197,10 @@ def run(folder):
             mix="sun moon", vocal="moon", alone="sun"
         )
         assert checks["readings"]["alone"] == "moon"
+        a, b = checks["listening_frames"][:2]
+        assert a == 0 and b == min(len(fresh[0]), 1090 + round(1.18 * RATE))
+        assert checks["listening_frames"][2:] == [590, 1090]
+        assert checks["items"][0]["listening_frames"] == [a, b, 10, 510]
         assert not checks["items"][0]["recognized"]["vocal"]
         assert all(checks["items"][1]["recognized"].values())
         assert checks["recognized"] == checks["items"][1]["recognized"]

@@ -242,12 +242,34 @@ def compress(x, n):
     return y
 
 
-def fit_fast_word(wave, length, count):
+def final_stop(wave, end, count, phones):
+    """Keep a stop burst that landed just after the dry note's end.
+
+    Measure only the generated guide. The splice in the song stays fixed.
+    Shorten the vowel only when the release has audible high frequencies.
+    """
+    if not phones or phones[-1] not in ("p", "t", "k", "b", "d", "g", "ch", "jh"):
+        return 0
+    limit = min(round(.093 * RATE), round(.135 * count))
+    tail = wave[end:end + limit]
+    if len(tail) < 100:
+        return 0
+    # Use a little pre-roll to avoid treating the filter transient as a stop.
+    pre = wave[max(0, end - 1024):end + len(tail)]
+    high = signal.sosfilt(signal.butter(2, 2200, fs=RATE, btype="high", output="sos"), pre)
+    active = np.flatnonzero(envelope(high[-len(tail):], .004) > max(1e-5, .041 * rms(wave)))
+    if not len(active):
+        return 0
+    return min(len(tail), int(active[-1]) + round(.017 * RATE))
+
+
+def fit_fast_word(wave, length, count, phones=None):
     """Preserve the plosive before beat one and the vowel after the last stop."""
     padding = 15 * 512
     pre = min(round(0.087 * RATE), round(0.152 * length))
     lead = max(0, padding - pre)
-    dry = wave[lead : padding + length + 460]
+    release = final_stop(wave, padding + length, length, phones)
+    dry = wave[lead : padding + length + max(460, release)]
     if len(dry) < count or rms(dry) < 1.0e-6:
         raise ValueError("The short word was silent. Try a wider cut.")
     return compress(dry, count)
@@ -302,7 +324,8 @@ def word_crop(wave, count, phones, padding=15 * 512, attack=1.0):
     prerelease = min(
         int(0.134 * count), round(RATE * (0.088 if stop else 0.061) * attack)
     )
-    sustain = min(int(0.12 * count), round(0.091 * RATE)) if sibilant else 0
+    sustain = (min(int(0.12 * count), round(0.091 * RATE)) if sibilant
+               else final_stop(wave, padding + count, count, phones))
     pre = min(prerelease, padding)
     length = count + pre + sustain
     x = wave[padding - pre : padding - pre + length].copy()

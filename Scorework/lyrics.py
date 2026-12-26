@@ -176,7 +176,9 @@ def recognize(path, model_path, progress):
     batches = list(chunks(spans, a))
     if not batches:
         return [], []
-    model = _WhisperReader(whisper.load_model(str(model_path), device="cpu"))
+    import whisper_local
+
+    model = _WhisperReader(whisper_local.load(model_path))
     words = []
     for i, (start, end) in enumerate(batches):
         progress(i, len(batches))

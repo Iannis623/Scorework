@@ -5,10 +5,11 @@ from scipy import signal
 from singing import FPS, RATE
 from word_voice import rms, roughness
 from word_timing import extract
+import model_audio
 
 
 def describe(x):
-    mid = x.mean(1)
+    mid = model_audio.mono(x)
     both = rms(mid)
     side = rms(x[:, 0] - mid)
     n = 1792

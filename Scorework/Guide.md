@@ -34,7 +34,7 @@ Open **Models → This computer → Run checks** to see whether the desktop, aud
 - **Stereo reconstruction** also adds band instruments, CHiAKi and RVC. Use this for a new recording you want to rebuild.
 - **Edit sung words** adds the Studio words singer and voice comparison tools for a saved generated performance. The phrase voice, pronunciation reader and optional speech model are available individually.
 
-**Refresh** checks presence and sizes. **Verify** checks the selected pack against its hashes offline. Check **Help → Licenses** for the project license and third-party credits.
+**Refresh** checks presence and sizes. **Verify** checks the selected pack against its hashes offline. Use **This computer → Verify installed models** for the whole collection. A problem opens the first affected pack. Review it before choosing **Repair…**. Check **Help → Licenses** for the project license and third-party credits.
 
 ### Free space or keep a model for later
 
@@ -50,7 +50,9 @@ Release updates keep removed packs uninstalled. If you remove **Score playback**
 
 You can start with the tool you need. When a model is missing, Scorework shows the relevant packs, sizes and terms. **Install and continue** downloads those files, checks them and returns to the task. Clear **Include optional models** to install only the essentials. If you have those already, **Skip optional models** continues with the available features. **Edit text only** lets you write lyrics before installing a singer. Cancelling leaves the current page open. You can retry a failed download without starting the edit again.
 
-If the prompt says **Check files**, open the affected pack and choose **Verify**. Existing files are protected. If you previously moved a pack aside, use **Restore** in Models to reuse that copy. For a piano recording without DuET, **MIDI only** saves the detected performance. Add **Piano scores** to generate notation.
+If the prompt says **Check files…**, click it to open the affected pack. **Verify** compares installed files with the expected checksums offline. Scorework remembers a failed check even after a restart. Choose **Repair…** to review the download and backup location. Scorework stages and checks replacements before applying them. A pack with its own installer can need a full download. Repair keeps the previous files in `repair-backups` and leaves your projects and other packs in place. Manage standalone SheetSage2 installations in their own folder.
+
+If you previously moved a pack aside, use **Restore** in Models to reuse that copy. For a piano recording without DuET, **MIDI only** saves the detected performance. Add **Piano scores** to generate notation.
 
 ## Choose a workflow
 
@@ -82,6 +84,22 @@ Choose **Song with vocals**. Leave **Audio to transcribe** on **Full mix** for t
 Under the score, click **Lyrics**, find a line and press Enter to hear that passage on the selected track. Choose **Vocals** above the score if stems were saved. The **Lyrics.lrc** file follows the original recording. **Lyrics.txt** holds the words and **Words.json** includes estimated start, end and confidence for each word. To correct the words on the sheet, choose **Edit vocals → Save lyrics**. [How lyrics follow the sheet](#lyrics-on-the-sheet)
 
 The **Original** subfolder keeps the first-pass score, PDF when available, and MIDI. **Song review.json** records detected tempo, alignment, word counts and edits, with beat offsets measured from zero. The lead sheet represents one vocal melody, one instrumental melody and chord symbols. MIDI playback uses synthesized accompaniment. The six isolated audio tracks let you check other parts by ear.
+
+### Find a held word
+
+Open **Lyrics** under the sheet, or press **Ctrl+K** and choose **Listen to lyrics**. With a separate vocal track, Scorework checks for steady sounds lasting about a second or longer. This works for shouted or growled words even when there is no clear musical pitch. The check runs locally and needs no additional model.
+
+1. If Scorework finds holds, turn on **Held words** to see those lines. Type part of a word to narrow the list. Use **F3** and **Shift+F3** to move between matches.
+2. Select a line. The underline and duration identify its longest detected hold. The purple **Cue** marks the lyric timestamp. The green range shows the estimated sound, which can start earlier. Choose **Hear hold** to play the isolated voice. **Play from line** still uses the saved cue and the player’s track.
+3. Drag over the waveform to measure a different range, then choose **Hear range**. With the waveform focused, **Left** and **Right** adjust the end by 0.04 seconds. Hold **Shift** to adjust the start. **Space** plays or stops. **Esc** restores the automatic range.
+
+Scorework listens for a continuous rough vowel or a short, low burst with space on either side. **Auto · Sustained scream** and **Auto · Guttural grunt** are estimates from the isolated vocal. The recording alone cannot confirm a technique such as false cord. A long clean note can show a duration without either label.
+
+Search for *scream* or *grunt* in **Lyrics**. Turn off **Held words** to include short sounds. To add your own description, use the pencil above the waveform. If you measured a range, reset it first. You can add a detail like *False cord* or *Breakdown callout*. **Use auto label** or **Remove label** clears your note. For a line with several holds, the label applies to the longest one. With no measured word it describes the timed line. These personal notes stay on this computer and follow the same moment in identical vocal recordings. Use **Blend** to change how a word sounds.
+
+**Edit vocals** shows the original voice while you work on the words. During playback, **Sheet tools → Show lyrics above the sheet** adds a progress bar for the hold. Select a saved lyric edit in the player to follow its edited vocal in **Lyrics** and above the sheet. Scorework measures the selected take’s own singing track, so the audible duration can change slightly. Without a separate vocal, the saved lyric times still work.
+
+The ranges are estimates. Nearby words, backing voices and echoes can make boundaries unclear. Listening and measuring leave timestamps, sheet notes and audio unchanged. To move a lyric deliberately, choose **Edit vocals → Edit time** and save the lyrics.
 
 ## Reconstruct the original performance
 
@@ -213,7 +231,15 @@ For a short word with extra syllables, choose **Timing and preview → Phrasing 
 
 Phrasing is optional. It can move up to 580 ms of nearby singing on each side, including harmonies. Changes are limited near other edits and the ends of the recording. The instrumental timeline and levels stay fixed. A longer word can still sound crowded. With **Keep prior audio**, a new length requests a fresh performance of that word. Other unchanged takes can still be reused.
 
-Under **Timing and preview → Voice and mix settings → Delivery**, pick **Take 1** through **Take 4** for a different performance of just the selected word. **Other previews → Edited word with music** plays it with the reconstructed instruments. **Other previews → Edited word without music** plays the new vocal and harmonies. Turn off **Include nearby words** to trim either preview. The dialog keeps the four most recent previews in memory. **Stop** cancels a preview. The first pass skips the final equalizer, alternate voicings and speech checks, so the finished take can sound different. This preview uses the unedited performance for the surrounding words. Changing takes on one line leaves the other choices alone. A pitch-only change keeps its earlier singer and has no take selector.
+Under **Timing and preview → Voice and mix settings → Variation**, pick **Take 1** through **Take 4** for a different performance of just the selected word. **Other previews → Edited word with music** plays it with the reconstructed instruments. **Other previews → Edited word without music** plays the new vocal and harmonies. Turn off **Include nearby words** to trim either preview. The dialog keeps the four most recent previews in memory. **Stop** cancels a preview. The first pass skips the final equalizer, alternate voicings and speech checks, so the finished take can sound different. This preview uses the unedited performance for the surrounding words. Changing takes on one line leaves the other choices alone. A pitch-only change keeps its earlier singer and has no take selector.
+
+### Change a pronunciation without changing the lyric
+
+Open **Edit vocals → Pronunciation** and select a single word. **Auto** uses nearby words when it can tell which reading fits, such as *we live here* and *a live show*. Choose **Hear spoken example** to hear the sounds with a local speech voice. This quick example plays without the melody or singer effects.
+
+- Open **Pronunciation source** to choose another dictionary reading. For a name, choose **Sing as…** and type a spelling the singer can pronounce. The lyric, captions and sheet keep your written word.
+- To change just this occurrence, leave the other rows alone. **Use for all matches** applies the choice throughout these lyrics. **Reset to Auto** removes the override.
+- **Keep and review timing** opens the word editor. Choose **Compare clip** to hear the generated singer with the music. For a buried attack, try **Voice and mix settings → Blend → Clear consonants**. This option shapes the new word over the existing band. Listen for both the opening consonant and the release.
 
 ### Assign a recording to a word
 
@@ -230,7 +256,7 @@ Inside **Edit vocals**, choose **Pronunciation** or press **Ctrl+Shift+R** for t
 
 | Choice | What you hear |
 |---|---|
-| **Pronunciation** | The generated singer follows the take’s stress and timing. The example waveform stays out of the mix. **Read English sounds** compares a single word with dictionary pronunciations. If the results disagree, the dictionary is selected. Choose **Use detected** to try the reader’s version, or edit the English ARPAbet codes. **Sing as** takes priority. |
+| **Pronunciation** | The generated singer follows the take’s stress and timing. The example waveform stays out of the mix. **Read English sounds** compares a single word with dictionary pronunciations. If the sounds differ, it rechecks short selections using slightly different frame positions. If those readings disagree, the reader can try extra silence on both sides without moving the trim handles. If the ending is unclear, move the right edge later and try again. If the results disagree, the dictionary is selected. Choose **Use detected** or **Use dictionary** to switch, or edit the English ARPAbet codes. **Hear sounds** speaks the sounds in the box. **Preview** plays your recorded take. **Sing as** takes priority. |
 | **Use voice** | The recording itself, fitted to the destination duration and, where reliable, the melody. Use a clean vocal since any background sound in the selection can carry through. Large stretches can blur the attack or release. |
 
 These are reusable examples. Scorework does not train a new singer or modify model weights. A guide can influence rhythm without getting every sound right. Check short words, breaths, overlapping singers and heavily distorted vocals by ear.
@@ -314,7 +340,8 @@ When changes are close together, **Compare nearby edits** can include up to six 
 **Timing fits** means the estimated syllable count, stress and available time line up. Listen for pronunciation separately. If a reader flags the mix, vocals or word alone, try **Take 2** for this cut, try another guide, or enter a phonetic spelling under **Sing as**. The lyric on the sheet keeps the original spelling you entered.
 
 - **Check clip** runs a second local reader for English words when installed. It listens to the actual clip without the intended lyric as a prompt. In the isolated word it requires the whole answer to match. In a line it looks for all the changed words in order. A repeated word needs a separate occurrence for each edit. Very short words, stylized vowels, heavy effects, shouts and echoes can fool either reader.
-- Choose **Readings…** after the check to see the transcript of the mix, the vocals and the selected word. An extra occurrence may be an unedited lyric, a sung echo or a mistake by the reader. These short transcripts stay in the open review. Check each take separately when comparing B and C.
+- Choose **Readings…** after the check to see the transcript of the mix, the vocals and the selected word. An extra occurrence may be an unedited lyric, a sung echo or a mistake by the reader. These short transcripts stay in the open review. Loop **Edited mix**, **Edited vocals** or **Word alone** to hear the checked interval. Click again to stop. Closing the review returns to the previous position. Check each take separately when comparing B and C.
+- **Compare with Qwen3** asks the optional Lyric reader to listen to the same audio without a text prompt. It uses the model device selected in Settings. Compare both readings by ear. This check leaves the audio, the lyric and the first reader’s scores alone.
 - **Voice on word** compares the isolated singer with just the edited word using WeSpeaker. **With context** adds neighboring singing, where unchanged words can raise the score. Cuts under 370 ms can have no word score. The earlier **EQ fit** uses WavLM, which helped adjust the tone. A high EQ fit can still come with a low independent voice score or an unclear lyric. None of these scores represents a percentage of accuracy.
 - **Backing unchanged** checks that the mix difference is accounted for by the vocal difference within rounding. The accompaniment can sound more distant when a new word masks it. Listen to the full mix as well as the solo.
 - **Vocal timing difference** summarizes when energy builds and fades within the word. Smaller values indicate closer timing. For layered harmonies, the pitch readout counts shared voiced frames within a semitone. It shows separately how many of those frames also match the original octave.
@@ -328,6 +355,8 @@ Scorework keeps recent generated clip changes and measurements in the session’
 For octave harmonies, Scorework can emphasize an upper voice already present in the new held vowels. It rechecks clarity, timing and pitch before accepting the change. The exact octave and the pitch class are reported separately.
 
 When the local phrase singer is installed, **Auto guide** chooses a way to sing each change. **Line guide** sings the surrounding line and keeps just the selected interval. **Word guide** sings the new words in their own time slot. **Pitch guide** sends the isolated pitch curve to the same singer, including small slides and vibrato. It works best on a clear lead and may follow the wrong voice on a duet. **Note guide** follows the notes directly. Try the line first for a held chorus, the word for a fast entrance and the notes for a long line or a missed consonant. During an automatic render, **Check words** can try the other guides if it misses the intended word in the band. An explicitly chosen guide stays selected. **Review edits** shows which guide sang each word.
+
+For a long note, try **Timing and preview → Voice and mix settings → Guide → Hold last syllable**. The note singer shortens long lead-in syllables so the last vowel can carry the note, as in *re-TURN*. The word still ends on the same beat. Short syllables and one-syllable words keep their normal timing. Choose **Note guide** to compare without changing the singer or variation.
 
 When a short English word gets lost in the band, **Auto guide** can try one more delivery. It checks the mix, the vocal line and the word alone, then compares singer tone, timing, pitch and level. The check can take extra time. You can still choose a guide, a specific alternate take or a recording yourself.
 
@@ -343,7 +372,11 @@ For a large, stable pitch drop in a clear voice, Scorework can adjust individual
 
 On a multi-syllable word, the pitch guide can correct a single off-key syllable. It checks for a strong pair of harmonics before following a quieter singer into a different register. With **Check words** on, clear solo lines also show the number of voiced frames within a semitone in **Review edits**. Each frame spans 10 ms. Unvoiced consonants, missing pitch and most group vocals are excluded. This measures the melody only. If the first correction still obscures the word, **Auto guide** can try a second natural take.
 
-**Auto blend** adapts the vocal arrangement to each word and can compare alternatives during rendering. In the box beside **Take**, choose **Lead forward** for a clearer attack, **Full harmonies** to retain more of a chorus's stereo tuning and sustained overtones, **Light backing** to reduce doubling, or **Shouted** for a rough vocal. Try the word over the instruments as well as solo. A strong harmony can obscure consonants. Very short words favor the lead. A manual blend stays selected for the render, even when **Check words** misses the word. Other cuts keep their own settings. These controls affect only the new vocals.
+**Auto blend** adapts the vocal arrangement to each word. With **Auto guide**, **Note guide** or **Hold last syllable**, a detected scream or grunt carries over to the new lyric. A long scream stretches the vowel while keeping the new consonants at the edges. A grunt fits the attack and release into the short call. The band keeps playing at the same level. If a cue landed late in a scream, the suggested cut can start earlier than the written lyric. Check the highlighted range in **Timing and preview**. A confirmed trim stays in place.
+
+To change one occurrence, select its row and choose **Voice and mix settings → Blend**. Choose **Sustained scream** or **Guttural grunt** to override the estimate, **Lead forward** for regular singing, **Full harmonies** for a chorus, **Light backing** to reduce doubling or **Shouted** for a rough vocal. A direct recording assigned as the voice keeps its own delivery. A pitch-only edit also keeps its singer.
+
+If the generated singer turned a rough call into a clean note, Scorework can rebuild some of the texture from measurements of the isolated voice. It may sound breathier than the recording. **Compare clip** lets you hear the word solo and with the instruments. Speech recognition can miss a clearly sung word in distorted vocals. **Apply timing** keeps the settings for the render.
 
 For a word with two clearly separated syllables, **Auto guide** can try a small timing adjustment between them. With **Check words** on, it compares the finished takes after mixing the voices. It keeps the adjustment only when the syllable timing improves and the word, pitch, vocal tone and volume still pass their checks. **Review edits** shows how far the syllables moved and flags timing that still needs a listen.
 
@@ -355,7 +388,7 @@ When the original and the new guide are both shouted, the app keeps the new shou
 
 For a short word, Scorework can rehearse quick syllables more slowly and shorten the result to fit the note. For a missed final consonant, **Check words** can test a longer release inside the same time slot. In a gap at the end of a phrase, the app looks for a quieter, delayed repetition of the singer and estimates its tone and delay. The new word supplies the echo. If a consonant still disappears, try a shorter pronunciation or give the word more time in **Timing and preview**.
 
-**Match singer tone** fits a smooth, level-controlled equalizer using WavLM. The displayed cosine is a fit on the changed vocal audio. This model also guides the equalizer, so the value cannot independently verify a singer match. Short words and long lines can have no score. **Check words** uses local Whisper to listen without being given the answer. It can compare several takes. Hover over a jump entry for the individual checks. An isolated word can be clear while the mix obscures it. An unconfirmed word can also be audible to a listener. Neither a voice fit nor a recognizer result establishes a percentage of human listeners who would hear the right voice or words.
+**Match singer tone** fits a smooth, level-controlled equalizer using WavLM. The displayed cosine is a fit on the changed vocal audio. This model also guides the equalizer, so the value cannot independently verify a singer match. Short words and long lines can have no score. **Check words** uses local Whisper to listen without being given the answer. It can compare several takes. When similar automatic takes miss the word in the mix, the local alignment model can help choose one from the letters it hears in the edited vocal. This leaves the mix check marked for review. Hover over a jump entry for the individual checks. An isolated word can be clear while the mix obscures it. An unconfirmed word can also be audible to a listener. Neither a voice fit nor a recognizer result establishes a percentage of human listeners who would hear the right voice or words.
 
 If you stop a long render, repeat it with the same settings to reuse finished EQ and pronunciation checks. Scorework compares the local audio samples, word and model settings first. The session's hidden `.word-passes` folder holds up to 96 MiB of processed vocal audio and check results. It can be removed with the app closed. Your published takes, original files and drafts are separate.
 

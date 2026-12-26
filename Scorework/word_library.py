@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QLineEdit,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -23,10 +24,12 @@ from PyQt6.QtWidgets import (
 import word_edits as we
 import word_samples as ws
 import word_fit
+import word_phones
 from word_capture import (
     APP,
     FILES,
     Capture,
+    ExampleJob,
     Job,
     Player,
     button,
@@ -39,6 +42,8 @@ from word_capture import (
 
 def name_for(item, entries):
     value = ws.assignment(item)
+    if not value and item.get("pronounce"):
+        return "Sing " + word_phones.display(item["pronounce"])
     return (
         entries.get(value["id"], {}).get("name", "Missing recording")
         if value
@@ -49,6 +54,7 @@ def name_for(item, entries):
 def fill_values(combo, entries):
     combo.clear()
     combo.addItem("Auto", None)
+    combo.addItem("Sing as…", "spelling")
     for uid, entry in entries.items():
         combo.addItem(entry["name"], uid)
         combo.setItemData(
@@ -107,12 +113,14 @@ class WordMap(QDialog):
         self.phrases = phrases
         self.sources = ws.slots(original, original, phrases)
         self.job = Job(self, self.root, base)
+        self.exampleJob = ExampleJob(self, self.root, base)
         self.player = Player(self, self.message, self.playing)
         self.assignments = list(assigned)
         self.review = False
         self.suppress = False
         self.history = []
         self.entries = {}
+        self.auto_example = ""
         self.rows = []
         self.focus = None
         self.resultText = text
@@ -237,8 +245,15 @@ class WordMap(QDialog):
         )
         self.value.setMinimumContentsLength(12)
         right.addWidget(self.value)
+        self.spelling = QLineEdit()
+        self.spelling.setMaxLength(120)
+        self.spelling.setAccessibleName("Sing as, without changing the lyric")
+        self.spelling.setPlaceholderText("Type how it sounds")
+        self.spelling.setClearButtonEnabled(True)
+        self.spelling.returnPressed.connect(self.assign)
+        right.addWidget(self.spelling)
         self.mode = choice(ws.MODES, "Use recording as")
-        self.preview = button("Preview", self.listen)
+        self.preview = button("Hear spoken example", self.listen)
         right.addLayout(row(self.mode, self.preview))
         self.detail = label()
         self.detail.setMinimumHeight(32)
@@ -297,11 +312,13 @@ class WordMap(QDialog):
         self.grid.itemSelectionChanged.connect(self.selection_changed)
         self.grid.cellDoubleClicked.connect(self.double_click)
         self.value.currentIndexChanged.connect(self.pick)
+        self.value.activated.connect(self.choose_source)
+        self.spelling.textEdited.connect(self.pending_sound)
         self.mode.currentIndexChanged.connect(self.describe)
         self.refresh_entries()
         self.reset(text, assigned, focus, column)
         if not self.issue:
-            self.message("Choose a source for the selected words. You can reuse a recording anywhere in this song.")
+            self.message("Choose Sing as to change the sound while keeping the written lyric.")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -334,7 +351,7 @@ class WordMap(QDialog):
         rows = ws.slots(self.original, text, self.phrases)
         if not rows:
             raise ValueError("This performance has no timed lead words.")
-        saved = {ws.key(p): ws.assignment(p) for p in links if ws.assignment(p)}
+        saved = {ws.key(p): ws.sources(p) for p in links if ws.assigned(p)}
         self.text = text
         self.rows = rows
         self.issue = False
@@ -344,7 +361,7 @@ class WordMap(QDialog):
         self.grid.setUpdatesEnabled(False)
         for i, p in enumerate(rows):
             if ws.key(p) in saved:
-                p["sample"] = saved.pop(ws.key(p))
+                p.update(saved.pop(ws.key(p)))
             for col in range(4):
                 item = QTableWidgetItem()
                 if col != 2:
@@ -360,11 +377,11 @@ class WordMap(QDialog):
         i = next((i for i in line if column is not None
                   and rows[i]["left"] <= column < rows[i]["right"]), None)
         if i is None:
-            i = next((i for i in line if changed(rows[i]) or rows[i].get("sample")),
+            i = next((i for i in line if changed(rows[i]) or ws.assigned(rows[i])),
                      line[0] if line else None)
         if i is None:
             i = next(
-                (i for i, p in enumerate(rows) if changed(p) or p.get("sample")), 0
+                (i for i, p in enumerate(rows) if changed(p) or ws.assigned(p)), 0
             )
         self.select([i])
         if saved:
@@ -386,6 +403,8 @@ class WordMap(QDialog):
             hint += "  ·  " + description(entry)
         elif link:
             hint = "Recording missing. Assign another one or use Auto."
+        elif p.get("pronounce"):
+            hint = "Sing " + word_phones.display(p["pronounce"]) + "  ·  Written lyric stays the same."
         for col, text in enumerate(
             (
                 stamp(p["start"]),
@@ -401,7 +420,7 @@ class WordMap(QDialog):
                 "#aeb4cc",
                 "#c3cbe3",
                 "#d0baff" if changed(p) else "#eef0fb",
-                ("#83e3c9" if entry else "#ffb8a0") if link else "#a5adc4",
+                ("#ffb8a0" if link and not entry else "#83e3c9") if ws.assigned(p) else "#a5adc4",
             ][col]
             item.setForeground(QColor(color))
 
@@ -462,8 +481,8 @@ class WordMap(QDialog):
             visible_now = (
                 what == "all"
                 or (what == "changed" and changed(p))
-                or (what == "assigned" and bool(p.get("sample")))
-                or (what == "auto" and not p.get("sample"))
+                or (what == "assigned" and ws.assigned(p))
+                or (what == "auto" and not ws.assigned(p))
             )
             if key and visible_now:
                 visible_now = any(
@@ -484,11 +503,11 @@ class WordMap(QDialog):
     def selection_changed(self):
         if self.suppress:
             return
-        self.player.stop()
+        self.stop_example()
         ids = self.indices()
         self.editBtn.setEnabled(len(ids) == 1)
         self.undoBtn.setEnabled(bool(self.history))
-        n = sum(bool(p.get("sample")) for p in self.rows)
+        n = sum(ws.assigned(p) for p in self.rows)
         self.stats.setText(f"{len(self.rows)} words  ·  {n} assigned")
         dirty = bool(n or any(changed(p) for p in self.rows))
         self.reviewBtn.setEnabled(dirty)
@@ -499,7 +518,7 @@ class WordMap(QDialog):
             and all(
                 self.rows[i]["last"] == self.rows[i]["first"] + 1
                 and not changed(self.rows[i])
-                and not self.rows[i].get("sample")
+                and not ws.assigned(self.rows[i])
                 for i in ids
             )
         )
@@ -529,24 +548,94 @@ class WordMap(QDialog):
                 "  ·  ".join([ws.label(self.rows[i]) for i in ids[:9]])
                 + ("  …" if len(ids) > 9 else "")
             )
-        links = [ws.assignment(self.rows[i]) for i in ids]
-        link = links[0]
-        same = all(x == link for x in links)
+        link = ws.assignment(p)
+        same = all(ws.sources(self.rows[i]) == ws.sources(p) for i in ids)
+        self.auto_example = ""
         self.value.blockSignals(True)
+        # A dictionary choice belongs to the selected spelling. Keep the
+        # recorded sources available when moving between different words.
+        while self.value.count() > len(self.entries) + 2:
+            self.value.removeItem(2)
+        if len(ws.key(p)[3]) == 1 and self.matching():
+            lex = word_fit.dictionary(APP / "models/performance/cmudict.dict")
+            word = ws.key(p)[3][0]
+            choices = list(word_phones.readings(word, lex))
+            if len(choices) > 1:
+                if len(ids) == 1:
+                    normal = word_phones.resolve(word, lex, *self.neighbors(ids[0]))
+                    self.auto_example = word_phones.describe(normal) if normal else ""
+                for j, seq in enumerate(choices):
+                    code = "[" + " ".join(seq) + "]"
+                    self.value.insertItem(j + 2, word_phones.describe(seq), code)
+                    self.value.setItemData(j + 2, code, Qt.ItemDataRole.ToolTipRole)
+        alias = p.get("pronounce", "") if same and not link else ""
+        option = self.value.findData(alias) if alias else -1
+        self.spelling.setText(alias if option < 0 else "")
         self.value.setPlaceholderText(
             "Several assignments" if not same else "Missing recording"
         )
-        self.value.setCurrentIndex(
-            (self.value.findData(link["id"]) if link else 0) if same else -1
+        index = self.value.findData(link["id"]) if link else (
+            option if option >= 0 else int(bool(alias))
         )
+        self.value.setCurrentIndex(index if same else -1)
         self.value.blockSignals(False)
         self.pick()
         if same and link:
             self.mode.setCurrentIndex(self.mode.findData(link["mode"]))
         self.describe()
 
+    def choose_source(self, *_):
+        choice = self.value.currentData() or ""
+        if choice == "spelling":
+            self.spelling.setFocus()
+            self.spelling.selectAll()
+        elif choice.startswith("["):
+            self.assign()
+        elif not choice and any(ws.assigned(self.rows[i]) for i in self.indices()):
+            self.clear_selected()
+
+    def pending_sound(self, text):
+        # Keep a typed hint with the selected word even if the user goes
+        # straight to the next row or to Keep changes. One undo per edit.
+        if self.value.currentData() != "spelling":
+            return
+        self.stop_example()
+        ids = self.indices()
+        if not ids:
+            return
+        alias = text.strip()
+        self.assignAll.setEnabled(False)
+        self.preview.setEnabled(False)
+        try:
+            word_phones.manual(alias)
+        except ValueError as exc:
+            self.message(str(exc))
+            return
+        self.assignAll.setEnabled(bool(alias and self.matching()))
+        self.preview.setEnabled(bool(alias and len(ids) == 1))
+        if not self.typing:
+            self.remember()
+            self.typing = True
+        self.suppress = True
+        for i in ids:
+            p = self.rows[i]
+            p.pop("sample", None)
+            if alias:
+                p["pronounce"] = alias
+            else:
+                p.pop("pronounce", None)
+                p.pop("diction", None)
+            self.paint_row(i)
+        self.suppress = False
+        n = sum(ws.assigned(p) for p in self.rows)
+        self.stats.setText(f"{len(self.rows)} words  ·  {n} assigned")
+        self.autoBtn.setVisible(bool(alias))
+        self.reviewBtn.setEnabled(bool(n or any(changed(p) for p in self.rows)))
+        self.message("Keep changes to save this pronunciation." if alias else "Reset to Auto.")
+
     def pick(self, *_):
-        self.player.stop()
+        self.typing = False
+        self.stop_example()
         self.useWord.setChecked(False)
         entry = self.entries.get(self.value.currentData())
         if entry:
@@ -555,13 +644,23 @@ class WordMap(QDialog):
 
     def describe(self, *_):
         ids = self.indices()
-        entry = self.entries.get(self.value.currentData())
+        choice = self.value.currentData() or ""
+        entry = self.entries.get(choice)
+        written = choice == "spelling" or choice.startswith("[")
+        self.spelling.setVisible(choice == "spelling")
+        self.detail.setToolTip("")
         self.mode.setVisible(bool(entry))
-        self.preview.setVisible(bool(entry))
+        self.preview.setVisible(bool(entry or (len(ids) == 1 and self.value.currentIndex() >= 0)))
+        self.preview.setToolTip(
+            "Play this recording." if entry else
+            "Hear the selected sounds in a spoken example. Use Keep and review timing to hear the singer."
+        )
+        self.playing(self.player.proc is not None)
         self.assignBtn.setVisible(bool(entry))
-        self.autoBtn.setVisible(any(self.rows[i].get("sample") for i in ids))
-        self.assignAll.setVisible(bool(entry and len(self.matching()) > 1))
-        self.preview.setEnabled(bool(entry))
+        self.autoBtn.setVisible(any(ws.assigned(self.rows[i]) for i in ids))
+        self.assignAll.setVisible(bool((entry or written) and len(self.matching()) > 1))
+        filled = choice != "spelling" or bool(self.spelling.text().strip())
+        self.preview.setEnabled(bool(entry or (len(ids) == 1 and filled)))
         self.mode.setEnabled(bool(entry))
         self.useWord.setVisible(
             bool(
@@ -575,12 +674,18 @@ class WordMap(QDialog):
         )
         permitted = bool(ids and self.value.currentIndex() >= 0)
         self.assignBtn.setEnabled(permitted)
-        self.assignAll.setEnabled(permitted and bool(self.matching()))
-        if not entry:
+        self.assignAll.setEnabled(permitted and filled and bool(self.matching()))
+        if written:
+            self.detail.setText(
+                "Try “reed” or “red” for “read”. The lyric stays the same."
+                if choice == "spelling" else "Dictionary sound. The lyric stays the same."
+            )
+        elif not entry:
             self.detail.setText(
                 "Choose a recording or set Auto."
                 if self.value.currentIndex() < 0
-                else "Auto sings your changes. Add a recording below to guide the pronunciation."
+                else "Auto · " + self.auto_example if len(ids) == 1 and self.auto_example
+                else "Auto sings changed words. Choose Sing as to change just the pronunciation."
             )
         else:
             self.detail.setText(description(entry))
@@ -613,10 +718,12 @@ class WordMap(QDialog):
             self.message(
                 f"{(p['end'] - p['start']):.2f} s in this line. "
                 + (
-                    "Select Assign to use this recording here."
+                    "Choose Use for selection to apply this recording."
                     if entry
                     and ws.assignment(p) != ws.recording(entry, self.mode.currentData())
-                    else "Choose Keep and review timing to preview the word in context."
+                    else "Choose Keep and review timing to hear the singer."
+                    if changed(p) or ws.assigned(p)
+                    else "Choose a sound or edit the word to hear it in the song."
                 )
             )
         else:
@@ -687,6 +794,8 @@ class WordMap(QDialog):
             return
         self.remember()
         had = ws.assignment(p)
+        p.pop("pronounce", None)
+        p.pop("diction", None)
         p.update(new=value, replacement=value)
         self.refresh([i])
         if had:
@@ -694,22 +803,59 @@ class WordMap(QDialog):
                 "Kept the recording for this position. Choose Reset to Auto to sing the new spelling."
             )
 
+    def neighbors(self, i):
+        p = self.rows[i]
+        units = self.phrases[p["phrase"]]["units"]
+        return word_phones.edited_neighbors(units, p, self.rows[max(0, i - 1):i + 2])
+
     def playing(self, on):
-        self.preview.setText("Stop" if on else "Preview")
+        name = "Preview" if self.value.currentData() in self.entries else "Hear spoken example"
+        self.preview.setText("Stop" if on else name)
+
+    def stop_example(self):
+        self.exampleJob.stop()
+        self.player.stop()
+        self.playing(False)
 
     def listen(self):
+        if self.exampleJob.proc or self.player.proc:
+            self.stop_example()
+            return
         uid = self.value.currentData()
-        if uid:
+        if uid in self.entries:
             try:
                 self.player.toggle(ws.load(self.root, uid, full=True)[1])
             except (OSError, ValueError, TypeError) as err:
                 self.message(str(err))
+            return
+        ids = self.indices()
+        if len(ids) != 1 or self.value.currentIndex() < 0:
+            return
+        i = ids[0]
+        if not setup_dialog.require(self, "Hear a spoken example", ["dictionary"]):
+            return
+        p = self.rows[i]
+        cut = dict(new=p["new"], diction=we.diction(p))
+        if uid == "spelling":
+            cut["pronounce"] = self.spelling.text().strip()
+        elif uid:
+            cut.update(pronounce=uid, diction="en")
+        neighbors = self.neighbors(i)
+        self.preview.setText("Cancel preview")
+
+        def failed(message):
+            self.playing(False)
+            self.message(message)
+
+        self.exampleJob.hear(cut, neighbors, self.player, failed)
 
     def assign_value(self, indices, entry, mode, replace=False, *, reveal=False):
         if not indices:
             return
         self.remember()
         for i in indices:
+            self.rows[i].pop("pronounce", None)
+            self.rows[i].pop("diction", None)
             if entry:
                 self.rows[i]["sample"] = ws.recording(entry, mode)
                 if replace:
@@ -741,6 +887,30 @@ class WordMap(QDialog):
         if self.value.currentIndex() < 0:
             return
         ids = self.matching() if all_matches else self.indices()
+        choice = self.value.currentData() or ""
+        if choice == "spelling" or choice.startswith("["):
+            alias = self.spelling.text().strip() if choice == "spelling" else choice
+            try:
+                if not alias:
+                    raise ValueError("Type how the word should sound or choose Reset to Auto.")
+                word_phones.manual(alias)
+            except ValueError as exc:
+                self.message(str(exc))
+                self.spelling.setFocus()
+                return
+            if all(self.rows[i].get("pronounce") == alias and not self.rows[i].get("sample") for i in ids):
+                self.message("Pronunciation set. Keep changes to save this draft.")
+                return
+            self.remember()
+            for i in ids:
+                p = self.rows[i]
+                p.pop("sample", None)
+                if choice != "spelling":
+                    p.pop("diction", None)
+                p["pronounce"] = alias
+            self.refresh(ids, reveal=all_matches)
+            self.message(f"Pronunciation set for {len(ids)}. The written lyric is unchanged.")
+            return
         self.assign_value(
             ids,
             self.entries.get(self.value.currentData()),
@@ -753,7 +923,7 @@ class WordMap(QDialog):
         indices = self.indices()
         if not indices or self.job.proc:
             return
-        self.player.stop()
+        self.stop_example()
         file = None
         if op == "file":
             file = QFileDialog.getOpenFileName(
@@ -780,14 +950,14 @@ class WordMap(QDialog):
         self.undoBtn.setEnabled(not flag and bool(self.history))
         self.applyBtn.setEnabled(not flag)
         self.reviewBtn.setEnabled(
-            not flag and any(changed(p) or p.get("sample") for p in self.rows)
+            not flag and any(changed(p) or ws.assigned(p) for p in self.rows)
         )
 
     def swap(self, origin="generated"):
         indices = self.indices()
         if not self.swapBtn.isEnabled() or self.job.proc or len(indices) != 2:
             return
-        self.player.stop()
+        self.stop_example()
         if origin == "auto":
             if not self.textSwap.isEnabled():
                 return
@@ -857,6 +1027,13 @@ class WordMap(QDialog):
     def apply(self, review=False):
         if self.job.proc:
             return
+        if self.value.currentData() == "spelling":
+            try:
+                word_phones.manual(self.spelling.text().strip())
+            except ValueError as exc:
+                self.message(str(exc))
+                self.spelling.setFocus()
+                return
         try:
             text = ws.revise(self.text, self.rows)
             links = ws.mappings(self.rows)
@@ -868,14 +1045,15 @@ class WordMap(QDialog):
                 samples=links,
                 allow_empty=not review,
             )
-            attached = {ws.key(p) for p in patches if p.get("sample")}
+            attached = {ws.key(p) for p in patches if ws.assigned(p)}
             for i, p in enumerate(self.rows):
-                if p.get("sample"):
+                if ws.assigned(p):
                     if ws.key(p) not in attached:
                         self.select([i], reveal=True)
                         raise ValueError(
                             "These edits merged two positions. Set Auto here, apply your text, then assign to the resulting group."
                         )
+                if p.get("sample"):
                     try:
                         ws.load(self.root, p["sample"]["id"], full=True)
                     except (ValueError, OSError, KeyError, TypeError):
@@ -895,7 +1073,7 @@ class WordMap(QDialog):
             (
                 ws.index(self.rows[i])
                 for i in ids
-                if changed(self.rows[i]) or self.rows[i].get("sample")
+                if changed(self.rows[i]) or ws.assigned(self.rows[i])
             ),
             None,
         )
@@ -903,5 +1081,6 @@ class WordMap(QDialog):
 
     def done(self, result):
         self.job.stop()
-        self.player.stop()
+        self.stop_example()
+        self.exampleJob.cache.clear()
         super().done(result)

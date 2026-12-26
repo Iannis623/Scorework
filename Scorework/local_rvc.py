@@ -5,13 +5,15 @@ features are learned from the separated recording and stay in the session.
 """
 
 from pathlib import Path
-import hashlib, json, os
+import hashlib, json, os, pickle, struct
+import model_store
 import numpy as np
 from scipy import signal, ndimage
 import soundfile as sf
 import torch, torchaudio
 from torch.nn import functional as F
 import singing
+import model_audio
 from rvc_core.infer.module.models import SynthesizerTrnMs768NSFsid
 from diction import normalize
 
@@ -106,7 +108,7 @@ def analyze(path, phrases, front):
             a = round((q["start"] - 0.18) * 44100)
             n = round((sum(f for w, f in q["units"]) / singing.FPS + 0.44) * 44100)
             audio.seek(max(0, min(len(audio), a)))
-            x = audio.read(n + min(0, a), dtype="float32", always_2d=True).mean(1)
+            x = model_audio.mono(audio.read(n + min(0, a), dtype="float32", always_2d=True))
             if a < 0:
                 x = np.pad(x, (-a, 0))
             if len(x) < 4410:
@@ -218,10 +220,65 @@ def file_id(path, phrases):
     return digest.hexdigest()
 
 
+def profile_version():
+    """Only the fixed content, pitch and generator weights affect training.
+
+    Relocating a project, changing guide singers or repairing a dictionary
+    should never force a new adaptation of the same recording.
+    """
+    sources = {}
+    for key in ("pitch", "rvc"):
+        sources.update(model_store.CATALOG[key]["files"])
+    return hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
+
+
 def store(profile, weights, rows):
     tmp = profile.with_suffix(f".{os.getpid()}.tmp")
-    torch.save(dict(weights=weights, rows=rows), tmp)
-    tmp.replace(profile)
+    try:
+        torch.save(dict(models=profile_version(), weights=weights, rows=rows), tmp)
+        tmp.replace(profile)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def profile_data(path, generator, count):
+    """Reuse complete local profiles, including the original two-field format."""
+    if not path.is_file():
+        return None
+    try:
+        saved = tensor(path)
+    except (OSError, EOFError, ValueError, RuntimeError, pickle.UnpicklingError,
+            LookupError, TypeError, AttributeError, struct.error):
+        return None
+    if not isinstance(saved, dict) or ("models" in saved and (
+            not isinstance(saved["models"], str) or saved["models"] != profile_version())):
+        return None
+    rows, weights = saved.get("rows"), saved.get("weights")
+    if not isinstance(rows, (tuple, list)) or not rows or len(rows) != count:
+        return None
+    if not isinstance(weights, dict):
+        return None
+    expected = {k: v for k, v in generator.state_dict().items() if k.startswith(("enc_p.", "flow."))}
+    if expected.keys() != weights.keys():
+        return None
+
+    def valid(t, shape):
+        return (isinstance(t, torch.Tensor) and t.layout == torch.strided
+                and t.device.type == "cpu" and t.dtype == torch.float32
+                and t.shape == shape and torch.isfinite(t).all().item())
+
+    for key, value in weights.items():
+        if not valid(value, expected[key].shape):
+            return None
+    for row in rows:
+        if not isinstance(row, (tuple, list)) or len(row) != 3:
+            return None
+        h, f, z = row
+        if not isinstance(h, torch.Tensor) or h.ndim != 2 or len(h) < 4:
+            return None
+        if not (valid(h, (len(h), 768)) and valid(f, (len(h) * 2,)) and valid(z, (len(h), 384))):
+            return None
+    return saved
 
 
 class Converter:
@@ -236,6 +293,7 @@ class Converter:
         self.cache = folder / ".local-rvc"
         self.cache.mkdir(mode=0o700, exist_ok=True)
         self.key = file_id(path, phrases)
+        self.models = model_store.fingerprint(home.parent.parent.parent, "rvc")
         self.profile = self.cache / (self.key + ".pt")
         self.front = None
         self.lex = singing.dictionary(home.parent / "cmudict.dict")
@@ -245,8 +303,8 @@ class Converter:
         torch.manual_seed(10)
         g = generator(self.home)
         self.front = Front(self.home)
-        if self.profile.is_file():
-            pack = tensor(self.profile)
+        pack = profile_data(self.profile, g, len(self.phrases))
+        if pack is not None:
             g.load_state_dict(pack["weights"], strict=False)
             self.rows = pack["rows"]
         else:
@@ -323,9 +381,9 @@ class Converter:
         start = round(self.phrases[j]["start"] * 44100) - 15 * 512
         with sf.SoundFile(self.path) as track:
             track.seek(max(0, min(start, len(track))))
-            src = track.read(
+            src = model_audio.mono(track.read(
                 max(0, n + min(0, start)), dtype="float32", always_2d=True
-            ).mean(1)
+            ))
         src = np.pad(src, (max(0, -start), max(0, n - len(src) + min(0, start))))[:n]
         if src.std() < 1e-5 or v.std() < 1e-5 or n < 1025:
             return v
@@ -371,22 +429,19 @@ class Converter:
         ref = self.mode == "rvc_ref" and aligned
         version = "rebuild-v1" if ref else ""
         key = hashlib.sha256(
-            (version + self.key + str(aligned) + str(j)).encode() + x.tobytes()
+            (version + self.key + self.models + str(aligned) + str(j)).encode() + x.tobytes()
         ).hexdigest()
         f = self.cache / (key + ".wav")
-        if f.is_file():
-            y, sr = sf.read(f, dtype="float32")
-            if sr != 44100 or y.shape != x.shape or not np.isfinite(y).all():
-                raise ValueError(
-                    "Damaged RVC cache. Remove the .local-rvc folder to rebuild it."
-                )
-        else:
+        y = singing.cached_wave(f, len(x))
+        if y is None:
+            # Regenerate just this phrase. A truncated cache is not a
+            # reason to delete the singer's profile or other good phrases.
             if self.front is None:
                 self.prepare()
             y = self.reconstruct(x, j) if ref else self.convert(x, j, aligned)
-            tmp = f.with_suffix(f".{os.getpid()}.tmp")
-            sf.write(tmp, y, 44100, format="WAV", subtype="FLOAT")
-            tmp.replace(f)
+            if y.shape != x.shape or not np.isfinite(y).all():
+                raise ValueError("The voice conversion produced invalid audio. Try another guide.")
+            singing.save_wave(f, y)
         if self.mode not in ("rvc_lite", "rvc_rich"):
             return y
         x = normalize(x)

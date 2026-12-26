@@ -2,7 +2,7 @@
 
 from pathlib import Path
 import sys, tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 import numpy as np
 import soundfile as sf
@@ -11,6 +11,7 @@ from scipy import signal
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / ("app" if (root / "app").exists() else "Scorework")))
 import word_balance as wb
+import word_cache
 import word_edits as we
 import word_echo
 import word_reuse
@@ -60,6 +61,10 @@ def check(root):
     raw, stats = passage.make("raw")
     assert raw is edits and not stats
     before = [x.copy() for x in edits[2]]
+    model_file = root / "models/large-v3-turbo.pt"
+    model_file.parent.mkdir()
+    model_file.write_bytes(b"reader")
+    passes = word_cache.Passes(root, root / "models/performance", root)
     for mode in ("smooth", "music"):
         adjusted, stats = passage.make(mode)
         a, b, (mix, x, y) = adjusted
@@ -82,6 +87,12 @@ def check(root):
         with patch.object(wb.word_review, "speaker", return_value=0.91):
             wb.verify(paths, copy, adjusted, object(), SimpleNamespace(audit=verify))
         assert copy["recognized"]["mix"] and copy["voice_fit"] == 0.91
+        audit = Mock(return_value=dict(mix=True, vocal=False, alone=True))
+        with patch.object(wb.word_review, "speaker", return_value=0.91):
+            for _ in range(2):
+                wb.verify(paths, copy, adjusted, object(), SimpleNamespace(audit=audit), passes=passes)
+                assert copy["recognized"] == audit.return_value
+        assert audit.call_count == 1
         assert all(np.array_equal(a, b) for a, b in zip(edits[2], before))
     # Checking a wet mix never changes the raw audition. A reader that
     # misses the word must not silently lower its level further.
@@ -89,6 +100,11 @@ def check(root):
     passage.protect_words(SimpleNamespace(decode=lambda _: "try the new sound"))
     assert "mix_guard" not in cut
     assert cut["smooth_heard"]
+    decoder = Mock(return_value="try the new sound")
+    for _ in range(2):
+        passage.protect_words(SimpleNamespace(decode=decoder), passes=passes)
+        assert cut["smooth_heard"] and "mix_guard" not in cut
+    assert decoder.call_count == 1
     smooth_check = dict(cut, recognized=dict(mix=True, alone=True))
     wb.finish(smooth_check, "smooth", passage.make("smooth")[1])
     assert smooth_check["recognized"] == {"mix": True}

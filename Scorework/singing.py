@@ -18,6 +18,47 @@ FPS = RATE / HOP
 VOWELS = set("aa ae ah ao aw ax ay eh er ey ih iy ow oy uh uw".split())
 
 
+def cached_wave(path, samples, *, tolerance=0):
+    """Read a complete mono take, bounding the allocation before decoding."""
+    import soundfile as sf
+
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        with sf.SoundFile(path) as stream:
+            if (stream.samplerate != RATE or stream.channels != 1
+                    or abs(len(stream) - samples) > tolerance):
+                return None
+            wave = stream.read(dtype="float32")
+            if (wave.shape == (len(stream),) and np.isfinite(wave).all()
+                    and wave.std() > .00001):
+                return wave
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def cached_phrase(path, phrase):
+    # The guides pad 15 frames before and 22 after the sung units. SoulX
+    # rounds durations on a 20 ms grid, then resamples the complete phrase.
+    frames = sum(n for _, n in phrase["units"]) + 37
+    return cached_wave(path, frames * HOP, tolerance=4 * HOP)
+
+
+def save_wave(path, wave):
+    """A failed cache write must leave existing takes intact."""
+    from pathlib import Path
+    import soundfile as sf
+    import tempfile
+
+    if wave.ndim != 1 or not wave.size or not np.isfinite(wave).all() or wave.std() < .00001:
+        raise ValueError("The singer produced silent or invalid audio. Try another guide.")
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".singing-") as work:
+        temporary = Path(work) / "voice.wav"
+        sf.write(temporary, wave, RATE, format="WAV", subtype="FLOAT")
+        temporary.replace(path)
+
+
 def dictionary(path):
     d = {}
     for line in path.read_text(errors="replace").lower().splitlines():
@@ -32,24 +73,14 @@ def syllables(seq):
     nuclei = [i for i, p in enumerate(seq) if p in VOWELS]
     if len(nuclei) < 2:
         return [seq]
-    cuts = [0]
-    for a, b in zip(nuclei, nuclei[1:]):
-        # A single intervocalic consonant starts the next syllable.
-        c = max(a + 1, b - 1)
-        if (
-            c > a + 1
-            and seq[c] in ("r", "l", "w", "y")
-            and seq[c - 1] in ("b", "p", "d", "t", "k", "g", "f", "s")
-        ):
-            c -= 1
-        cuts.append(c)
-    cuts.append(len(seq))
+    cuts = word_phones.syllable_cuts(seq, nuclei)
     return [seq[a:b] for a, b in zip(cuts, cuts[1:])]
 
 
 def sung_units(phrase, d):
-    for word, frames in phrase["units"]:
-        seq = phones(word, d) if word else ["SP"]
+    for i, (word, frames) in enumerate(phrase["units"]):
+        context = word_phones.neighbors(phrase["units"], i, i + 1)
+        seq = phones(word, d, *context) if word else ["SP"]
         # For a long English /oʊ/, sustain an open vowel and round off at
         # release. Stretching the glide across beats makes it sound like /u/.
         if seq[-1] == "ow" and frames >= 0.64 * FPS and sum(p in VOWELS for p in seq) == 1:
@@ -79,7 +110,7 @@ def sung_units(phrase, d):
             yield seq, int(t)
 
 
-def phones(text, d):
+def phones(text, d, left="", right=""):
     weak = {
         "'cause": ["k", "ax", "z"],
         "the": ["dh", "ax"],
@@ -89,7 +120,7 @@ def phones(text, d):
         "we're": ["w", "ih", "r"],
         "your": ["y", "ao", "r"],
     }
-    return word_phones.english(text, d, singer=True, weak=weak)
+    return word_phones.english(text, d, singer=True, weak=weak, left=left, right=right)
 
 
 def onnx(file):

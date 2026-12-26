@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parent
 sys.path.insert(
     0, str(root / "app" if (root / "app").is_dir() else root.parent / "Scorework")
 )
-import engine, diction, stem_audio
+import engine, diction, stem_audio, singing
 from singing import RATE, HOP
 
 
@@ -45,7 +45,23 @@ def check():
             '{"phrases":1,"lyrics_source":"Automatic"}'
         )
         model = diction.Cached(engine.APP / "models/performance", folder)
-        sf.write(model.key(q), dry[: 117 * HOP], RATE, subtype="FLOAT")
+        test = model.key(q)
+        valid = dry[: 117 * HOP]
+        for damaged in (dry[:1000], dry, np.zeros_like(valid), np.full_like(valid, np.nan),
+                        np.column_stack((valid, valid))):
+            sf.write(test, damaged, RATE, subtype="FLOAT")
+            assert singing.cached_phrase(test, q) is None
+        sf.write(test, valid, 22050, subtype="FLOAT")
+        assert singing.cached_phrase(test, q) is None
+        singing.save_wave(test, valid)
+        assert np.array_equal(singing.cached_phrase(test, q), valid)
+        try:
+            singing.save_wave(test, np.zeros_like(valid))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("A silent cache replacement should fail")
+        assert np.array_equal(model.sing(q), valid)
         engine.process(dict(mode="Resing", session=str(folder), singer="clear"))
         dest = stem_audio.generated(folder)
         assert dest != base and dest.name == "Generated (2)"

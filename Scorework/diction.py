@@ -4,9 +4,10 @@ from pathlib import Path
 import numpy as np
 from scipy import ndimage, signal
 import soundfile as sf
-from singing import HOP, RATE, Singer
-import json, os, hashlib
+from singing import cached_phrase, save_wave, HOP, RATE, Singer
+import json, hashlib
 from voice_profile import CENTERS
+import model_audio
 
 
 def normalize(x):
@@ -57,7 +58,7 @@ class Diction:
             if track.samplerate != RATE:
                 raise ValueError("The reference needs a 44.1 kHz vocal stem.")
             track.seek(min(len(track), max(0, a)))
-            y = track.read(len(x), dtype="float32", always_2d=True).mean(1)
+            y = model_audio.mono(track.read(len(x), dtype="float32", always_2d=True))
         pad = max(0, -a)
         y = np.pad(y, (pad, max(0, len(x) - len(y))))[: len(x)]
         return match_bands(x, y, self.limit, self.smooth)
@@ -71,26 +72,22 @@ class Cached:
         self.cache.mkdir(exist_ok=True)
         self.name = name
         self.model = None
+        import model_store
+
+        pack = "chiaki" if name == "chiaki-1.8.1" else "nishiren"
+        self.weights = model_store.fingerprint(assets.parent.parent, pack)
 
     def key(self, q):
-        text = "studio-v1:" + self.name + json.dumps(q, sort_keys=True)
+        # A repaired voice or changed dictionary can pronounce the same
+        # written phrase differently. Leave old takes intact on disk.
+        text = "studio-v2:" + self.name + self.weights + json.dumps(q, sort_keys=True)
         return self.cache / (hashlib.sha256(text.encode()).hexdigest() + ".wav")
 
     def sing(self, q):
         f = self.key(q)
-        if f.is_file():
-            try:
-                x, sr = sf.read(f, dtype="float32")
-                if (
-                    sr == RATE
-                    and x.ndim == 1
-                    and len(x) > 0
-                    and np.isfinite(x).all()
-                    and x.std() > 0.00001
-                ):
-                    return x
-            except (OSError, RuntimeError):
-                pass
+        x = cached_phrase(f, q)
+        if x is not None:
+            return x
         if self.model is None:
             if self.name == "chiaki-1.8.1":
                 from chiaki import Chiaki
@@ -99,9 +96,7 @@ class Cached:
             else:
                 self.model = Singer(self.home)
         x = self.model.sing(q)
-        temp = f.with_suffix("." + str(os.getpid()) + ".tmp")
-        sf.write(temp, x, RATE, format="WAV", subtype="FLOAT")
-        temp.replace(f)
+        save_wave(f, x)
         return x
 
 

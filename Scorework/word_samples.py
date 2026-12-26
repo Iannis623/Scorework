@@ -191,22 +191,51 @@ def bind(p, link):
     p.update(start=a / RATE, end=b / RATE, timing="swap")
 
 
+def assigned(p):
+    """A spelling can change the sung sound without changing the printed word."""
+    return bool(p.get("sample") or (not p.get("pitch_only") and p.get("pronounce")))
+
+
+def sources(p):
+    """Copy only user choices, leaving measured timing and audio checks behind."""
+    import word_phones
+
+    fields = {}
+    link = assignment(p)
+    if link:
+        fields["sample"] = link
+        if link["mode"] == "voice":
+            return fields
+    if p.get("pronounce") and not p.get("pitch_only"):
+        phones = word_phones.manual(p["pronounce"])
+        if phones and we.diction(p) != "en":
+            raise ValueError("Choose English to use a dictionary sound.")
+        if p["pronounce"].strip():
+            fields["pronounce"] = p["pronounce"].strip()
+            if we.diction(p) != "en":
+                fields["diction"] = we.diction(p)
+    return fields
+
+
 def annotate(patches, phrases, samples):
-    """Add unchanged words explicitly given a recording, preserving other edits."""
+    """Add unchanged words explicitly given a sound, preserving other edits."""
     if not samples:
         return
     planned = {index(p): p for p in patches}
     for v in samples:
-        link = assignment(v)
-        if not link:
+        settings = sources(v)
+        link = settings.pop("sample", None)
+        if not link and not settings:
             continue
         i, j, k = index(v)
         if not 0 <= i < len(phrases) or phrases[i].get("response"):
-            raise ValueError("Choose a lead vocal for the recording.")
+            raise ValueError("Choose a lead vocal for this pronunciation.")
         if (i, j, k) in planned:
             p = planned[i, j, k]
             if key(p) == key(v):
-                bind(p, link)
+                p.update(settings)
+                if link:
+                    bind(p, link)
             continue
         q = phrases[i]
         if not 0 <= j < k <= len(q["units"]):
@@ -226,11 +255,12 @@ def annotate(patches, phrases, samples):
             last=k,
             old=old,
             new=old,
-            sample=link,
             start=round(start, 6),
             end=round(stop, 6),
+            **settings,
         )
-        bind(p, link)
+        if link:
+            bind(p, link)
         planned[i, j, k] = p
         patches.append(p)
 
@@ -343,10 +373,10 @@ def mappings(cuts):
     return [
         {
             **{k: p[k] for k in ("phrase", "first", "last", "old", "new")},
-            "sample": assignment(p),
+            **settings,
         }
         for p in cuts
-        if assignment(p)
+        if assigned(p) and (settings := sources(p))
     ]
 
 
@@ -356,12 +386,12 @@ def encode(meta):
     ).encode()
 
 
-def wav(data):
+def wav(data, *, rate=RATE):
     raw = io.BytesIO()
     with wave.open(raw, "wb") as stream:
         stream.setnchannels(2)
         stream.setsampwidth(2)
-        stream.setframerate(RATE)
+        stream.setframerate(rate)
         stream.writeframes(data)
     return raw.getvalue()
 

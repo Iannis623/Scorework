@@ -198,11 +198,20 @@ class ModelDialog(QDialog):
         self.copy_info = label()
         words.addWidget(self.copy_info)
         copies = QHBoxLayout()
+        self.verify_all = button(
+            "Verify installed models", lambda: self.run(["--verify", "all", "--json"])
+        )
+        self.verify_all.setToolTip(
+            "Check installed models and their requirements offline. No files are downloaded."
+        )
+        copies.addWidget(self.verify_all)
+        self.repair = button("Repair…", self.repair_pack)
+        self.repair.setToolTip("Verify this pack and fetch replacements for damaged or missing files.")
         self.retire = button("Move aside…", self.move_aside)
         self.retire.setToolTip("Keep this pack for offline recovery. Uses the same disk space.")
         self.restore = button("Restore…", self.bring_back)
         self.delete_saved = button("Delete saved copy…", lambda: self.remove_pack(saved=True))
-        for w in (self.retire, self.restore, self.delete_saved):
+        for w in (self.repair, self.retire, self.restore, self.delete_saved):
             copies.addWidget(w)
         copies.addStretch()
         words.addLayout(copies)
@@ -369,8 +378,11 @@ class ModelDialog(QDialog):
         self.action.setText("Install and continue")
         problem = next((k for k in todo if self.data["models"][k]["state"] == "incomplete"), None)
         if problem:
-            self.info.setText(store.CATALOG[problem]["title"] +
-                              " has damaged or incomplete files. Check the files in Models before retrying.")
+            item = self.data["models"][problem]
+            self.meta.setText(store.CATALOG[problem]["title"] + " needs attention")
+            self.about.setText("Check the installed files first. Your edits will stay open.")
+            self.info.setText("Manage this standalone copy in its own folder." if item.get("external") else
+                              "Choose Verify to check the files offline or Repair to replace damaged files.")
             self.action.setText("Check files…")
         elif "song" in todo and self.compatibility("song"):
             self.info.setText(self.compatibility("song"))
@@ -525,6 +537,8 @@ class ModelDialog(QDialog):
         self.scroll.verticalScrollBar().setValue(0)
         self.action.setEnabled(not self.proc)
         self.info.setTextFormat(Qt.TextFormat.PlainText)
+        self.verify_all.hide()
+        self.repair.hide()
         self.retire.setVisible(False)
         self.restore.setVisible(False)
         self.delete_saved.hide()
@@ -574,6 +588,9 @@ class ModelDialog(QDialog):
                 f"Models live in {self.root / 'models'}." if host.WINDOWS else
                 "Models live in ~/.local/share/scorework/models. A standalone SheetSage2 installation can also be used."
             )
+            self.verify_all.setVisible(
+                any(item["state"] != "missing" for item in self.data["models"].values())
+            )
             self.action.setText("Run checks")
             self.folder.setEnabled((self.root / "models").exists())
             return
@@ -594,9 +611,15 @@ class ModelDialog(QDialog):
                 "Requires " + ", ".join(store.CATALOG[n]["title"] for n in pack["requires"]) + "."
             )
         if item["state"] == "incomplete":
-            parts += item["issues"][:3] + [
-                "Check the folder before reinstalling. Existing files are protected."
-            ]
+            parts += item["issues"][:3]
+            if not item["external"]:
+                parts.append("Repair checks the pack, downloads replacements and keeps a backup "
+                             "of changed files. Other packs stay installed.")
+                self.repair.show()
+                self.repair.setEnabled(host.interpreter(self.root).is_file() or
+                                       not (pack.get("installer") or pack.get("libraries")))
+                if not self.repair.isEnabled():
+                    parts.append(f"Run {host.INSTALL} to restore the audio worker first.")
         elif todo:
             parts.append("To add  ·  " + ", ".join(store.CATALOG[n]["title"] for n in todo))
             parts.append(
@@ -731,6 +754,33 @@ class ModelDialog(QDialog):
         if box.clickedButton() is yes:
             self.run(["--models", key])
 
+    def repair_pack(self):
+        key = self.key()
+        if self.proc or self.request or key not in store.CATALOG:
+            return
+        item = self.data["models"][key]
+        if item["state"] != "incomplete" or item["external"]:
+            return
+        pack = store.CATALOG[key]
+        box = QMessageBox(self)
+        box.setWindowTitle("Repair local model")
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(
+            f"Repair <b>{html.escape(pack['title'])}</b>?<br><br>"
+            "Scorework checks the installed files and downloads replacements. "
+            f"The full pack is about {store.size_text(item['size'])}, plus supporting libraries. "
+            f'<a href="{html.escape(pack["terms"])}">{html.escape(pack["license"])}</a>'
+            "<br><br>Replaced files and private libraries are kept in "
+            f"<b>{html.escape(str(self.root / 'repair-backups'))}</b>. "
+            "Your songs and other packs stay in place."
+        )
+        confirm = box.addButton("Repair", QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.exec()
+        if box.clickedButton() is confirm:
+            self.run(["--repair", key])
+
     def remove_pack(self, *, saved=False):
         key = self.key()
         if self.proc or self.request or key not in store.CATALOG:
@@ -829,6 +879,8 @@ class ModelDialog(QDialog):
             self.done_btn,
             self.action,
             self.folder,
+            self.verify_all,
+            self.repair,
             self.retire,
             self.restore,
             self.remove,
@@ -854,6 +906,14 @@ class ModelDialog(QDialog):
             return
         self.cancelled = False
         self.verifying = args[0] == "--verify"
+        self.checking_all = self.verifying and args[1] == "all"
+        self.progress.setRange(0, 0)
+        if self.verifying:
+            self.check_messages = bytearray()
+            args = [*args, "--verify-progress"]
+        self.repairing = args[0] == "--repair"
+        if self.repairing:
+            args = [*args, "--wait-to-apply"]
         self.changing_files = args[0] in ("--remove", "--remove-saved", "--retire", "--restore")
         self.removing = args[0] in ("--remove", "--remove-saved")
         self.raw = bytearray()
@@ -876,14 +936,54 @@ class ModelDialog(QDialog):
             self.log.appendPlainText(p.errorString())
             self.finished(1)
 
+    def verification_progress(self, block, *, final=False):
+        """Decode complete progress lines and keep diagnostics on stderr."""
+        self.check_messages.extend(block)
+        pos = len(self.check_messages) if final else self.check_messages.rfind(b"\n") + 1
+        data = bytes(self.check_messages[:pos])
+        del self.check_messages[:pos]
+        other = []
+        for line in data.decode(errors="replace").splitlines():
+            if line.startswith("@scorework-verify "):
+                try:
+                    _, n, total, key = line.split()
+                    n, total = int(n), int(total)
+                    if 1 <= n <= total <= len(store.CATALOG) and key in store.CATALOG:
+                        title = store.CATALOG[key]["title"]
+                        self.progress.setRange(0, total)
+                        self.progress.setValue(n - 1)
+                        self.log.appendPlainText(f"Checking {n} of {total}  ·  {title}")
+                        continue
+                except ValueError:
+                    pass
+            other.append(line)
+        if other:
+            self.log.appendPlainText("\n".join(other))
+
     def read(self):
         if not self.proc:
             return
         output = bytes(self.proc.readAllStandardOutput())
         errors = bytes(self.proc.readAllStandardError())
+        if self.verifying:
+            self.verification_progress(errors)
+            errors = b""
         if self.diagnostic or self.verifying:
             self.raw.extend(output)
             output = b""
+        if self.repairing and not self.changing_files:
+            # QProcess can split a line at any byte. Wait for a complete
+            # marker and close the cancellation window before applying.
+            self.raw.extend(output)
+            pos = self.raw.rfind(b"\n") + 1
+            output = bytes(self.raw[:pos])
+            del self.raw[:pos]
+            if b"@scorework-repair-ready" in output.splitlines() and not self.cancelled:
+                self.changing_files = True
+                self.cancel.hide()
+                self.proc.write(b"apply\n")
+                self.proc.closeWriteChannel()
+                output = output.replace(b"@scorework-repair-ready", b"")
         text = (output + errors).decode(errors="replace").strip()
         if text:
             self.log.appendPlainText(text)
@@ -892,6 +992,8 @@ class ModelDialog(QDialog):
         if not self.proc:
             return
         self.read()
+        if self.verifying:
+            self.verification_progress(b"", final=True)
         p, self.proc = self.proc, None
         p.deleteLater()
         self.busy(False)
@@ -911,16 +1013,30 @@ class ModelDialog(QDialog):
                 self.rescan()
                 self.log.appendPlainText("Could not read the computer check.")
         else:
+            problems = []
             if self.verifying and not self.cancelled:
                 try:
-                    for key, item in json.loads(self.raw).items():
+                    results = json.loads(self.raw)
+                    for key, item in results.items():
                         issues = item["issues"]
+                        title = store.CATALOG[key]["title"]
                         store.remember_verification(self.root, key, issues)
-                        message = "; ".join(issues[:3]) if issues else "Verified " + key
-                        self.log.appendPlainText(message)
+                        if issues:
+                            problems.append(key)
+                            self.log.appendPlainText(title + "  ·  " + "; ".join(issues[:3]))
+                    count = len(results)
+                    self.log.appendPlainText(
+                        f"{count - len(problems)} of {count} packs verified."
+                        if count != 1 else ("Check the file above." if problems else "Verified " + title)
+                    )
                 except (ValueError, KeyError, TypeError, AttributeError):
                     self.log.appendPlainText("Could not read the file check.")
             self.rescan()
+            if problems and self.checking_all:
+                self.search.clear()
+                self.on_disk.setChecked(False)
+                self.list.setCurrentItem(self.rows[problems[0]])
+                self.list.scrollToItem(self.rows[problems[0]])
         if self.request:
             if not code and not self.cancelled and not check.missing(self.requested(), self.data):
                 self.accept()
@@ -935,9 +1051,10 @@ class ModelDialog(QDialog):
             self.log.appendPlainText("Cancelled. Completed packs stay available.")
         elif code:
             if self.verifying:
-                self.meta.setText("Verification failed  ·  Check the files below")
-                self.rows[self.key()].setText(1, "Check files")
-                self.rows[self.key()].setForeground(1, QColor(INK["incomplete"]))
+                self.meta.setText(
+                    "Verification failed  ·  Check the files below"
+                    if problems else "Verification stopped  ·  See details below"
+                )
             self.log.appendPlainText("Check the messages above.")
         self.log.show()
 

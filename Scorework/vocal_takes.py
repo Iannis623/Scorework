@@ -126,7 +126,8 @@ def reader_id(app, backend):
         model = receipt.stat()
     except OSError:
         return None
-    return ("take-v1", word_listen.VERSION, backend, model.st_size, model.st_mtime_ns)
+    return ("take-v2", word_listen.VERSION, backend, model.st_size, model.st_mtime_ns,
+            word_listen.reader_stamp(app, backend))
 
 
 def compare(phrases, singer, app, backend, notify, warnings, *, previous=None):

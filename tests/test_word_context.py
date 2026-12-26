@@ -311,6 +311,14 @@ def check_cache(temp, phrase, p, phones):
     assert torch.isfinite(prior).all()
     fails(word_singer.pitch_hint, src, (0.7, 1.5, notes), 2, 1)
     fails(obj.render, phrase, dict(p, end=13.0), phones, "word")
+    # The final note guide should be able to take over without keeping
+    # a second multi-gigabyte model alive. Audio caches remain usable.
+    prior = obj.render(phrase, p, phones, "word")
+    obj.release()
+    obj.release()
+    assert obj.net is None
+    assert np.array_equal(prior, obj.render(phrase, p, phones, "word"))
+    assert obj.net is None
     assert not we.has_phrase_voice(temp)
 
 

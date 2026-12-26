@@ -8,6 +8,7 @@ import sys
 
 import numpy as np
 import soundfile as sf
+import model_store
 import word_audit
 import word_edits
 
@@ -56,7 +57,7 @@ def voice_score(item, data, speaker):
     )
 
 
-def assess(request, speaker=None, reader=None):
+def assess(request, speaker=None, reader=None, *, read_clips=None):
     """Verify all audible changes in one pass, without prompting the reader."""
     data = {key: decode(request[key]) for key in LAYERS}
     if len({v.shape for v in data.values()}) != 1:
@@ -83,7 +84,7 @@ def assess(request, speaker=None, reader=None):
     peak = float(np.max(abs(error)))
     result = dict(band=peak <= (2 * (1.0 + ratio) / 32768 + 1.9e-6), residual=peak)
     targets = [i for i, p in enumerate(parts) if word_edits.check_english(p)]
-    if reader is not None and targets:
+    if (reader is not None or read_clips is not None) and targets:
         # A nearby edit can change the transcript. Read the actual line,
         # then match complete words in order, even for repeated lyrics.
         a, b, u, v = spans[targets[0]]
@@ -96,15 +97,22 @@ def assess(request, speaker=None, reader=None):
         # Show the actual free readings to the listener. These strings are
         # returned to the open player only. They never enter the disk cache.
         words = [parts[i]["new"] for i in targets]
-        mix_text = reader.decode(data["mix"][left:right])
-        vocal_text = reader.decode(edited[left:right])
+        clips = [data["mix"][left:right], edited[left:right]]
+        clips.extend(edited[slice(*spans[i][2:])] for i in targets)
+        if read_clips is not None:
+            texts, result["backend"] = read_clips(clips)
+        else:
+            texts = [reader.decode(x) for x in clips]
+        mix_text, vocal_text, *alone = texts
         mix = word_line.matched(mix_text, words)
         vocal = word_line.matched(vocal_text, words)
         mix_extra = word_line.excess(mix_text, words)
         vocal_extra = word_line.excess(vocal_text, words)
         for j, i in enumerate(targets):
-            u, v = spans[i][2:]
-            alone_text = reader.decode(edited[u:v])
+            alone_text = alone[j]
+            # Share the exact sample boundaries with the player. A timing
+            # change can move this word relative to its original position.
+            scores[i]["listening_frames"] = [left, right, *spans[i][2:]]
             scores[i]["readings"] = dict(
                 mix=mix_text, vocal=vocal_text, alone=alone_text
             )
@@ -131,15 +139,23 @@ def main(app):
     if len(payload) > 64 * 1024**2:
         raise ValueError("Choose a shorter clip.")
     request = json.loads(payload)
+    if request.get("reader") == "qwen":
+        import word_listen
+
+        def listen(clips):
+            return word_listen.read_clips(app, clips, request.get("backend", "auto"))
+
+        print(json.dumps(assess(request, read_clips=listen), allow_nan=False), flush=True)
+        return
     speaker = reader = None
     file = app / "models/performance" / word_audit.SPEAKER
-    if file.is_file():
+    if model_store.ready(app, "review"):
         import singing
 
         speaker = singing.onnx(file)
     if (
         any(word_edits.check_english(p) for p in request.get("changes", [request]))
-        and (app / "models/medium.en.pt").is_file()
+        and model_store.ready(app, "lyrics")
     ):
         import word_review
 

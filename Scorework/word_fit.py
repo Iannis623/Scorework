@@ -48,14 +48,32 @@ CONSONANTS = {
 }
 
 
-@lru_cache(maxsize=3)
 def dictionary(path):
+    # The model manager can install or replace the dictionary while the
+    # editor stays open. Do not retain a missing or outdated word list.
+    path = Path(path)
+    try:
+        info = path.stat()
+    except OSError:
+        return {}
+    return _load_dictionary(path, (info.st_dev, info.st_ino, info.st_size,
+                                   info.st_mtime_ns, info.st_ctime_ns))
+
+
+@lru_cache(maxsize=2)
+def _load_dictionary(path, identity):
+    return _parse(path)
+
+
+def _parse(path, starts=()):
     lex = {}
     try:
         with Path(path).open(encoding="utf-8", errors="replace") as f:
             for row in f:
+                if starts and not row.startswith(starts):
+                    continue
                 word, _, phones = row.partition(" ")
-                if not phones or word.endswith(")"):
+                if not phones:
                     continue
                 seq = phones.partition("#")[0].strip().split()
                 if seq and all(p in word_phones.VALID for p in seq):
@@ -63,6 +81,22 @@ def dictionary(path):
     except OSError:
         pass
     return lex
+
+
+def example_lexicon(path, cut):
+    """Avoid building a whole lexicon in a one-shot spoken preview."""
+    hint = cut.get("pronounce", "")
+    if word_phones.manual(hint):
+        return {}  # The selected entry already carries the exact sounds.
+    raw = hint or cut["new"]
+    if we.diction(cut) == "en" and re.fullmatch(r"[a-zA-Z]+[.!?,]*", raw):
+        word = raw.rstrip(".!?,").lower()
+        small = _parse(path, (word + " ", word + "("))
+        if word in small:
+            return small
+    # Coinages, contractions, numbers and respellings can depend on
+    # arbitrary other entries, including both halves of a compound.
+    return dictionary(path)
 
 
 def profile(text, language="en", lex=None):
@@ -73,7 +107,10 @@ def profile(text, language="en", lex=None):
     if lex is None:
         lex = dictionary(DEFAULT)
     local = ChainMap({}, lex)
-    words = word_diction.spelling(dict(new=text, diction=language), local, {}) or text
+    entry = dict(new=text, diction=language)
+    if text.startswith("["):
+        entry["pronounce"] = text
+    words = word_diction.spelling(entry, local, {}) or text
     phones = []
     unsure = False
     for name in map(we.clean, we.TOKEN.findall(words)):

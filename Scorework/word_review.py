@@ -6,11 +6,14 @@ must match the entire utterance, including any repeated words.
 Short clips, screams and context can throw off either check.
 """
 
+from collections import OrderedDict
+import hashlib
 import sys
 import numpy as np
 from scipy import signal
 from word_edits import TOKEN, clean
 from singing import RATE
+import model_audio
 
 
 def sound_key(text):
@@ -29,7 +32,7 @@ def exact(text, words):
 
 
 def waveform(x):
-    y = signal.resample_poly(x.mean(1).astype("float32"), 160, 441)
+    y = signal.resample_poly(model_audio.mono(x).astype("float32"), 160, 441)
     return y
 
 
@@ -84,9 +87,9 @@ class Reader:
             sys.path.pop(0)
         torch.set_num_threads(5)
         self.lib = whisper
-        self.net = whisper.load_model(
-            str(home / "models" / (checkpoint + ".pt")), device="cpu"
-        )
+        self._recent = OrderedDict()
+        self._file = home / "models" / (checkpoint + ".pt")
+        self._net = None
         self.opts = whisper.DecodingOptions(
             language="en",
             fp16=False,
@@ -95,6 +98,16 @@ class Reader:
             sample_len=26,
         )
 
+    @property
+    def net(self):
+        # A previous audition may supply every required check. Silence
+        # and exact cache hits never need to open a large checkpoint.
+        if self._net is None:
+            import whisper_local
+
+            self._net = whisper_local.load(self._file)
+        return self._net
+
     def decode(self, x):
         audio = waveform(x) if x.ndim == 2 else signal.resample_poly(x, 160, 441)
         if len(audio) < 1000 or audio.std() < 0.0001:
@@ -102,10 +115,21 @@ class Reader:
         audio = np.pad(
             (audio * (0.15 / (audio.std() + 1.0e-6))).astype("f"), (2400, 3520)
         )
+        # Repeated passes sometimes change only the band or neighbouring
+        # words. Keep a few exact decodes within this worker, keyed by what
+        # the reader heard, independent of any proposed lyric or score.
+        key = hashlib.sha256(audio).digest()
+        if key in self._recent:
+            self._recent.move_to_end(key)
+            return self._recent[key]
         mel = self.lib.log_mel_spectrogram(
             self.lib.pad_or_trim(audio), n_mels=self.net.dims.n_mels
         )
-        return self.net.decode(mel, self.opts).text.strip()
+        text = self.net.decode(mel, self.opts).text.strip()
+        self._recent[key] = text
+        if len(self._recent) > 64:
+            self._recent.popitem(last=False)
+        return text
 
     def audit(self, voice, mix, a, b, words):
         # Identical spacing for every candidate. Never count an isolated

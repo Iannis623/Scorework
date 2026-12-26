@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
 import studio_ui as ui
 import word_edits
 from lyric_reference import export_lyrics
+from vocal_activity import follow_times
 
 
 TIMED = re.compile(r"^(\s*\[(\d+:\d{1,2}(?:\.\d+)?)\]\s*)(.*)$")
@@ -272,6 +273,8 @@ class LyricLines(QWidget):
 
         def distance(row):
             minutes, rest = self.lines[row][2].split(":")
+            if len(minutes) > 4:
+                return math.inf
             return abs(60 * int(minutes) + float(rest) - seconds)
 
         row = min(range(len(self.lines)), key=distance)
@@ -282,7 +285,8 @@ class LyricLines(QWidget):
         match = TIMED.match(self.editor.textCursor().block().text())
         if match:
             minutes, rest = match[2].split(":")
-            return 60 * int(minutes) + float(rest)
+            if len(minutes) <= 4:
+                return 60 * int(minutes) + float(rest)
 
     def remember_selection(self):
         """Keep a deliberate word selection when a toolbar button takes focus."""
@@ -364,6 +368,24 @@ class LyricLines(QWidget):
             ("Backing" if re.fullmatch(r"\(.*\)\s*", self.lines[row][-1]) else "Lead")
             + ("  •" if changed else "")
         )
+
+    def set_holds(self, holds, deliveries):
+        labels, named = {}, {}
+        for i, (_, _, stamp, words) in enumerate(self.lines):
+            minutes, seconds = stamp.split(":")
+            if len(minutes) > 4 or words.lstrip().startswith("("):
+                continue
+            start = 60 * int(minutes) + float(seconds)
+            if start in holds:
+                labels[i] = max(holds[start], key=lambda h: h.duration)
+            delivery = deliveries.get(start)
+            if delivery and delivery.name:
+                named[i] = delivery
+            item = self.table.item(i, 2)
+            item.setToolTip(words + ("\n" + delivery.description if i in named else ""))
+        delegate = self.table.itemDelegateForColumn(2)
+        delegate.holds, delegate.deliveries = labels, named
+        self.table.viewport().update()
 
     def follow_cursor(self):
         if self.updating or not self.lines:
@@ -642,6 +664,8 @@ class _LyricMatches(QStyledItemDelegate):
         super().__init__(table)
         self.rows = {}
         self.targets = {}
+        self.holds = {}
+        self.deliveries = {}
 
     def clear(self):
         self.rows.clear()
@@ -667,16 +691,44 @@ class _LyricMatches(QStyledItemDelegate):
         return super().editorEvent(event, model, option, index)
 
     def paint(self, painter, option, index):
+        held = self.holds.get(index.row())
+        delivery = self.deliveries.get(index.row())
+        if not held and not delivery:
+            return self.paint_words(painter, option, index)
+        # Reserve a separate area, so badges never cover a word or become
+        # searchable text, even when the query matches a timestamp.
+        if delivery:
+            available = max(60, option.rect.width() - 230 - option.fontMetrics.horizontalAdvance(delivery.duration))
+            sound = option.fontMetrics.elidedText(delivery.caption, Qt.TextElideMode.ElideRight, available)
+            text = (sound + "   " + delivery.duration).rstrip()
+        else:
+            text = f"Hold ≈ {held.duration:.1f} s"
+        size = option.fontMetrics.horizontalAdvance(text) + 32
+        if option.rect.width() < size + 180:
+            return self.paint_words(painter, option, index)
+        words = QStyleOptionViewItem(option)
+        words.rect = option.rect.adjusted(0, 0, -size, 0)
+        self.paint_words(painter, words, index, full=option)
+        painter.save()
+        painter.setPen(QColor("#9af2d6" if held else "#f5d399"))
+        area = option.rect.adjusted(option.rect.width() - size, 0, -12, 0)
+        painter.drawText(area, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, text)
+        painter.restore()
+
+    def paint_words(self, painter, option, index, full=None):
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         style = opt.widget.style()
         rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, opt.widget)
         text = self.visible_text(opt, rect.width())
+        original = opt.text
         spans = self.spans(index, selected, text)
-        if not spans:
+        if not spans and full is None:
             return super().paint(painter, option, index)
         opt.text = ""
+        if full is not None:
+            opt.rect = full.rect
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
         if not text:
             return
@@ -688,6 +740,19 @@ class _LyricMatches(QStyledItemDelegate):
             span.length = length
             span.format = fmt
             formats.append(span)
+        if full is not None and index.row() in self.holds:
+            # The time column is part of the list string, but separate in the
+            # table. Never apply the underline to search text elided on the left.
+            lead = original.partition("     ")[2] if isinstance(opt.widget, QListWidget) else original
+            offset = len(original) - len(lead.lstrip())
+            lo, hi = self.holds[index.row()].mark
+            if text.startswith(original[:offset + hi]):
+                mark = QTextLayout.FormatRange()
+                mark.start = utf16_length(original[:offset + lo])
+                mark.length = utf16_length(original[offset + lo:offset + hi])
+                mark.format.setFontUnderline(True)
+                mark.format.setUnderlineColor(QColor("#8cebcf"))
+                formats.append(mark)
         layout.setFormats(formats)
         layout.beginLayout()
         line = layout.createLine()
@@ -772,6 +837,7 @@ class ListeningLines(QListWidget):
         self.idle_icon = QIcon(blank)
         self.hits = []
         self.query = ""
+        self.held_only = False
         for seconds, words in cues:
             if not self.times or self.times[-1] != seconds:
                 # Empty timestamps end a caption during an instrumental break.
@@ -787,6 +853,29 @@ class ListeningLines(QListWidget):
             if self.at[-1] is None or self.count() not in self.backing:
                 self.at[-1] = self.count()
             self.addItem(item)
+        self.display_times = self.times
+
+    def set_holds(self, holds, deliveries):
+        self.display_times = follow_times(self.times, holds)
+        labels, named = {}, {}
+        for i in range(self.count()):
+            item = self.item(i)
+            start = item.data(Qt.ItemDataRole.UserRole)
+            if i in self.backing:
+                continue
+            description = ""
+            if start in holds:
+                labels[i] = max(holds[start], key=lambda h: h.duration)
+                description = f"Vocal held for approximately {labels[i].duration:.1f} seconds"
+            delivery = deliveries.get(start)
+            if delivery and delivery.name:
+                named[i] = delivery
+                description = (delivery.description + "   " + delivery.duration).rstrip()
+            words = item.text().partition("     ")[2]
+            item.setToolTip(words + ("\n" + description if description else ""))
+            item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, description)
+        self.matches.holds, self.matches.deliveries = labels, named
+        self.viewport().update()
 
     def selected_time(self):
         item = self.currentItem()
@@ -809,7 +898,7 @@ class ListeningLines(QListWidget):
             self.scrollToItem(self.currentItem(), QAbstractItemView.ScrollHint.PositionAtCenter)
 
     def sync(self, seconds, follow, *, force=False):
-        i = bisect_right(self.times, seconds) - 1
+        i = bisect_right(self.display_times, seconds) - 1
         row = self.at[i] if i >= 0 else None
         if not force and row == self.sounding:
             return False
@@ -818,23 +907,37 @@ class ListeningLines(QListWidget):
         self.sounding = row
         if row is not None:
             self.item(row).setIcon(self.play_icon)
-        if follow and not self.query:
+        if follow and not self.query and not self.held_only:
             if row is None and force:
                 row = next((r for r in reversed(self.at[:i + 1]) if r is not None), 0)
             if row is not None and row < self.count():
                 self.center(row)
         return True
 
-    def find(self, query, seconds):
+    def find(self, query, seconds, *, held_only=False):
         self.query = query.strip()
+        self.held_only = held_only
         words = sorted(set(query.split()), key=len, reverse=True)
         self.matches.pattern = re.compile("|".join(map(re.escape, words)), re.I) if words else None
         self.matches.clear()
         with QSignalBlocker(self):
             ui.filter_list(self, query)
+            if words:
+                # Only the actual label and detail join the lyric search.
+                # Explanatory tooltip text must not create spurious matches.
+                terms = [word.casefold() for word in words]
+                for i, delivery in self.matches.deliveries.items():
+                    item = self.item(i)
+                    text = (item.text() + " " + delivery.description).casefold()
+                    if all(term in text for term in terms):
+                        item.setHidden(False)
+            if held_only:
+                for i in range(self.count()):
+                    if i not in self.matches.holds:
+                        self.item(i).setHidden(True)
         self.hits = [i for i in range(self.count()) if not self.item(i).isHidden()]
         self.sync(seconds, True, force=True)
-        if words and self.hits:
+        if (words or held_only) and self.hits:
             self.center(self.hits[0])
         self.viewport().update()
 

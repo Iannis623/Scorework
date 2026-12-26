@@ -100,7 +100,36 @@ def test():
         assert unchanged == old and len(warnings) == 1 and "optional" in warnings[0]
 
 
+def choose_take():
+    detector = v.TakeLetters(Path("unused"))
+    old = dict(new="light!", start=0., end=.7, voice_fit=.96, recognized={"mix": False, "vocal": True},
+               delivery={"timing_ms": 24.}, flow={"mean_absolute_db": .18})
+    best = (1.2, old, "a")
+    other = (1.15, dict(old, voice_fit=.93), "b")
+    with patch.object(detector, "read", side_effect=["like", "light"]):
+        assert detector.choose([best, other], best) is other
+        assert other[1]["letter_choice"] and not other[1]["recognized"]["mix"]
+    # Preserve the listener's choice, good melody, successful words and
+    # timing. A forced spelling match alone never wins the comparison.
+    with patch.object(detector, "read", side_effect=AssertionError):
+        for changes in (dict(take=2), dict(guide="notes"), dict(voicing="plain"),
+                        dict(pronounce="lite"), dict(recognized={"mix": True}),
+                        dict(sample_info={"name": "me"}), dict(new="light blue")):
+            leader = (1.2, dict(old, **changes), "a")
+            assert detector.choose([leader, other], leader) is leader
+        for changes in (dict(voice_fit=.88), dict(flow={"mean_absolute_db": .8}),
+                        dict(delivery={"timing_ms": 98.}), dict(recognized={"vocal": False})):
+            trial = (1.15, dict(old, **changes), "b")
+            assert detector.choose([best, trial], best) is best
+    with patch.object(detector, "read", return_value="light") as read:
+        assert detector.choose([best, other], best) is best and read.call_count == 1
+    with patch.object(detector, "read", side_effect=RuntimeError) as read:
+        assert detector.choose([best, other], best) is best
+        assert detector.choose([best, other], best) is best and read.call_count == 1
+
+
 if __name__ == "__main__":
+    choose_take()
     test()
     print(
         "Acoustic checks, short substitutions, protected words and optional reader behavior passed"

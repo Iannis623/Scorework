@@ -1511,10 +1511,10 @@
   },
   "tone": {
     "title": "Match tone",
-    "about": "WavLM helps balance vocal colour. Its score is a fit of that adjustment.",
+    "about": "WavLM uses the local model libraries in Studio words to balance vocal colour. Its score measures the fit of that adjustment.",
     "license": "See WavLM model card",
     "terms": "https://huggingface.co/microsoft/wavlm-base-plus-sv",
-    "requires": [],
+    "requires": ["studio"],
     "sources": [
       {
         "url": "https://huggingface.co/microsoft/wavlm-base-plus-sv/resolve/feb593a6c23c1cc3d9510425c29b0a14d2b07b1e/config.json",

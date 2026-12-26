@@ -19,6 +19,8 @@ import stem_audio
 import word_samples as ws
 import word_recording as wr
 import word_timing
+import model_store
+import model_audio
 import word_edits as we
 
 WINDOW = 12
@@ -125,7 +127,7 @@ def match_prefix(ref, phrases, source, target):
         return None
 
     def spectral(t, a, b):
-        x = word_timing.extract(ref, t + a, t + b).mean(1)
+        x = model_audio.mono(word_timing.extract(ref, t + a, t + b))
         f, u, z = signal.stft(
             signal.resample_poly(x, 160, 441), 16000, nperseg=768, noverlap=688
         )
@@ -209,8 +211,8 @@ def speech_model(home):
 def tts_sample(assets, root, base, item, text, style, take_number, language="Auto"):
     """Short, optional TTS candidate. Only trusted local weights and packages."""
     home = Path(assets) / "Qwen3-TTS-12Hz-0.6B-Base"
-    if not (home / "model.safetensors").is_file():
-        raise ValueError("Install the optional Qwen speech voice to use this option.")
+    if not model_store.ready(Path(assets).parent.parent, "speech"):
+        raise ValueError("Open Models and install or repair the Qwen speech voice first.")
     if not we.TOKEN.search(text) or len(text) > 80:
         raise ValueError("Enter one word or a short phrase to speak.")
     if language not in ws.LANGUAGES:
@@ -220,7 +222,7 @@ def tts_sample(assets, root, base, item, text, style, take_number, language="Aut
     a = max(0, q["start"] - 0.30)
     b = min(a + 6.0, q["start"] + sum(d for w, d in q["units"]) * 512 / RATE + 0.21)
     phrase = " ".join(w for w, d in q["units"])
-    samples = word_timing.extract(root / "vocals.flac", a, b).mean(1)
+    samples = model_audio.mono(word_timing.extract(root / "vocals.flac", a, b))
     if len(samples) < 0.45 * RATE or wr.rms(samples) < 0.001:
         raise ValueError("Choose a clearer reference line for speech.")
     x = signal.resample_poly(samples, 80, 147)

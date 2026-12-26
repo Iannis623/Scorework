@@ -12,6 +12,8 @@ from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolic
 import studio_ui as ui
 import word_edits
 from lyric_reference import time_text
+from vocal_activity import follow_times
+import vocal_delivery
 
 
 def key(value):
@@ -140,7 +142,7 @@ class Line:
             i += 1
 
 
-def timed_lines(cues, words, changes=()):
+def timed_lines(cues, words, changes=(), *, align_attacks=True):
     by_time = {}
     for start, text in cues:
         text = text.strip()
@@ -180,6 +182,8 @@ def timed_lines(cues, words, changes=()):
         # A rendered cut can begin just before the written cue. Keep its
         # leading consonant when jumping to the first word. Only adjust the
         # guide for this particular take, never the saved lyric timestamps.
+        if not align_attacks:
+            return lines
         for i, line in enumerate(lines):
             if not line.marks:
                 continue
@@ -189,6 +193,51 @@ def timed_lines(cues, words, changes=()):
                     continue
                 line.start = a
     return lines
+
+
+@dataclass(frozen=True)
+class HeldWord:
+    start: float
+    end: float
+    mark: tuple
+
+    @property
+    def duration(self):
+        return self.end - self.start
+
+
+def held_words(rows, activity):
+    """Associate steady vocal sounds with unambiguous lead words, read-only.
+
+    A late one-word cue can land well inside a growl. For a phrase, require
+    aligned word times so a run across several syllables never labels one
+    arbitrary word. A blank lyric remains an explicit stop.
+    """
+    result = {}
+    if not activity or not activity.runs:
+        return result
+    for i, row in enumerate(rows):
+        if not row.text or row.text.startswith("(") or len(row.text) > 4096:
+            continue
+        words = list(word_edits.TOKEN.finditer(row.text))
+        single = len(words) == 1
+        marks = ((row.start, row.start, *words[0].span()),) if single else row.marks
+        following = rows[i + 1] if i + 1 < len(rows) else None
+        until = following.start if following else activity.duration
+        for j, (stamp, stop, lo, hi) in enumerate(marks):
+            if not single and len(word_edits.TOKEN.findall(row.text[lo:hi])) != 1:
+                continue
+            prior = prior_end = None
+            if i:
+                previous = rows[i - 1]
+                prior = max([previous.start] + [m[0] for m in previous.marks])
+                prior_end = previous.marks[-1][1] if previous.marks else None
+            limit = min(until, marks[j + 1][0]) if j + 1 < len(marks) else until
+            held = activity.held(stamp, stop, limit, single=single,
+                                 previous=prior, previous_end=prior_end)
+            if held:
+                result.setdefault(row.start, []).append(HeldWord(*held, (lo, hi)))
+    return result
 
 
 class Caption(QLabel):
@@ -293,12 +342,49 @@ class Caption(QLabel):
         painter.end()
 
 
+class HoldProgress(QLabel):
+    """Keep the original cue clock. Only the sound's progress is estimated."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("green")
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setContentsMargins(0, 0, 0, 5)
+        self.setAccessibleName("Vocal delivery and timing")
+        self.fraction = 0.
+        self.hide()
+
+    def display(self, word, hold, seconds, delivery=None):
+        if delivery and delivery.name:
+            short = self.fontMetrics().elidedText(delivery.name, Qt.TextElideMode.ElideRight, 156)
+            self.setText((short + "  " + delivery.duration).rstrip())
+            description = (delivery.description + "  " + delivery.duration).rstrip()
+        else:
+            self.setText(f"Hold ≈ {hold.duration:.1f} s")
+            description = f"{word} held for approximately {hold.duration:.1f} seconds"
+        self.fraction = (seconds - hold.start) / hold.duration if hold else None
+        self.setAccessibleDescription(description)
+        self.setToolTip(description + "\nOpen Lyrics to hear the vocal or edit the label.")
+        self.show()
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.fraction is None:
+            return
+        p = QPainter(self)
+        p.fillRect(0, self.height() - 3, self.width(), 3, QColor("#42495d"))
+        p.fillRect(0, self.height() - 3, round(self.width() * self.fraction), 3, QColor("#88ebcd"))
+        p.end()
+
+
 class LyricGuide(QFrame):
     jump = pyqtSignal(float)
     closeRequested = pyqtSignal()
 
-    def __init__(self):
+    def __init__(self, config=None):
         super().__init__()
+        self.config = config
         self.setObjectName("lyricGuide")
         self.setStyleSheet("QFrame#lyricGuide { background:#1b202c; border-radius:6px; }")
         row = QHBoxLayout(self)
@@ -323,10 +409,12 @@ class LyricGuide(QFrame):
         self.clock.setMinimumWidth(94)
         self.caption = Caption()
         self.caption.jump.connect(self.jump)
+        self.hold = HoldProgress()
         self.dismiss = control("close", "Hide lyrics above the sheet", self.closeRequested.emit)
         row.addWidget(self.previous)
         row.addWidget(self.clock)
         row.addWidget(self.caption, 1)
+        row.addWidget(self.hold)
         row.addWidget(self.next)
         row.addWidget(self.dismiss)
         self.reset()
@@ -336,18 +424,36 @@ class LyricGuide(QFrame):
         self.times = []
         self.rows = []
         self.voiced = []
+        self.voice = None
+        self.holds = {}
+        self.deliveries = {}
+        self.hold.hide()
         self.state = None
         self.position = 0.0
         self.caption.display("", None, False)
 
-    def set_lines(self, cues, details):
+    def set_lines(self, cues, details, voice=None, activity=None):
         self.reset()
         self.rows = timed_lines(cues, cue_words(*details), details[1])
+        self.voice = voice
         self.times = [row.start for row in self.rows]
         self.voiced = [row.start for row in self.rows if row.text]
+        self.set_activity(activity)
         if self.voiced:
             self.show()
             self.sync(0)
+
+    def loaded(self, path, activity):
+        if self.voice == path:
+            self.set_activity(activity)
+            self.sync(self.position)
+
+    def set_activity(self, activity):
+        self.holds = held_words(self.rows, activity)
+        self.deliveries = vocal_delivery.describe(self.config, activity, self.rows, self.holds)
+        self.display_times = follow_times(self.times, self.holds)
+        self.display_voiced = [t for t, row in zip(self.display_times, self.rows) if row.text]
+        self.state = None
 
     def step(self, direction):
         target = self.before if direction < 0 else self.after
@@ -359,16 +465,33 @@ class LyricGuide(QFrame):
             return
         self.position = seconds
         self.caption.position = seconds
-        i = bisect_right(self.times, seconds + 0.0001) - 1
+        i = bisect_right(self.display_times, seconds + 0.0001) - 1
         current = self.rows[i] if i >= 0 else None
         active = current is not None and bool(current.text)
-        n = bisect_right(self.voiced, seconds + 0.0001)
+        n = bisect_right(self.display_voiced, seconds + 0.0001)
         before = n - 2 if active else n - 1
         self.before = self.voiced[before] if before >= 0 else None
         self.after = self.voiced[n] if n < len(self.voiced) else None
         mark = None
         if active:
             mark = next(((lo, hi) for a, b, lo, hi in current.marks if a <= seconds < b), None)
+        # Keep the meter moving even when the highlighted word is unchanged.
+        holds = self.holds.get(current.start, ()) if active else ()
+        held = next((h for h in holds if h.start <= seconds < h.end), None)
+        delivery = self.deliveries.get(current.start) if active else None
+        if held:
+            mark = held.mark
+            tagged = delivery if delivery and delivery.interval == (held.start, held.end) else None
+            self.hold.display(current.text[slice(*mark)], held, seconds, tagged)
+        else:
+            if delivery and delivery.name and not holds:
+                # A short callout may last just a few frames. Leave its label
+                # readable for the line without implying that it is sustained.
+                self.hold.display(current.text, None, seconds, delivery)
+            else:
+                self.hold.hide()
+            if any(h.mark == mark for h in holds):
+                mark = None
         state = (i, mark)
         if self.state == state:
             return

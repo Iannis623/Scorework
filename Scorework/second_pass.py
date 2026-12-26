@@ -87,9 +87,9 @@ def decode(result, scale, left, start, end):
 
 
 def verify(first, x, spans, model_path, progress, mix=None):
-    import lyrics, whisper
+    import lyrics, whisper_local
 
-    model = whisper.load_model(str(model_path), device="cpu")
+    model = whisper_local.load(model_path)
     intervals = list(lyrics.chunks([s for s in spans if s[1] - s[0] > 0.7], x))
     second = []
     for i, (l, r) in enumerate(intervals):
@@ -142,8 +142,10 @@ def verify(first, x, spans, model_path, progress, mix=None):
 def check(words, voice, spans, app, source, progress):
     import whisper
 
+    import model_store
+
     model = app / "models/large-v3-turbo.pt"
-    if not model.is_file() or not words:
+    if not words or not model_store.ready(app, "turbo"):
         return words
     import numpy as np
 

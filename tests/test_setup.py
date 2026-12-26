@@ -110,6 +110,7 @@ def test_cli(base):
     assert not {"turbo", "reader"} & set(check.recommended(dict(stereo, double_check=False), data))
     edit = dict(mode="LyricEdit", singer="word_studio", cuts=[{"guide": "notes"}])
     assert "guide" not in check.needs(edit, data)
+    assert "guide" not in check.needs(dict(edit, cuts=[dict(guide="hold")]), data)
     edit.update(match_tone=True, check_words=True, cuts=[{"guide": "phrase"}])
     assert {"tone", "guide", "turbo", "studio"} <= set(check.needs(edit, data))
     assert check.recommended({"mode": "Instrument", "companion": True}, data) == [
@@ -194,9 +195,27 @@ def test_pack(base):
         original.write_bytes(b"X" * len(data))
         result = store.inspect_pack(root, "test", hashes=True)
         assert result["state"] == "incomplete"
-        store.remember_verification(root, "test", result["issues"])
+        before = store.fingerprint(root, "test")
+        store.remember_verification(root, "test", result["issues"], persist=True)
+        assert not store.ready(root, "test")
+        # A fresh worker must also decline this same-size damaged model.
+        store._bad_files.clear()
         assert store.inspect_pack(root, "test")["state"] == "incomplete"
-        original.write_bytes(data)
+        assert store.fingerprint(root, "test") != before
+        with patch.dict(store.CATALOG, {"feature": dict(fake, requires=["test"], files={})}):
+            assert not store.ready(root, "feature")
+            old = store.fingerprint(root, "feature")
+            original.write_bytes(data)
+            assert store.ready(root, "feature")
+            assert store.fingerprint(root, "feature") != old
+        store.remember_verification(root, "test", [], persist=True)
+        assert not store._failures(root, "test")
+        with patch.dict(store.EXTRA, {"test": ["runtime/adapter.py"]}):
+            assert not store.ready(root, "test")
+            runtime = root / "models/runtime/adapter.py"
+            runtime.parent.mkdir()
+            runtime.write_text("# local runtime")
+            assert store.ready(root, "test")
         assert store.inspect_pack(root, "test")["state"] == "ready"
         original.write_bytes(b"x")
         with raises(FileExistsError):

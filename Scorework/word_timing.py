@@ -1,10 +1,15 @@
 """Refine the time of a word in isolated stereo singing."""
 
+from functools import lru_cache
+from pathlib import Path
+
 import numpy as np
 from scipy import ndimage, signal
 import soundfile as sf
-from singing import RATE
-from word_edits import clean
+from singing import FPS, RATE
+import vocal_activity
+import model_audio
+from word_edits import clean, minimum_ms
 
 
 def extract(path, start, end):
@@ -30,6 +35,7 @@ def _repetitions(phrases, changes):
         (p["phrase"], p["first"]): p
         for p in changes
         if not p.get("reviewed")
+        and not p.get("detected_delivery")
         and p.get("timing") != "swap"
         and p["last"] == p["first"] + 1
     }
@@ -160,7 +166,7 @@ def _single(path, q, cut, length):
         return
     start = max(0.0, a - 0.54)
     stop = min(length, b + 0.34)
-    x = extract(path, start, stop).mean(1)
+    x = model_audio.mono(extract(path, start, stop))
     if len(x) < 0.14 * RATE:
         return
     step = round(0.005 * RATE)
@@ -394,7 +400,7 @@ def protect_edges(file, phrase, original, cut, length):
         and clean(units[first - 1][0]).endswith(release)
         and not clean(units[first][0]).startswith(sounds)
     ):
-        offset = earlier_release(extract(file, a - 0.185, a + 0.1).mean(1))
+        offset = earlier_release(model_audio.mono(extract(file, a - 0.185, a + 0.1)))
         if offset:
             a = round(a + offset / 1000, 5)
             cut.update(start=a, edge_checked=True, early_release_ms=offset)
@@ -412,7 +418,7 @@ def protect_edges(file, phrase, original, cut, length):
     if not (protect_before or protect_after):
         return
     left = max(0.0, a - 0.21)
-    x = extract(file, left, min(length, b + 0.34)).mean(1)
+    x = model_audio.mono(extract(file, left, min(length, b + 0.34)))
     if len(x) < 0.14 * RATE:
         return
     step = round(0.005 * RATE)
@@ -452,7 +458,99 @@ def protect_edges(file, phrase, original, cut, length):
             cut["timing"] = "vocal boundary"
 
 
-def timings(file, phrases, edits):
+@lru_cache(maxsize=1)
+def _activity(path, stamp):
+    # A worker may review several candidate takes from the same file.
+    # Do not keep stem samples, or reuse measurements after a new separation.
+    return vocal_activity.analyse(path)
+
+
+def _deliveries(file, phrases, edits, suggestions=None):
+    """Use the same isolated-vocal evidence as the desktop lyric display."""
+    possible = []
+    neighbors = []
+    for row, p in enumerate(edits):
+        p.pop("detected_delivery", None)
+        p.pop("next_call", None)
+        i = p.get("phrase")
+        if p.get("pitch_only") or p.get("timing") == "swap" or i is None:
+            continue
+        phrase = phrases[i]
+        if phrase.get("response") or "start" not in phrase:
+            continue
+        if p.get("last") == len(phrase["units"]) and i + 1 < len(phrases):
+            following = phrases[i + 1]
+            if (not following.get("response") and "start" in following
+                    and len(following.get("units", ())) == 1):
+                neighbors.append((p, i + 1))
+        if (p.get("last") == p.get("first", -2) + 1
+                and (len(phrase["units"]) == 1 or p["end"] - p["start"] >= .6)):
+            possible.append((row, p))
+    if not possible and not neighbors:
+        return
+    try:
+        stat = Path(file).stat()
+        track = _activity(Path(file), (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+    except (OSError, RuntimeError, ValueError):
+        # Optional analysis may be unavailable, e.g. for very long stems.
+        return
+    def measure(i, first):
+        phrase = phrases[i]
+        single = len(phrase["units"]) == 1
+        start = phrase["start"] + sum(d for _, d in phrase["units"][:first]) / FPS
+        stop = start + phrase["units"][first][1] / FPS
+        until = track.duration
+        for j in range(i + 1, len(phrases)):
+            if phrases[j].get("start", 0) > start:
+                until = min(until, phrases[j]["start"])
+                break
+        if first + 1 < len(phrase["units"]):
+            until = min(until, stop)
+        previous = None
+        if first:
+            previous = start - phrase["units"][first - 1][1] / FPS
+        elif i and "start" in phrases[i - 1]:
+            prior = phrases[i - 1]
+            # Arrangement frames can stretch the preceding lyric across a
+            # late cue. Protect its last onset, not its inferred release.
+            previous = prior["start"] + sum(d for _, d in prior["units"][:-1]) / FPS
+        interval = track.held(start, stop, until, single=single, previous=previous)
+        if not interval and single:
+            burst = track.sound(start, until)
+            if burst and burst[1] - burst[0] < vocal_activity.HOLD:
+                interval = burst
+        return track.technique(interval), interval
+
+    for row, p in possible:
+        kind, interval = measure(p["phrase"], p["first"])
+        if not kind:
+            continue
+        a, b = interval
+        if suggestions is not None:
+            suggestions[row] = (kind, interval)
+        if p.get("reviewed"):
+            # Respect a user trim. A moved cut might refer to a different
+            # sound entirely, so never trust a suggestion from an old draft.
+            if not vocal_activity.same_call(p["start"], p["end"], interval):
+                continue
+        else:
+            if (b - a) * 1000 < minimum_ms(p.get("pronounce") or p.get("new", "")):
+                continue
+            p.update(start=a, end=b, timing="vocal boundary")
+        p["detected_delivery"] = kind
+
+    # A late cue can give the preceding word several seconds of the scream.
+    # Reserve its attack even if the user only changed that preceding word.
+    for p, following in neighbors:
+        kind, interval = measure(following, 0)
+        if not kind or p.get("detected_delivery"):
+            continue
+        onset = interval[0]
+        if p["start"] < onset <= p["end"] + .4:
+            p["next_call"] = onset
+
+
+def timings(file, phrases, edits, *, suggestions=None):
     """Adjust repeated words by matching vocal spectra across their phrases.
 
     Word alignments in an empty instrumental gap can be seconds early or
@@ -460,6 +558,7 @@ def timings(file, phrases, edits):
     of the same words. Nonrepeating edits keep the original cue as a prior.
     """
     changes = [dict(p) for p in edits]
+    _deliveries(file, phrases, changes, suggestions)
     if all(p.get("reviewed") for p in changes):
         return changes
     length = sf.info(file).duration
@@ -468,7 +567,7 @@ def timings(file, phrases, edits):
         total = np.median([p["end"] - p["start"] for p in items])
         for p in items:
             start = max(0, p["start"] - 2.85)
-            x = extract(file, start, p["end"] + 2.35).mean(1)
+            x = model_audio.mono(extract(file, start, p["end"] + 2.35))
             if len(x) < RATE:
                 continue
             f, ts, z = signal.stft(
@@ -554,7 +653,7 @@ def timings(file, phrases, edits):
             ):
                 p.update(start=a, end=b, timing="repeated phrase")
     for original, p in zip(edits, changes):
-        if p.get("reviewed") or p.get("timing") == "swap":
+        if p.get("reviewed") or p.get("timing") == "swap" or p.get("detected_delivery"):
             continue
         phrase = phrases[p["phrase"]]
         if p.get("timing") != "repeated phrase":
@@ -586,6 +685,8 @@ def timings(file, phrases, edits):
                         echo_checked=True,
                     )
         protect_edges(file, phrase, original, p, length)
+        if "next_call" in p and p["next_call"] < p["end"]:
+            p.update(end=p["next_call"], timing="vocal boundary")
     return changes
 
 
@@ -650,7 +751,8 @@ if __name__ == "__main__":
     root = Path(request["session"])
     take = stem_audio.generated(root)
     phrases = json.loads((take / "Arrangement.json").read_text())["phrases"]
-    rows = timings(root / "vocals.flac", phrases, request["patches"])
+    suggestions = {}
+    rows = timings(root / "vocals.flac", phrases, request["patches"], suggestions=suggestions)
     if request.get("references"):
         from word_studio import prompt_indices
 
@@ -660,6 +762,7 @@ if __name__ == "__main__":
             start = q["start"]
             duration = sum(d for _, d in q["units"]) * 512 / RATE
             references.append([i, start, duration, " ".join(w for w, _ in q["units"])])
-        print(json.dumps(dict(rows=rows, references=references, base=take.name)))
+        print(json.dumps(dict(rows=rows, references=references, base=take.name,
+                              suggestions=suggestions)))
     else:
         print(json.dumps(rows))

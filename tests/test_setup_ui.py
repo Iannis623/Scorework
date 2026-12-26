@@ -4,7 +4,7 @@ import os
 import runpy
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.update(QT_QPA_PLATFORM="offscreen", SDL_AUDIODRIVER="dummy")
 from PyQt6.QtCore import QTimer, QUrl
@@ -59,6 +59,7 @@ def check(home):
     dialog.show()
     QTest.qWait(80)
     assert dialog.rows["computer"].text(1) == "Setup needed"
+    assert dialog.verify_all.isHidden()
     assert "worker" in dialog.info.text().lower()
     assert set(dialog.rows) == {
         "computer",
@@ -101,7 +102,50 @@ def check(home):
     dialog.list.setCurrentItem(dialog.rows["playback"])
     dialog.refresh.click()
     assert dialog.rows["playback"].text(1) == "Check files"
+    assert dialog.verify_all.isHidden()
+    dialog.list.setCurrentItem(dialog.rows["computer"])
+    assert dialog.verify_all.isVisible()
+    dialog.verify_all.click()
+    wait(lambda: dialog.proc is None)
+    assert dialog.key() == "playback" and dialog.verify_all.isHidden()
+    assert "Checking 1 of 1" in dialog.log.toPlainText(), dialog.log.toPlainText()
+    assert "Unexpected size" in dialog.log.toPlainText()
+    assert dialog.rows["computer"].text(1) == "Setup needed"
+    dialog.log.clear()
+    dialog.verification_progress(b"@scorework-ver")
+    assert not dialog.log.toPlainText()
+    dialog.verification_progress(b"ify 2 3 playback\r\nmessage")
+    assert "Checking 2 of 3" in dialog.log.toPlainText() and dialog.progress.value() == 1
+    dialog.verification_progress(b" continued", final=True)
+    assert "message continued" in dialog.log.toPlainText()
     assert dialog.action.text() == "Verify" and dialog.retire.isHidden()
+    assert dialog.repair.isVisible() and dialog.repair.isEnabled()
+    with patch.object(dialog, "run") as run:
+        QTimer.singleShot(40, cancel)
+        dialog.repair.click()
+        assert not run.called
+
+        def approve_repair():
+            box = app.activeModalWidget()
+            next(b for b in box.buttons() if b.text() == "Repair").click()
+
+        QTimer.singleShot(40, approve_repair)
+        dialog.repair.click()
+        run.assert_called_once_with(["--repair", "playback"])
+        assert (models / "TimGM6mb.sf2").read_bytes() == b"partial"
+    # Activation may start only after the cancel control is disabled.
+    process = Mock()
+    process.readAllStandardOutput.side_effect = [b"Ready\n@scorework-rep", b"air-ready\r\n"]
+    process.readAllStandardError.return_value = b""
+    dialog.proc, dialog.repairing, dialog.verifying = process, True, False
+    dialog.raw, dialog.cancelled, dialog.changing_files = bytearray(), False, False
+    dialog.read()
+    assert not process.write.called
+    dialog.read()
+    assert dialog.cancel.isHidden() and dialog.changing_files
+    process.write.assert_called_once_with(b"apply\n")
+    process.closeWriteChannel.assert_called_once()
+    dialog.proc, dialog.changing_files = None, False
     dialog.action.click()
     wait(lambda: dialog.proc is None)
     assert "Unexpected size" in dialog.log.toPlainText(), dialog.log.toPlainText()
@@ -137,6 +181,16 @@ def check(home):
         def check_install():
             window = app.activeModalWidget()
             requests.append(window.request)
+            assert "Verify" in window.info.text() and "Repair" in window.info.text()
+            assert window.action.text() == "Check files…"
+            opened = []
+            def check_repair():
+                repair = app.activeModalWidget()
+                opened.append((repair.key(), repair.repair.isVisible(), repair.repair.isEnabled()))
+                repair.reject()
+            QTimer.singleShot(40, check_repair)
+            window.action.click()
+            assert opened == [("playback", True, True)]
             window.reject()
 
         QTimer.singleShot(40, check_install)

@@ -73,13 +73,14 @@ EXTRA = {
     "studio": [
         "performance/SoulX/lib/" + name + "/__init__.py"
         for name in ("transformers", "omegaconf", "tokenizers", "accelerate", "huggingface_hub")
-    ],
+    ] + ["performance/SoulX/lib/transformers/models/wavlm/modeling_wavlm.py"],
     "guide": [
         "performance/YingMusic-Singer-Plus/packages/" + name + "/__init__.py"
         for name in ("x_transformers", "torchdiffeq", "einx", "loguru", "frozendict")
-    ],
+    ] + ["performance/YingMusic-Singer-Plus/packages/x_transformers/x_transformers.py"],
     "reader": [
         "performance/Qwen3-ASR-1.7B-hf/packages/transformers/__init__.py",
+        "performance/Qwen3-ASR-1.7B-hf/packages/transformers/models/qwen3_asr/processing_qwen3_asr.py",
         "performance/Qwen3-ASR-1.7B-hf/packages/tokenizers/__init__.py",
     ],
     "speech": [
@@ -92,6 +93,7 @@ EXECUTABLE = {host.executable(name) for name in ("audiocpp_cli", "abc2midi", "ab
 # failure in the desktop. Remember only failures, and only for unchanged files.
 _bad_files = {}
 _MISMATCH = "Checksum mismatch for "
+_RUNTIME = "Supporting libraries differ from the installed copy. Verify after restoring them or choose Repair."
 
 
 def size_text(n):
@@ -169,21 +171,79 @@ def _identity(status):
     return (status.st_dev, status.st_ino, status.st_size, status.st_ctime_ns, status.st_mtime_ns)
 
 
-def remember_verification(root, key, issues):
-    """Keep the result of the separate verifier process for this desktop session."""
-    for name in CATALOG[key]["files"]:
+def _failures(root, key):
+    """A negative cache only. A missing entry never implies a verified file."""
+    try:
+        path = safe(root, f"checks/{key}.json")
+        if path.is_file() and path.stat().st_size <= 65536:
+            data = json.loads(path.read_bytes())
+            if isinstance(data, dict):
+                return data
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def _runtime_id(root, key):
+    """Negative checks expire when the library directory or its receipt is replaced."""
+    try:
+        folder = safe(root / "models", library_folder(key)).stat()
+        receipt = safe(root, f"receipts/{key}.json").stat()
+        return (folder.st_dev, folder.st_ino, *_identity(receipt))
+    except (OSError, ValueError):
+        return None
+
+
+def _runtime_failed(root, key, failures):
+    name = library_folder(key)
+    if not name or (name not in failures and root / "models" / name not in _bad_files):
+        return False
+    current = _runtime_id(root, key)
+    return bool(current and (failures.get(name) == list(current)
+                             or _bad_files.get(root / "models" / name) == current))
+
+
+def remember_verification(root, key, issues, *, persist=False):
+    """Pass explicit verification failures to the desktop and offline workers.
+
+    Record only the affected catalog paths, expected digests and file identity.
+    A replacement or catalog update invalidates an old failure automatically.
+    """
+    failed = {}
+    for name, (_, sha) in CATALOG[key]["files"].items():
         file = location(root, key) / name
         _bad_files.pop(file, None)
         if _MISMATCH + name in issues:
             try:
-                _bad_files[file] = _identity(file.stat())
+                _bad_files[file] = (sha, *_identity(file.stat()))
+                failed[name] = list(_bad_files[file])
             except OSError:
                 pass
+    folder = library_folder(key)
+    if folder:
+        path = root / "models" / folder
+        _bad_files.pop(path, None)
+        if _RUNTIME in issues and (current := _runtime_id(root, key)):
+            _bad_files[path] = current
+            failed[folder] = list(current)
+    if persist and (failed or _failures(root, key)):
+        try:
+            record = safe(root, f"checks/{key}.json")
+            record.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=record.parent) as tmp:
+                path = Path(tmp) / "check"
+                path.write_text(json.dumps(failed), encoding="utf-8")
+                path.replace(record)
+        except (OSError, ValueError):
+            # A read-only installation can still be verified.
+            pass
 
 
-def check_files(base, key, *, hashes=False):
+def check_files(base, key, *, hashes=False, failed=None, only=None):
     found, problems = 0, []
     for name, (size, sha) in CATALOG[key]["files"].items():
+        if only is not None and name not in only:
+            continue
         f = base / name
         try:
             if not f.is_file():
@@ -196,21 +256,38 @@ def check_files(base, key, *, hashes=False):
             elif f.name in EXECUTABLE and not os.access(f, os.X_OK):
                 problems.append(f"Cannot execute {name}")
             elif (hashes and worker.digest(f) != sha) or (
-                not hashes and _bad_files.get(f) == _identity(status)
+                not hashes and (_bad_files.get(f) == (sha, *_identity(status))
+                                or failed and failed.get(name) == [sha, *_identity(status)])
             ):
                 problems.append(_MISMATCH + name)
         except OSError as exc:
             problems.append(f"Cannot read {name} ({exc.strerror})")
     for item in EXTRA.get(key, ()):
-        if not (base / item).is_file():
-            problems.append("Missing " + item)
+        if only is not None and item not in only:
+            continue
+        try:
+            if not (base / item).is_file() or not (base / item).stat().st_size:
+                problems.append("Missing " + item)
+        except OSError:
+            problems.append("Cannot read " + item)
     return found, problems
 
 
 def inspect_pack(root, key, *, hashes=False):
     base = location(root, key)
-    found, errors = check_files(base, key, hashes=hashes)
+    failed = {} if hashes else _failures(root, key)
+    found, errors = check_files(base, key, hashes=hashes, failed=failed)
     managed = base == root / "models" and (root / "receipts" / (key + ".json")).is_file()
+    if managed and library_folder(key):
+        if hashes:
+            try:
+                record = read_receipt(safe(root, f"receipts/{key}.json"), key)
+                if _runtime_extras(base, key, record) is None:
+                    errors.append(_RUNTIME)
+            except (OSError, ValueError, RecursionError) as exc:
+                errors.append(f"Could not verify the supporting libraries ({exc})")
+        elif _runtime_failed(root, key, failed):
+            errors.append(_RUNTIME)
     # A leftover receipt can still own private libraries or prevent a restore.
     # Keep cleanup reachable even if the last weight file has gone missing.
     state = "ready" if not errors else ("incomplete" if found or managed else "missing")
@@ -232,6 +309,34 @@ def inventory(root, *, hashes=False):
             item["state"] = "blocked"
             item["issues"] = ["Requires " + CATALOG[k]["title"] for k in deps]
     return items
+
+
+def ready(root, key):
+    """Check one feature's local files and prerequisites without loading a model."""
+    return all(inspect_pack(root, name)["state"] == "ready" for name in plan([key]))
+
+
+def fingerprint(root, *keys):
+    """Stamp the weights, tokenizer, runtime and known failures for cached inference."""
+    digest = hashlib.sha256()
+    for key in plan(keys):
+        base = location(root, key)
+        failed = _failures(root, key)
+        if _runtime_failed(root, key, failed):
+            digest.update(b"runtime check failed")
+        for name in (*CATALOG[key]["files"], *EXTRA.get(key, ())):
+            file = base / name
+            try:
+                identity = _identity(file.stat())
+            except OSError:
+                identity = None
+            expected = CATALOG[key]["files"].get(name)
+            fault = bool(identity and expected and (
+                _bad_files.get(file) == (expected[1], *identity)
+                or failed.get(name) == [expected[1], *identity]
+            ))
+            digest.update(repr((name, expected, identity, fault)).encode("utf-8"))
+    return digest.hexdigest()
 
 
 def _copy_member(source, stage, target, info, length):
@@ -319,7 +424,7 @@ def library_folder(key):
     """Only these pack-private directories contain files outside the catalog."""
     if key == "studio":
         return "performance/SoulX/lib"
-    if key in EXTRA:
+    if key in EXTRA and CATALOG[key].get("directory"):
         return CATALOG[key]["directory"] + "/packages"
     return None
 
@@ -350,13 +455,38 @@ def library_files(base, key):
     return sorted(files, key=lambda p: p.relative_to(base).as_posix())
 
 
+def _library_entry(base, path):
+    return path.relative_to(base).as_posix().encode("utf-8") + b"\0" + worker.digest(path).encode("ascii")
+
+
 def library_stamp(base, files):
     """Bind the receipt to the exact bundled libraries, without trusting a deletion list."""
     digest = hashlib.sha256()
     for path in files:
-        digest.update(path.relative_to(base).as_posix().encode("utf-8") + b"\0")
-        digest.update(worker.digest(path).encode("ascii"))
+        digest.update(_library_entry(base, path))
     return digest.hexdigest()
+
+
+def _runtime_extras(base, key, record):
+    """Return local bytecode on a verified install, or None for changed libraries.
+
+    Compare both stamps in one disk pass. Old receipts may include bytecode
+    supplied by a package. Only exclude later additions if every other file
+    still matches the receipt. Never activate those extra files on restore.
+    """
+    if not record or "libraries" not in record:
+        return []
+    full, original, extras = hashlib.sha256(), hashlib.sha256(), []
+    for path in library_files(base, key):
+        entry = _library_entry(base, path)
+        full.update(entry)
+        if path.suffix == ".pyc" and path.parent.name == "__pycache__":
+            extras.append(path.relative_to(base).as_posix())
+        else:
+            original.update(entry)
+    if full.hexdigest() == record["libraries"]:
+        return []
+    return extras if original.hexdigest() == record["libraries"] else None
 
 
 def read_receipt(path, key):
@@ -414,6 +544,59 @@ def _provider(root, key, stage, offline, cache):
     subprocess.run(args, check=True, stdin=subprocess.DEVNULL)
 
 
+def _targets(source):
+    if "file" in source:
+        return (source["file"],)
+    kind = next(k for k in ("zip", "tar", "deb") if k in source)
+    return source[kind].values()
+
+
+def _stage(root, key, tmp, stage, *, offline, cache, log, only=None):
+    """Fetch and verify before exposing any new files to the audio worker."""
+    pack = CATALOG[key]
+    if "installer" in pack:
+        _provider(root, key, stage, offline, cache)
+    for source in pack["sources"]:
+        if only is not None and only.isdisjoint(_targets(source)):
+            continue
+        url, length, sha = source["url"], source["bytes"], source["sha256"]
+        blob = Path(tmp) / "input"
+        name = url.split("/")[-1]
+        log(f"{name} · {size_text(length)}")
+        local = cache / sha if cache else None
+        if local and local.is_file():
+            if local.stat().st_size != length or worker.digest(local) != sha:
+                raise ValueError(f"Bad cached file for {name}")
+            shutil.copyfile(local, blob)
+        elif offline:
+            raise RuntimeError(f"Offline source missing for {name}. Expected {sha} in --cache.")
+        else:
+            worker.download(
+                url,
+                blob,
+                sha,
+                length,
+                progress=lambda n, name=name, length=length: log(
+                    f"{name} · {min(100, 100 * n // length)}%"
+                ),
+            )
+        unpack(blob, source, pack, stage)
+        blob.unlink(missing_ok=True)
+    if "libraries" in pack and (only is None or only.intersection(EXTRA.get(key, ()))):
+        worker.packages(
+            root,
+            offline,
+            host.interpreter(root),
+            pack["libraries"],
+            stage / "performance/SoulX/lib",
+            cache=cache,
+        )
+    log("Checking files…")
+    _, errors = check_files(stage, key, hashes=True, only=only)
+    if errors:
+        raise ValueError("; ".join(errors[:3]))
+
+
 def install(root, key, *, offline=False, cache=None, log=print):
     """Stage an entire pack on the same filesystem. Never overwrite user files."""
     pack = CATALOG[key]
@@ -435,45 +618,7 @@ def install(root, key, *, offline=False, cache=None, log=print):
     with tempfile.TemporaryDirectory(dir=model_root, prefix=".incoming-") as tmp:
         stage = Path(tmp) / "pack"
         stage.mkdir()
-        if "installer" in pack:
-            _provider(root, key, stage, offline, cache)
-        for source in pack["sources"]:
-            url, length, sha = source["url"], source["bytes"], source["sha256"]
-            blob = Path(tmp) / "input"
-            name = url.split("/")[-1]
-            log(f"{name} · {size_text(length)}")
-            local = cache / sha if cache else None
-            if local and local.is_file():
-                if local.stat().st_size != length or worker.digest(local) != sha:
-                    raise ValueError(f"Bad cached file for {name}")
-                shutil.copyfile(local, blob)
-            elif offline:
-                raise RuntimeError(f"Offline source missing for {name}. Expected {sha} in --cache.")
-            else:
-                worker.download(
-                    url,
-                    blob,
-                    sha,
-                    length,
-                    progress=lambda n, name=name, length=length: log(
-                        f"{name} · {min(100, 100 * n // length)}%"
-                    ),
-                )
-            unpack(blob, source, pack, stage)
-            blob.unlink(missing_ok=True)
-        if "libraries" in pack:
-            worker.packages(
-                root,
-                offline,
-                host.interpreter(root),
-                pack["libraries"],
-                stage / "performance/SoulX/lib",
-                cache=cache,
-            )
-        log("Checking files…")
-        _, errors = check_files(stage, key, hashes=True)
-        if errors:
-            raise ValueError("; ".join(errors[:3]))
+        _stage(root, key, tmp, stage, offline=offline, cache=cache, log=log)
         receipt = safe(root, "receipts/" + key + ".json")
         receipt.parent.mkdir(parents=True, exist_ok=True)
         temp_receipt = Path(tmp) / "receipt.json"
@@ -489,6 +634,122 @@ def install(root, key, *, offline=False, cache=None, log=print):
             _place(model_root, stage, targets)
             raise
     log(f"{pack['title']} installed and checked.")
+
+
+def repair(root, key, *, offline=False, cache=None, log=print, before_apply=None):
+    """Repair a local pack in place without uninstalling its dependents.
+
+    Only catalog destinations and a pack's own runtime may be replaced. Save
+    originals outside both models and retired. Never make an older installation
+    eligible for managed removal by giving it a new receipt.
+    """
+    base = safe(root, "models")
+    if location(root, key) != base:
+        raise RuntimeError("Manage standalone installations in their own folder.")
+    pack = CATALOG[key]
+    receipt = safe(root, f"receipts/{key}.json")
+    record = read_receipt(receipt, key) if receipt.exists() else None
+    if not record and inspect_pack(root, key)["state"] == "missing":
+        raise RuntimeError("This pack is missing. Choose Install first.")
+    log(f"Checking {pack['title']}…")
+    names = set(pack["files"]).union(EXTRA.get(key, ()))
+
+    def snapshot():
+        states = {}
+        for name in sorted(names):
+            file = safe(base, name)
+            if file.exists():
+                status = file.lstat()
+                if not stat.S_ISREG(status.st_mode):
+                    raise ValueError(f"Expected a regular model file at {file}")
+                states[name] = _identity(status)
+        if library_folder(key):
+            states["runtime"] = {p: _identity(p.lstat()) for p in library_files(base, key)}
+        states["receipt"] = _identity(receipt.stat()) if receipt.exists() else None
+        return states
+
+    before = snapshot()
+    defects = {}
+    for name in names:
+        _, issues = check_files(base, key, hashes=True, only={name})
+        if issues:
+            defects[name] = issues
+    if _runtime_extras(base, key, record) is None:
+        # A private runtime is replaced as one set, even when its entry
+        # points are intact and the damage is deeper in a package.
+        defects.setdefault(EXTRA[key][0], []).append(_RUNTIME)
+    if before != snapshot():
+        raise RuntimeError("Files changed while checking this pack. Verify it again.")
+    errors = [issue for messages in defects.values() for issue in messages]
+    remember_verification(root, key, errors, persist=True)
+    broken = set(defects)
+    if not broken:
+        log("All files verified. No changes needed.")
+        return None
+
+    # Runtime packages must be a coherent set. Preserve the entire old
+    # private directory, including any local additions, in the backup.
+    folder = library_folder(key)
+    replace_runtime = folder and any(name.startswith(folder + "/") for name in broken)
+    replacements = set(broken)
+    if replace_runtime:
+        members = {name for name in names if name.startswith(folder + "/")}
+        broken.update(members)
+        replacements.difference_update(members)
+        replacements.add(folder)
+    sources = [s for s in pack["sources"] if not broken.isdisjoint(_targets(s))]
+    staged = set().union(*(_targets(s) for s in sources))
+    required = sum(pack["files"][f][0] for f in staged)
+    if "installer" in pack or replace_runtime:
+        required = installed_size(key)
+    required += max((s["bytes"] for s in sources), default=0)
+    base.mkdir(exist_ok=True, parents=True)
+    if shutil.disk_usage(base).free < required:
+        raise OSError("Allow at least " + size_text(required) + " free for repair.")
+
+    with tempfile.TemporaryDirectory(dir=base, prefix=".incoming-") as tmp:
+        stage = Path(tmp) / "pack"
+        models = stage / "models"
+        models.mkdir(parents=True)
+        _stage(root, key, tmp, models, offline=offline, cache=cache, log=log, only=broken)
+        paths = ["models/" + name for name in sorted(replacements)]
+        if replace_runtime and record:
+            record["libraries"] = library_stamp(models, library_files(models, key))
+            new_receipt = stage / "receipts" / receipt.name
+            new_receipt.parent.mkdir()
+            new_receipt.write_text(json.dumps(record, indent=2), encoding="utf-8")
+            paths.append("receipts/" + receipt.name)
+        if before_apply:
+            before_apply()
+        if before != snapshot():
+            raise RuntimeError("The installed files changed during repair. Check the pack again.")
+        # Preserve every existing target. Neither a failed download nor a
+        # partial move should leave a previously installed pack unavailable.
+        log("Applying verified replacements…")
+        existing = [name for name in paths if safe(root, name).exists()]
+        backup = None
+        if existing:
+            directory = safe(root, "repair-backups")
+            directory.mkdir(exist_ok=True, mode=0o700)
+            backup = Path(tempfile.mkdtemp(dir=directory, prefix=key + "-"))
+            log("Keeping replaced files in " + str(backup))
+        try:
+            if backup:
+                _place(root, backup, existing)
+            try:
+                _place(stage, root, paths)
+            except BaseException:
+                if backup:
+                    _place(backup, root, existing)
+                raise
+        except BaseException:
+            # Even a failed backup may move one file out and back, changing
+            # its identity. Other workers still need the verification result.
+            remember_verification(root, key, errors, persist=True)
+            raise
+    remember_verification(root, key, [], persist=True)
+    log(f"Repaired and verified {pack['title']}.")
+    return backup
 
 
 def retire(root, key):
@@ -551,15 +812,25 @@ def restore(root, key):
     if issues:
         raise ValueError("Saved copy failed verification. " + "; ".join(issues[:3]))
     record = read_receipt(safe(source, "receipt.json"), key)
-    if "libraries" in record and library_stamp(source, library_files(source, key)) != record["libraries"]:
+    extras = _runtime_extras(source, key, record)
+    if extras is None:
         raise ValueError("The supporting libraries in this copy changed. Check the saved folder.")
     base.mkdir(exist_ok=True, parents=True)
     receipt.parent.mkdir(exist_ok=True, parents=True)
-    _place(source, base, targets)
+    if extras:
+        # Preserve these locally generated files in the saved folder.
+        cache = Path(tempfile.mkdtemp(dir=source, prefix="bytecode-"))
+        _place(source, cache, extras)
     try:
-        (source / "receipt.json").rename(receipt)
+        _place(source, base, targets)
+        try:
+            (source / "receipt.json").rename(receipt)
+        except BaseException:
+            _place(base, source, targets)
+            raise
     except BaseException:
-        _place(base, source, targets)
+        if extras:
+            _place(cache, source, extras)
         raise
     # Leave unrelated files and nonempty directories in retired.
     for parent in sorted(

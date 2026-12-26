@@ -1,6 +1,7 @@
 """Private, bounded word recordings. The microphone starts only on Record."""
 
 from array import array
+from collections import OrderedDict
 import base64
 import json
 from pathlib import Path
@@ -27,6 +28,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 import word_edits as we
+import word_phones
 import word_samples as ws
 import platform_support as host
 from playback import Playback
@@ -143,7 +145,8 @@ class Job:
             lambda err: done() if err == QProcess.ProcessError.FailedToStart else None
         )
         p.finished.connect(done)
-        p.start(str(PY), ["-Bu", str(WORKER)])
+        script = WORKER.with_name("word_example.py") if data["op"] == "pronunciation" else WORKER
+        p.start(str(PY), ["-Bu", str(script)])
         p.write(json.dumps(dict(data, root=str(self.root), base=self.base)).encode())
         p.closeWriteChannel()
         self.timer.start(240000 if data["op"] == "tts" else 60000)
@@ -164,6 +167,43 @@ class Job:
             p.deleteLater()
 
 
+class ExampleJob(Job):
+    """The same local speech preview for the lyric and the recording dialogs."""
+
+    def __init__(self, parent, root, base):
+        super().__init__(parent, root, base)
+        self.cache = OrderedDict()
+
+    def hear(self, cut, neighbors, player, failed):
+        import model_store
+
+        key = (model_store.fingerprint(APP, "dictionary"), cut["new"], cut["diction"],
+               cut.get("pronounce"), neighbors)
+        if key in self.cache:
+            self.cache.move_to_end(key)
+            pcm, rate = self.cache[key]
+            player.toggle(pcm, rate=rate)
+            return
+
+        def ready(data):
+            try:
+                pcm = base64.b64decode(data["pcm"], validate=True)
+                rate = data["rate"]
+                if (type(rate) is not int or not 8000 <= rate <= 48000
+                        or not 0 < len(pcm) <= 9 * rate * 4 or len(pcm) % 4):
+                    raise ValueError
+            except (TypeError, KeyError, ValueError):
+                failed("Couldn’t read this example. Try a shorter spelling.")
+                return
+            # Replaying a comparison never adds audio to the song.
+            self.cache[key] = (pcm, rate)
+            if len(self.cache) > 8:
+                self.cache.popitem(last=False)
+            player.toggle(pcm, rate=rate)
+
+        self.start(dict(op="pronunciation", cut=cut, neighbors=neighbors), ready, failed)
+
+
 class Player:
     def __init__(self, parent, failed, playing):
         self.parent, self.failed, self.playing = parent, failed, playing
@@ -175,13 +215,13 @@ class Player:
             p.stop()
             self.playing(False)
 
-    def toggle(self, pcm):
+    def toggle(self, pcm, *, rate=R):
         if self.proc:
             self.stop()
             return
         if not pcm:
             return
-        p = self.proc = Playback(self.parent, audio=ws.wav(pcm))
+        p = self.proc = Playback(self.parent, audio=ws.wav(pcm, rate=rate))
         p.completed.connect(self.done)
         self.playing(True)
         p.start()
@@ -317,6 +357,9 @@ class Capture(QDialog):
         self.exact = []
         self.job = Job(self, root, base)
         self.player = Player(self, self.error, self.playing)
+        self.exampleJob = ExampleJob(self, root, base)
+        self.examplePlayer = Player(self, self.example_error, self.playing_example)
+        self.standard = []
         self.mic = Microphone(self, self.level, self.mic_data, self.error)
         self.pcm = b""
         self.origin = op
@@ -404,12 +447,11 @@ class Capture(QDialog):
             self.source.setMinimumContentsLength(12)
             self.source.setMaxVisibleItems(12)
             self.source.setMinimumWidth(255)
-            pick = row(
-                label("Reference" if op == "tts" else "From", wrap=False),
-                self.find,
-                self.source,
+            pick = self.pair(
+                row(label("Reference" if op == "tts" else "From", wrap=False), self.find),
+                row(self.source),
             )
-            pick.setStretch(2, 1)
+            pick.setStretch(1, 1)
             layout.addLayout(pick)
             self.find.textChanged.connect(self.filter)
             self.source.currentIndexChanged.connect(self.source_changed)
@@ -502,14 +544,9 @@ class Capture(QDialog):
         self.context.toggled.connect(self.player.stop)
         layout.addLayout(self.pair(
             row(self.play, self.context, None),
-            row(
-                label("In", wrap=False),
-                self.left,
-                label("Out", wrap=False),
-                self.right,
-                None,
-                self.locate,
-                button("Reset trim", self.reset_trim),
+            self.pair(
+                row(label("In", wrap=False), self.left, label("Out", wrap=False), self.right),
+                row(None, self.locate, button("Reset trim", self.reset_trim)),
             ),
         ))
         self.mode = choice(ws.MODES, "Use recording as")
@@ -536,11 +573,22 @@ class Capture(QDialog):
         self.phones.setToolTip(
             "Leave blank for the current lyric. For a single English word you can enter sounds, e.g. P IY1 T S AH0."
         )
-        self.useDetected = button(
-            "Use detected", lambda: self.phones.setText(" ".join(self.heard))
-        )
+        self.phones.setMinimumWidth(120)
+        self.useDetected = button("Use dictionary", self.toggle_reading)
+        self.useDetected.ensurePolished()
+        self.useDetected.setMinimumWidth(self.useDetected.sizeHint().width())
+        self.useDetected.setText("Use detected")
         self.useDetected.setEnabled(False)
-        choices.addLayout(row(self.analyze, self.phones, self.useDetected))
+        self.hearPhones = button("Hear sounds", self.hear_sounds)
+        self.hearPhones.setEnabled(False)
+        self.hearPhones.setToolTip(
+            "Listen to the sounds in the box as a spoken example. Preview plays the recording."
+        )
+        self.phones.textChanged.connect(self.sounds_changed)
+        self.advancedToggle.toggled.connect(self.stop_example)
+        choices.addLayout(self.pair(
+            row(self.analyze, self.phones), row(self.useDetected, self.hearPhones)
+        ))
         self.analysis = label()
         self.analysis.hide()
         choices.addWidget(self.analysis)
@@ -698,6 +746,7 @@ class Capture(QDialog):
         self.name.setPlaceholderText(f"{name} · {style}")
 
     def mode_changed(self, *args):
+        self.stop_example()
         guide = self.mode.currentData() == "guide"
         self.explain.setText(
             "Pronunciation follows this take’s timing and emphasis with the generated singer. English sounds are optional."
@@ -734,12 +783,15 @@ class Capture(QDialog):
         )
 
     def preview(self):
+        self.stop_example()
         if not self.busy and not self.mic.proc and self.valid():
             pad = round(R * 0.35) if self.context.isChecked() else 0
             self.preview_start = max(0, self.a - pad)
             self.player.toggle(self.pcm[self.preview_start * 4 : (self.b + pad) * 4])
 
     def busy_state(self, busy, message):
+        if busy:
+            self.stop_example()
         self.busy = busy
         self.controls.setEnabled(not busy)
         self.status.setText(message)
@@ -759,11 +811,75 @@ class Capture(QDialog):
         self.recButton.setText("Start recording")
         self.busy_state(False, message)
 
+    def stop_example(self, *_):
+        self.exampleJob.stop()
+        self.examplePlayer.stop()
+        self.playing_example(False)
+
+    def playing_example(self, on):
+        self.hearPhones.setText("Stop" if on else "Hear sounds")
+
+    def example_error(self, message):
+        self.playing_example(False)
+        self.status.setText(message)
+
+    def sounds_changed(self, *_):
+        self.stop_example()
+        current = self.phones.text().upper().split()
+        self.hearPhones.setEnabled(bool(current))
+        switch_back = self.standard and (not self.heard or current == self.heard)
+        self.useDetected.setText("Use dictionary" if switch_back else "Use detected")
+        if self.heard or self.standard:
+            self.describe_reading(current)
+        self.useDetected.setEnabled(bool(
+            self.standard and current != self.standard or self.heard and current != self.heard
+        ))
+
+    def describe_reading(self, current):
+        def line(name, seq):
+            if not seq:
+                return name + "  ·  No clear English sounds"
+            sounds = word_phones.describe(seq) + "  (" + " ".join(seq) + ")"
+            return name + "  ·  " + sounds + ("  ·  Selected" if seq == current else "")
+
+        if self.heard == self.standard and self.heard:
+            result = line("Detected and dictionary", self.heard)
+        else:
+            result = line("Detected", self.heard)
+            if self.standard:
+                result += "\n" + line("Dictionary", self.standard)
+        self.analysis.setText(result)
+
+    def toggle_reading(self):
+        current = self.phones.text().upper().split()
+        choice = self.heard if self.heard and current != self.heard else self.standard
+        self.phones.setText(" ".join(choice))
+
+    def hear_sounds(self):
+        if self.exampleJob.proc or self.examplePlayer.proc:
+            self.stop_example()
+            return
+        if self.busy or self.mic.proc or not self.phones.text().strip():
+            return
+        self.player.stop()
+        code = "[" + " ".join(self.phones.text().upper().split()) + "]"
+        try:
+            word_phones.manual(code)
+        except ValueError:
+            self.example_error("Check the sounds. Use English codes with a vowel, such as R EH1 D.")
+            return
+        if not setup_dialog.require(self, "Hear a spoken example", ["dictionary"]):
+            return
+        self.hearPhones.setText("Cancel")
+        cut = dict(new=self.word.text().strip(), diction="en", pronounce=code)
+        self.exampleJob.hear(cut, ("", ""), self.examplePlayer, self.example_error)
+
     def reset_analysis(self):
         self.heard = []
+        self.standard = []
         self.phones.clear()
         self.analysis.hide()
-        self.useDetected.setEnabled(False)
+        self.sounds_changed()
 
     def clear(self):
         self.player.stop()
@@ -918,7 +1034,9 @@ class Capture(QDialog):
         if self.busy or not self.pcm:
             return
         self.player.stop()
-        if not setup_dialog.require(self, "Find the word in this recording", ["phones"]):
+        if not setup_dialog.require(
+            self, "Find the word in this recording", ["phones", "dictionary"]
+        ):
             return
         self.busy_state(True, "Looking for an English word in this window…")
         self.job.start(
@@ -963,20 +1081,22 @@ class Capture(QDialog):
 
     def reading(self, result):
         self.heard = result["heard"]
-        standard = result["standard"]
+        self.standard = standard = result["standard"]
         self.phones.setText(" ".join(standard))
-        self.useDetected.setEnabled(bool(self.heard))
-        self.analysis.setText(
-            "Detected  ·  "
-            + (" ".join(self.heard) or "No clear English sounds")
-            + ("      Dictionary  ·  " + " ".join(standard) if standard else "")
-        )
+        self.sounds_changed()
+
+        self.describe_reading(standard)
         self.analysis.show()
         message = "Check these sounds by ear. A scream or a long vowel can confuse the reader."
         if result["clipped"]:
             message = "The take may be clipped. Try a quieter recording."
+        elif result.get("check_ending"):
+            message = (
+                "Check the last consonant. Try moving the right edge later, then read "
+                "the sounds again. Hear sounds plays the current selection."
+            )
         elif result["ambiguous"]:
-            message = "The sounds differ. The dictionary is selected. Choose Use detected to try what the reader heard."
+            message = "The sounds differ. Switch between them and choose Hear sounds to compare."
         self.busy_state(False, message)
 
     def save(self):
@@ -1015,6 +1135,8 @@ class Capture(QDialog):
             self.debounce.stop()
         self.mic.stop()
         self.job.stop()
+        self.stop_example()
+        self.exampleJob.cache.clear()
         self.player.stop()
         self.wave.stop()
         super().done(result)

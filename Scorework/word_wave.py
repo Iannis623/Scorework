@@ -348,10 +348,14 @@ class CutWave(ui.Waveform):
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
             "Out  " + time_text(b),
         )
-        if w > 390:
+        room = w - 260
+        length = f"{b - a:.3f} s"
+        hint = length + "   ·   Drag either edge to trim"
+        metrics = p.fontMetrics()
+        if metrics.horizontalAdvance(length) + 6 <= room:
             p.setPen(QColor("#e3e7f6"))
             p.drawText(
-                QRectF(130, 0, w - 260, 23),
+                QRectF(130, 0, room, 23),
                 Qt.AlignmentFlag.AlignCenter,
-                f"{b - a:.3f} s   ·   Drag either edge to trim",
+                hint if metrics.horizontalAdvance(hint) + 6 <= room else length,
             )

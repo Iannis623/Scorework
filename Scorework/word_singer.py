@@ -39,8 +39,8 @@ class English:
             )
         )
 
-    def word(self, w):
-        ph = word_phones.english(w, self.lex, singer=True)
+    def word(self, w, left="", right=""):
+        ph = word_phones.english(w, self.lex, singer=True, left=left, right=right)
         items = [self.ipa[x] for x in ph]
         seq = []
         for p in items:
@@ -63,10 +63,11 @@ class English:
 
     def encode(self, text):
         phones = []
-        for w in we.TOKEN.findall(text):
+        words = we.TOKEN.findall(text.lower().replace("’", "'"))
+        for i, w in enumerate(words):
             if phones:
                 phones.append("_")
-            phones += self.word(w)
+            phones += self.word(w, words[i - 1] if i else "", words[i + 1] if i + 1 < len(words) else "")
         return [self.phone2id[p] for p in phones]
 
 

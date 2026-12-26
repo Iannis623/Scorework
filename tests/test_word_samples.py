@@ -183,6 +183,64 @@ def acoustics(home, value):
     assert spec[236:255].max() > spec[197:215].max() * 8
     assert cut["sample_info"]["name"] == value["name"]
     assert wr.clean_phone(["P", "IY", "TS", "AH0"]) == ["P", "IY1", "T", "S", "AH0"]
+    # A quiet first frame cannot hide a stronger token in the same run.
+    # A blank still separates repetitions and special symbols are filtered.
+    prob = np.zeros((18, 12))
+    prob[:, 0] = 1
+    prob[11:13, :] = 0.075
+    prob[11, 6] = 0.10
+    prob[12, 6] = 0.81
+    prob[14, 6] = prob[16, 1] = 1.0
+    prob[[14, 16], 0] = 0
+    heard = wr.sound_peaks(prob, {0: " ", 6: "K", 1: "<DEL>"})
+    assert [p for _, p, _ in heard] == ["K", "K"]
+    assert abs(heard[0][0] - 0.02) < 1e-6 and abs(heard[0][2] - 0.81) < 1e-6
+    # A model can split one sound across several stress marks or allophones.
+    # A different vowel cannot donate confidence. Preserve the strongest
+    # actual stress and the raw events used to suggest trimming boundaries.
+    labels = {0: "[PAD]", 1: "IH1", 2: "IH0", 3: "IY1", 4: "D", 5: "D*"}
+    votes = np.array([
+        [.42, .25, .31, .02, 0., 0.],
+        [.43, .32, .04, .21, 0., 0.],
+        [.40, 0., 0., 0., .33, .27],
+        [.67, .22, .11, 0., 0., 0.],
+    ])
+    original = votes.copy()
+    assert not wr.sound_peaks(votes, labels)
+    combined = wr.sound_peaks(votes, labels, combine=True)
+    assert [p for _, p, _ in combined] == ["IH0", "D"]
+    assert np.allclose([c for _, _, c in combined], [.56, .60])
+    assert np.array_equal(votes, original)
+    assert not wr.sound_peaks(votes[:0], labels, combine=True)
+
+    def phones(seq):
+        return [(0, ph, 0.95) for ph in seq.split()]
+
+    full = phones("R IY1 D")
+    clipped = phones("R IY1")
+    opts = [["R", "IY1", "D"]]
+    with patch.object(wr, "events", side_effect=[clipped, full, full]) as net:
+        assert wr.heard(home, x, opts) == opts[0] and net.call_count == 3
+    with patch.object(wr, "events", return_value=full) as net:
+        assert wr.heard(home, x, opts) == opts[0] and net.call_count == 1
+    with patch.object(wr, "events", side_effect=[[], full, clipped]):
+        assert wr.heard(home, x, opts) == []
+    with patch.object(wr, "events", return_value=clipped) as net:
+        assert wr.heard(home, x, opts) == ["R", "IY1"] and net.call_count == 3
+    # A missing ending gets another chance if the first reads disagree.
+    # No extra samples from outside the selection are sent to the reader.
+    saved_input = x.copy()
+    with patch.object(wr, "events", side_effect=[clipped, full, clipped, full, full]) as net:
+        assert wr.heard(home, x, opts) == opts[0]
+        assert [c.kwargs["margin"] for c in net.call_args_list] == [0, 0, 0, 1920, 1920]
+        assert all(c.args[1] is x for c in net.call_args_list) and np.array_equal(x, saved_input)
+    other = phones("R EH1 D")
+    with patch.object(wr, "events", side_effect=[clipped, other, clipped, other, other]):
+        assert wr.heard(home, x, opts) == ["R", "EH1", "D"]
+    with patch.object(wr, "events", return_value=clipped) as net:
+        assert wr.heard(home, x) == ["R", "IY1"] and net.call_count == 1
+        assert wr.heard(home, np.zeros((2 * R + 1, 2)), opts) == ["R", "IY1"]
+        assert net.call_count == 2
     lex = {"glow": ["G", "L", "OW1"]}
     dictionary = {}
     entry = dict(value, phones=["S", "N", "OW1"])
@@ -197,6 +255,14 @@ def acoustics(home, value):
     with patch.object(wr, "heard", return_value=["G", "L", "OW1"]):
         (home / "cmudict.dict").write_text("glow G L OW1\n")
         assert wr.analyze(home, x, "glow")["standard"] == lex["glow"]
+        assert not wr.options_for(home, "read")
+        (home / "cmudict.dict").write_text(
+            "glow G L OW1\nread R EH1 D\nread(2) R IY1 D # alt\n"
+        )
+    with patch.object(wr, "heard", return_value=["R", "IY1"]):
+        take = wr.analyze(home, x, "read")
+        assert take["check_ending"] and take["standard"] == ["R", "IY1", "D"]
+        assert not wr.analyze(home, x, "read this")["check_ending"]
     raw = np.rint(x[:, 0] * 32767).astype("<i2").tobytes()
     data = sio.process(
         dict(root=str(home), op="mic", mono=base64.b64encode(raw).decode()), home

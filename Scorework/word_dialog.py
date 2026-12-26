@@ -32,6 +32,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 import word_edits
+import word_phones
+import vocal_activity
 import lyric_reference
 from lyric_editor import ChoiceButton, DifferenceTable, LyricSplitter, ReferenceText
 from lyric_review import LyricReview, ReviewAudio
@@ -83,6 +85,29 @@ def table(headings):
         "QHeaderView::section{background:#252936;color:#c0c6d6;padding:6px;border:0;} QTableWidget{background:#191c25;gridline-color:#303543;border:1px solid #343846;} QLineEdit{padding:5px;}"
     )
     return grid
+
+
+class SingAs(QLineEdit):
+    """Show dictionary sounds in plain language while keeping exact phones."""
+
+    def __init__(self, value):
+        self.stored = value
+        self.label = word_phones.display(value)
+        super().__init__(self.label)
+        self.setClearButtonEnabled(True)
+        if self.label != value:
+            self.setToolTip(
+                "Dictionary pronunciation. Type a different spelling or clear for Auto."
+            )
+
+    def value(self):
+        text = self.text().strip()
+        return self.stored if text == self.label else text
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        if self.label != self.stored and self.text() == self.label:
+            self.selectAll()
 
 
 class Phrasing(QDialog):
@@ -209,6 +234,7 @@ class CutReview(QDialog):
         *,
         match_tone=True,
         check_words=True,
+        backend="auto",
     ):
         super().__init__(parent)
         self.setWindowTitle("Timing and preview")
@@ -220,6 +246,7 @@ class CutReview(QDialog):
         self.short_cache = {}
         self.match_tone = match_tone
         self.check_words = check_words
+        self.backend = backend
         self.last_clip = None
         self.pending_preview = None
         self.clip_preferences = None
@@ -236,6 +263,7 @@ class CutReview(QDialog):
         self.try_worker = str(Path(worker).with_name("word_try.py"))
         self.active = None
         self.patches = [dict(p) for p in patches]
+        self.suggestions = {}
         self.recordings = {v["id"]: v for v in word_samples.library(session)}
         self.value_boxes = []
         self.first_row = selected
@@ -374,7 +402,8 @@ class CutReview(QDialog):
             "Pitch guide gives the word singer the isolated voice's pitch curve. "
             "Ensemble guide uses the generated vocal tracks to retain more of a chorus. "
             "Octave guide sings the lower part separately when the pitch tracker switches voices. "
-            "Note guide uses the note singer. The instruments stay in place."
+            "Note guide uses the note singer. Hold last syllable moves time from long "
+            "earlier syllables to the end of each word. The instruments stay in place."
         )
         self.guide.currentIndexChanged.connect(self.choose_guide)
         self.take = QComboBox()
@@ -390,8 +419,10 @@ class CutReview(QDialog):
         for key, title in word_edits.VOICINGS.items():
             self.blend.addItem(title, key)
         self.blend.setToolTip(
-            "Auto blend adapts to the original. Pick a sound to keep that blend "
-            "for this word. Instrument levels stay the same."
+            "Auto blend follows detected screams and grunts with Auto guide and the note guides. "
+            "Choose a sound to override it for this word, or Lead forward for regular singing. "
+            "Clear consonants keeps more of the new word when the old syllables bleed through. "
+            "Instrument levels stay the same."
         )
         self.blend.currentIndexChanged.connect(self.choose_blend)
         self.compare = ui.decorate(button("Compare clip", lambda: self.try_word("player"), "ghost"), "play")
@@ -414,7 +445,7 @@ class CutReview(QDialog):
         self.save_clip.setEnabled(False)
         self.save_clip.hide()
         sound = QHBoxLayout()
-        for caption, widget in (("Guide", self.guide), ("Delivery", self.take), ("Blend", self.blend)):
+        for caption, widget in (("Guide", self.guide), ("Variation", self.take), ("Blend", self.blend)):
             sound.addWidget(note(caption))
             sound.addWidget(widget, 1)
         advanced.addLayout(sound)
@@ -545,6 +576,7 @@ class CutReview(QDialog):
             self.base = result.get("base")
             if len(rows) != len(self.patches):
                 raise ValueError
+            self.suggestions = result.get("suggestions", {})
             for idx, start, seconds, words in result["references"]:
                 self.sources[idx] = (max(0.0, start), seconds)
                 self.chooser.addItem(
@@ -606,7 +638,7 @@ class CutReview(QDialog):
             end = spin(p["end"])
             start.setAccessibleName(f"Start in seconds, word {i + 1}")
             end.setAccessibleName(f"End in seconds, word {i + 1}")
-            alias = QLineEdit(p.get("pronounce", ""))
+            alias = SingAs(p.get("pronounce", ""))
             alias.setAccessibleName(f"Sing as, word {i + 1}")
             alias.setPlaceholderText("Optional")
             alias.setMaxLength(120)
@@ -772,6 +804,7 @@ class CutReview(QDialog):
                 cuts[j]["new"]
                 + "   "
                 + word_edits.pitch_label(cuts[j])
+                + ("\n" + description if (description := word_edits.delivery_label(cuts[j])) else "")
                 + "\n"
                 + word_fit.short(r)
                 + "\n"
@@ -784,8 +817,22 @@ class CutReview(QDialog):
             )
         r = reports[i]
         self.fit_label.setStyleSheet("color: " + colors[r["level"]])
-        self.fit_label.setText(word_fit.short(r) + "\n" + r["reason"])
-        self.fit_label.setToolTip(r["reason"])
+        delivery = word_edits.delivery_label(cuts[i])
+        automatic = word_edits.delivery_label(dict(cuts[i], voicing="auto"))
+        self.blend.setItemText(self.blend.findData("auto"), automatic or word_edits.VOICINGS["auto"])
+        title = word_fit.short(r)
+        if delivery:
+            title = delivery + "   ·   " + title
+        if self.guides[i] == "hold" and r.get("replacement"):
+            if r["replacement"]["syllables"] == 1:
+                title += "   ·   One syllable uses normal note timing"
+            else:
+                title += "   ·   Hold last syllable"
+        self.fit_label.setText(title + "\n" + r["reason"])
+        self.fit_label.setToolTip(
+            (delivery + "\nChange it in Voice and mix settings → Blend.\n" if delivery else "")
+            + r["reason"]
+        )
         self.issues = [j for j in range(len(cuts)) if reports[j]["level"] == 2]
         if not self.issues or self.issues == [i]:
             self.issues = [j for j in range(len(cuts)) if reports[j]["level"]]
@@ -904,7 +951,7 @@ class CutReview(QDialog):
         high = (
             self.fields[i + 1][0].value() if i + 1 < len(self.fields) else b.maximum()
         )
-        minimum = word_edits.minimum_ms(alias.text().strip() or p["new"]) / 1000.0
+        minimum = word_edits.minimum_ms(alias.value() or p["new"]) / 1000.0
         self.wave.set_cut(a.value(), b.value(), low, high, minimum)
         self.reset.setEnabled(
             abs(a.value() - p["start"]) > 0.000501
@@ -985,7 +1032,7 @@ class CutReview(QDialog):
     def choose_guide(self, *args):
         if self.selected is not None and self.guide.currentData():
             if self.guides[self.selected] != self.guide.currentData():
-                if self.guide.currentData() not in ("auto", "notes") and not setup_dialog.require(
+                if word_edits.requires_phrase_voice(self.guide.currentData()) and not setup_dialog.require(
                         self, "Use a phrase singing guide", ["guide"]):
                     self.guide.blockSignals(True)
                     self.guide.setCurrentIndex(self.guide.findData(self.guides[self.selected]))
@@ -993,12 +1040,14 @@ class CutReview(QDialog):
                     return
                 self.stop()
             self.guides[self.selected] = self.guide.currentData()
+            self.fit_clock.start()
 
     def choose_blend(self, *args):
         if self.selected is not None and self.blend.currentData():
             if self.blends[self.selected] != self.blend.currentData():
                 self.stop()
             self.blends[self.selected] = self.blend.currentData()
+            self.fit_clock.start()
 
     def choose_balance(self, *args):
         i, mode = self.selected, self.balance.currentData()
@@ -1148,7 +1197,7 @@ class CutReview(QDialog):
             else:
                 p["sample"] = word_samples.recording(self.recordings[uid], mode)
         p["pronounce"] = (
-            "" if recording.endswith("|voice") else self.fields[i][2].text().strip()
+            "" if recording.endswith("|voice") else self.fields[i][2].value()
         )
         return p
 
@@ -1178,7 +1227,7 @@ class CutReview(QDialog):
         # from the saved plan. Don't re-sing it just for a comparison.
         def cleared(cut):
             return (
-                not cut.get("sample")
+                not word_samples.assigned(cut)
                 and not cut.get("pitch_only")
                 and not cut.get("pitch_steps")
                 and not cut.get("sheet_rhythm")
@@ -1274,7 +1323,7 @@ class CutReview(QDialog):
         if request.get("check_words"):
             packs.append("turbo")
         passage = cuts[left:right] if request.get("nearby") else [cuts[i]]
-        if any(word_edits.guide(c) not in ("auto", "notes") for c in passage):
+        if any(word_edits.requires_phrase_voice(word_edits.guide(c)) for c in passage):
             packs.append("guide")
         if not setup_dialog.require(self, "Preview vocal changes", packs):
             return
@@ -1478,6 +1527,7 @@ class CutReview(QDialog):
                 navigation=(i, options),
                 preferences=self.clip_preferences,
                 mix_balance=self.balances[i],
+                backend=self.backend,
             )
             dialog.open_controls = self.open_controls
             ui.present(dialog, "Compare clip")
@@ -1592,7 +1642,8 @@ class CutReview(QDialog):
             + "   ·   "
             + self.take.currentText()
             + "   ·   "
-            + self.blend.currentText()
+            + word_edits.TECHNIQUES.get((data.get("check") or {}).get("delivery_used"),
+                                        self.blend.currentText())
             if self.take.isEnabled()
             else "Sheet timing"
             if any(self.rhythms[i])
@@ -1717,16 +1768,19 @@ class CutReview(QDialog):
             if self.value_boxes[i - 1].currentIndex() < 0:
                 explain(f"Choose an available recording or Auto on row {i}.")
                 return
-            override = alias.text().strip() if alias.isEnabled() else ""
+            override = alias.value() if alias.isEnabled() else ""
             minimum = word_edits.minimum_ms(override or p["new"])
             if a < previous or (b - a) * 1000 < minimum - 0.00001:
                 explain(
                     f"Check cut {i}. Allow at least {minimum} ms and avoid overlap."
                 )
                 return
-            if override and not word_edits.TOKEN.search(override):
-                explain(f"Enter a pronunciation in words on row {i}.")
-                return
+            if override:
+                try:
+                    word_samples.sources(dict(p, pronounce=override, diction=self.languages[i - 1]))
+                except ValueError as exc:
+                    explain(f"Sing as, row {i}  ·  {exc}")
+                    return
             cut = dict(
                 p,
                 reviewed=True,
@@ -1745,6 +1799,14 @@ class CutReview(QDialog):
                 cut["rhythm_ms"] = list(self.rhythms[i - 1])
             if abs(a - p["start"]) > 0.001 or abs(b - p["end"]) > 0.001:
                 cut.pop("context", None)
+            # Use the same evidence as the worker even when the boundaries
+            # move after analysis. Manual blends remain independent.
+            if str(i - 1) in self.suggestions:
+                kind, interval = self.suggestions[str(i - 1)]
+                if vocal_activity.same_call(a, b, interval):
+                    cut["detected_delivery"] = kind
+                else:
+                    cut.pop("detected_delivery", None)
             cuts.append(cut)
             previous = b
         if validate_phrasing and cuts:

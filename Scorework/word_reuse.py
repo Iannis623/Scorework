@@ -18,11 +18,16 @@ def key(cut):
         cut["last"],
         tokens("old"),
         tokens("new"),
-        tokens("pronounce"),
+        # Dropping the final g or choosing exact dictionary sounds can change
+        # the pronunciation without changing any of the visible lyric tokens.
+        cut.get("pronounce", "").strip().casefold().replace("’", "'"),
+        tuple(cut.get("reading_context", ())),
         we.diction(cut),
         cut.get("reference", "auto"),
         we.take_number(cut),
         we.voicing(cut),
+        we.delivery(cut),
+        cut.get("next_call"),
         we.balance(cut) if "mix_balance" in cut else "raw",
         tuple(we.fine(cut).items()),
         we.guide(cut),

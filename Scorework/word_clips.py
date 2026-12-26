@@ -45,12 +45,15 @@ CHECKS = (
     "register_check",
     "phrasing_check",
     "delivery",
+    "detected_delivery",
+    "delivery_used",
     "accent_fit",
     "harmony_fit",
     "upper_fit",
     "sample_info",
     "syllable_gap",
     "variants",
+    "letter_choice",
     "applied_ms",
     "guide_used",
     "guide_take",
@@ -68,6 +71,8 @@ def checks(cut):
 
 def stamp(file):
     try:
+        if file.suffix == ".py":
+            return hashlib.sha256(file.read_bytes()).hexdigest()
         stat = file.stat()
     except FileNotFoundError:
         return None
@@ -76,7 +81,13 @@ def stamp(file):
 
 def signature(home, latest, options, cuts, until):
     """Include the recording, generation, models, code, neighbours and timing."""
-    assets = home / "models/performance"
+    import model_store
+
+    packs = ["studio", "guide", "phones"]
+    if options.get("match_tone", True):
+        packs.append("tone")
+    if options.get("check_words"):
+        packs.append("turbo")
     worker = Path(__file__).parent
     files = [
         latest.parent / "vocals.flac",
@@ -84,20 +95,6 @@ def signature(home, latest, options, cuts, until):
         latest / "Performance.json",
         latest / stem_audio.GENERATED_MIX,
         *stem_audio.generated_files(latest),
-        home / "models/large-v3-turbo.pt",
-        *(
-            assets / name
-            for name in (
-                "cmudict.dict",
-                "RVC/rmvpe.onnx",
-                "SoulX/model.pt",
-                "SoulX/config.yaml",
-                "WavLM/pytorch_model.bin",
-                "WavLM/config.json",
-                "YingMusic-Singer-Plus/model.safetensors",
-                "YingMusic-Singer-Plus/installed.json",
-            )
-        ),
         # The transport, audit and review widgets do not synthesize the
         # samples. A layout change should not require re-singing each word.
         *(
@@ -118,14 +115,19 @@ def signature(home, latest, options, cuts, until):
                 # fingerprinted individually below. The importer is not
                 # part of a preview, but the fitting code is.
                 "word_sample_io.py",
+                "word_example.py",
             )
         ),
         *(
             worker / name
             for name in (
                 "singing.py",
+                "model_audio.py",
+                "align_words.py",
+                "whisper_local.py",
                 "lyric_rhythm.py",
                 "vocal_review.py",
+                "vocal_activity.py",
                 "stem_audio.py",
                 "reference_voice.py",
                 "local_rvc.py",
@@ -145,6 +147,7 @@ def signature(home, latest, options, cuts, until):
         np.__version__,
         sf.__version__,
         str(latest),
+        model_store.fingerprint(home, *packs),
         [(f.name, stamp(f)) for f in files],
         options,
         cuts,

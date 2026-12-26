@@ -3,6 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
+from unittest.mock import patch
 import numpy as np
 
 root = Path(__file__).resolve().parent
@@ -49,6 +50,49 @@ with TemporaryDirectory() as tmp:
         a = v.sing(p)
         assert np.isfinite(a).all() and np.array_equal(a, v.sing(p))
     assert seen == [True, False]
+    # Damage a single cached phrase. Only that phrase should need work.
+    files = sorted(v.converter.cache.glob("*.wav"))
+    assert len(files) == 2
+    keep = files[1].read_bytes()
+    files[0].write_bytes(b"unfinished header")
+    for p in (q, edited):
+        v.sing(p)
+    assert len(seen) == 3 and files[1].read_bytes() == keep
+    assert sf.info(files[0]).frames == 65536
+    for p in (q, edited):
+        v.sing(p)
+    assert len(seen) == 3
+    with patch.object(vc.model_store, "fingerprint", return_value="new"):
+        assert diction.Cached(folder, folder, v.backing.name).key(q) != v.backing.key(q)
+        updated = diction.build("rvc_time", folder, path, folder, [q])
+        assert updated.converter.profile == v.converter.profile
+        assert updated.converter.models != v.converter.models
+    # Keep compatible profiles across upgrades, reject malformed tensors
+    # and incomplete weights before applying any of them to the generator.
+    profile = folder / "test-profile.pt"
+    generator = torch.nn.Module()
+    generator.enc_p = torch.nn.Linear(8, 4)
+    generator.flow = torch.nn.Linear(4, 2)
+    weights = generator.state_dict()
+    rows = [(torch.zeros(16, 768), torch.ones(32), torch.zeros(16, 384))]
+    for bad in (b"", b"truncated", b"PK\x03\x04"):
+        profile.write_bytes(bad)
+        assert not vc.profile_data(profile, generator, 1)
+    torch.save(dict(weights=weights, rows=rows), profile)
+    assert vc.profile_data(profile, generator, 1)
+    vc.store(profile, weights, rows)
+    assert vc.profile_data(profile, generator, 1) and not vc.profile_data(profile, generator, 2)
+    with patch.object(vc, "profile_version", return_value="changed"):
+        assert not vc.profile_data(profile, generator, 1)
+    for broken in ([], [rows[0][:2]], [(rows[0][0], torch.ones(3), rows[0][2])],
+                   [(torch.zeros(16, 768, device="meta"), rows[0][1], rows[0][2])]):
+        vc.store(profile, weights, broken)
+        assert not vc.profile_data(profile, generator, 1)
+    vc.store(profile, {}, rows)
+    assert not vc.profile_data(profile, generator, 1)
+    rows[0][1][0] = float("nan")
+    vc.store(profile, weights, rows)
+    assert not vc.profile_data(profile, generator, 1)
     sf.write(path, np.ones((88200, 2), "f") * 0.01, 44100)
     assert k != vc.file_id(path, [q])
 print(
@@ -66,11 +110,14 @@ with TemporaryDirectory() as tmp:
     assert ref.backing.name == "chiaki-1.8.1"
     assert "Nishiren" not in str(diction.describe("rvc_ref", ref))
     ref.front = True
-    ref.guide.sing = lambda q: np.ones(1000, "f")
+    signal = np.sin(np.arange(1000, dtype="f") * 0.06) * 0.12
+    ref.guide.sing = lambda q: signal
     ref.reconstruct = lambda x, j: x * 2
     ref.convert = lambda x, j, aligned: x * 3 if not aligned else None
-    assert (ref.sing(q) == 2).all() and (ref.sing(edited) == 3).all()
-    assert (ref.sing(q) == 2).all()
+    assert np.array_equal(ref.sing(q), signal * 2)
+    assert np.array_equal(ref.sing(edited), signal * 3)
+    with patch.object(ref, "reconstruct", side_effect=AssertionError):
+        assert np.array_equal(ref.sing(q), signal * 2)
 # Include a seam and a short final block. Don't copy reference phase.
 x = np.sin(np.arange(44100 * 9 + 351) * 0.06).astype("f") * 0.14
 src = np.column_stack([x, x])

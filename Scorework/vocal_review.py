@@ -7,6 +7,8 @@ speaker embeddings. The reference vocal can contain responses and bleed.
 from contextlib import ExitStack
 import json
 from pathlib import Path
+import model_store
+import model_audio
 import sys
 import numpy as np
 from scipy import signal
@@ -90,7 +92,7 @@ def embedding(net, track, a, b):
     import torch
 
     track.seek(a)
-    x = track.read(b - a, dtype="float32").mean(axis=1)
+    x = model_audio.mono(track.read(b - a, dtype="float32"))
     if len(x) != b - a or not np.isfinite(x).all():
         raise ValueError("Invalid vocal comparison interval.")
     if np.max(abs(x)) < 1e-5:
@@ -166,7 +168,7 @@ def measure(stems, out, assets, ranges, tell):
         )
         if (
             not (ranges or windows)
-            or not (assets / "WavLM/pytorch_model.bin").is_file()
+            or not model_store.ready(Path(assets).parent.parent, "tone")
         ):
             return info
         tell(99, "Loading the local vocal comparison model")

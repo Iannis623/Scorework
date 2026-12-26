@@ -2,6 +2,8 @@
 """Install or check Scorework for the current desktop user."""
 
 import argparse
+from contextlib import ExitStack
+import errno
 import json
 import os
 import runpy
@@ -307,6 +309,10 @@ def parse(argv, from_source):
         help="Check SHA-256 for comma-separated packs, or all installed packs with 'all'",
     )
     action.add_argument(
+        "--repair", choices=list(store.CATALOG), metavar="PACK",
+        help="Verify and repair one pack, keeping replaced files in repair-backups",
+    )
+    action.add_argument(
         "--retire",
         choices=list(store.CATALOG),
         help="Move an installer-managed pack aside, keeping a recoverable copy",
@@ -370,6 +376,8 @@ def parse(argv, from_source):
     cli.add_argument(
         "--offline", action="store_true", help="Only use existing files and local caches"
     )
+    cli.add_argument("--verify-progress", action="store_true", help=argparse.SUPPRESS)
+    cli.add_argument("--wait-to-apply", action="store_true", help=argparse.SUPPRESS)
     cli.add_argument("--cache", type=Path, help="Local download directory keyed by SHA-256")
     cli.add_argument(
         "--json",
@@ -378,11 +386,15 @@ def parse(argv, from_source):
     )
     args = cli.parse_args(argv)
     removing = args.remove or args.remove_saved
-    read = args.list or args.doctor or args.verify or args.retire or args.restore or removing
+    read = args.list or args.doctor or args.verify or args.repair or args.retire or args.restore or removing
     if removing and not (args.yes or args.dry_run):
         cli.error("Use --dry-run to review the removal, or --yes to confirm it.")
     if (args.yes or args.expect_files) and (not removing or args.dry_run):
         cli.error("Confirm only a single --remove or --remove-saved operation.")
+    if args.verify_progress and not (args.verify and args.json):
+        cli.error("--verify-progress requires --verify and --json")
+    if args.wait_to_apply and not args.repair:
+        cli.error("--wait-to-apply requires --repair")
     if args.json and not (args.list or args.doctor or args.verify):
         cli.error("--json requires --list, --doctor or --verify")
     if (args.models and (read or args.app_only or args.test or args.release)) or (
@@ -421,12 +433,30 @@ def run(args, from_source):
         if not keys:
             raise RuntimeError("No packs installed. Use --list.")
         results = {}
-        for key in keys:
-            if not args.json:
-                output("Verifying " + store.CATALOG[key]["title"] + "…")
-            item = results[key] = store.inspect_pack(root, key, hashes=True)
-            if not args.json:
-                output("; ".join(item["issues"][:3]) if item["issues"] else "Verified " + key)
+        with ExitStack() as stack:
+            # Do not publish a stale failure while another worker is replacing
+            # weights. Read-only installations can still be checked in memory.
+            persist = False
+            try:
+                stack.enter_context(worker.lock(root))
+                persist = True
+            except OSError as exc:
+                if not isinstance(exc, PermissionError) and exc.errno != errno.EROFS:
+                    raise
+                print(
+                    "Read-only model folder. Check results apply to this session.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            for number, key in enumerate(keys, 1):
+                if args.verify_progress:
+                    print(f"@scorework-verify {number} {len(keys)} {key}", file=sys.stderr, flush=True)
+                if not args.json:
+                    output("Verifying " + store.CATALOG[key]["title"] + "…")
+                item = results[key] = store.inspect_pack(root, key, hashes=True)
+                store.remember_verification(root, key, item["issues"], persist=persist)
+                if not args.json:
+                    output("; ".join(item["issues"][:3]) if item["issues"] else "Verified " + key)
         if args.json:
             print(json.dumps(results, indent=2))
         return int(any(item["issues"] for item in results.values()))
@@ -444,6 +474,21 @@ def run(args, from_source):
             return 0
         with worker.lock(root):
             model_removal.remove(root, key, saved=saved, expected=args.expect_files, log=output)
+        return 0
+    if args.repair:
+        def wait_for_desktop():
+            # The GUI disables cancellation before acknowledging this line.
+            # This also protects activation on Windows, where stopping the
+            # process group can terminate Python without running a finally.
+            output("@scorework-repair-ready")
+            if sys.stdin.readline().strip() != "apply":
+                raise RuntimeError("Repair stopped before applying changes.")
+
+        with worker.lock(root):
+            store.repair(
+                root, args.repair, offline=args.offline, cache=args.cache, log=output,
+                before_apply=wait_for_desktop if args.wait_to_apply else None,
+            )
         return 0
     if args.retire:
         with worker.lock(root):

@@ -18,6 +18,7 @@ ui = runpy.run_path(str(source / "scorework"))
 sys.path.insert(0, str(source))
 import word_capture as capture
 import word_library as wl
+from word_dialog import SingAs
 import word_samples as ws
 import word_edits as we
 
@@ -116,9 +117,55 @@ def samples(root):
         wait(lambda: not d.busy and d.mic.proc is None)
         assert d.valid() and d.a > 100 and d.b < d.frames - 100
         assert d.mode.currentData() == "guide" and d.word.text() == "moon"
+        with patch.object(capture.setup_dialog, "require", return_value=False) as asked:
+            d.find_word()
+            asked.assert_called_once_with(
+                d, "Find the word in this recording", ["phones", "dictionary"]
+            )
+            assert not d.busy
+        d.reading(dict(heard=["R", "EH1"], standard=["R", "EH1", "D"],
+                       clipped=False, ambiguous=True, check_ending=True))
+        assert "red" in d.analysis.text() and "last consonant" in d.status.text()
+        assert d.phones.text() == "R EH1 D" and d.useDetected.isEnabled()
+        d.advancedToggle.setChecked(True)
+        d.useDetected.click()
+        assert d.phones.text() == "R EH1" and d.useDetected.text() == "Use dictionary"
+        assert "Selected" in d.analysis.text().splitlines()[0]
+        d.resize(496, 610)
+        QTest.qWait(70)
+        assert not d.findChild(QScrollArea).horizontalScrollBar().isVisible()
+        assert d.hearPhones.width() >= d.hearPhones.minimumSizeHint().width()
+        before = d.selection()
+        with patch.object(capture.setup_dialog, "require", return_value=False) as asked, \
+                patch.object(d.exampleJob, "start") as read:
+            d.hearPhones.click()
+            asked.assert_called_once_with(d, "Hear a spoken example", ["dictionary"])
+            assert not read.called
+            asked.return_value = True
+            d.hearPhones.click()
+            request, ready, error = read.call_args.args
+            assert request["cut"]["pronounce"] == "[R EH1]"
+            with patch.object(d.examplePlayer, "toggle") as play:
+                ready({"pcm": "AAAAAA==", "rate": 22050})
+                play.assert_called_once_with(bytes(4), rate=22050)
+                d.useDetected.click()
+                assert d.phones.text() == "R EH1 D" and d.useDetected.text() == "Use detected"
+                assert "Selected" in d.analysis.text().splitlines()[1]
+                d.hearPhones.click()
+                assert read.call_args.args[0]["cut"]["pronounce"] == "[R EH1 D]"
+                read.call_args.args[1]({"pcm": "AQ==", "rate": 22050})
+                assert "Couldn’t read" in d.status.text() and play.call_count == 1
+                d.phones.setText("bad")
+                d.hearPhones.click()
+                assert "Check the sounds" in d.status.text()
+                d.useDetected.click()
+                d.hearPhones.click()
+                assert play.call_count == 2 and read.call_count == 2
+        assert d.selection() == before and not d.wave.playback
         a, b = d.a, d.b
         d.wave.moved.emit((a + 500) / ws.RATE, (b - 520) / ws.RATE)
         assert d.a == a + 500 and d.b == b - 520
+        assert not d.hearPhones.isEnabled() and not d.useDetected.isEnabled() and not d.phones.text()
         d.reset_trim()
         assert (d.a, d.b) == (a, b)
         d.style.setCurrentIndex(d.style.findData("short"))
@@ -338,11 +385,101 @@ def check(root, short, held):
     assert ws.read_draft(root, "Generated") == previous
 
 
+def readings(root):
+    song = "[00:01.00]We live here.\n[00:04.00]A live show.\n"
+    parts = [dict(start=t, units=[[w, 42] for w in line.split()])
+             for t, line in ((1.0, "We live here."), (4.0, "A live show."))]
+    lex = root / "models/performance/cmudict.dict"
+    lex.parent.mkdir(parents=True, exist_ok=True)
+    lex.write_text("live L AY1 V\nlive(2) L IH1 V\n")
+    exact = "[L IH1 V]"
+
+    def make(links=()):
+        page = wl.WordMap(None, root, "Generated", song, song, parts, links)
+        page.show()
+        QTest.qWait(20)
+        page.select([1])
+        return page
+
+    with patch.object(wl, "APP", root):
+        page = make()
+        assert "live here" in page.detail.text() and page.preview.isVisible()
+        assert "spoken" in page.preview.text() and page.assignBtn.isHidden()
+        with patch.object(wl.setup_dialog, "require", return_value=False) as require, \
+                patch.object(page.exampleJob, "start") as read:
+            page.preview.click()
+            require.assert_called_once_with(page, "Hear a spoken example", ["dictionary"])
+            assert not read.called
+            require.return_value = True
+            page.preview.click()
+            data, ready, _ = read.call_args.args
+            assert data["neighbors"] == ("we", "here")
+            assert data["op"] == "pronunciation" and data["cut"]["new"] == "live"
+            with patch.object(page.player, "toggle") as play:
+                ready({"pcm": "AAAAAA==", "rate": 22050})
+                play.assert_called_once_with(bytes(4), rate=22050)
+                page.preview.click()
+                assert play.call_count == 2 and read.call_count == 1
+                page.select([4])  # Same spelling, other reading.
+                page.preview.click()
+                assert read.call_count == 2
+                page.select([1])
+            assert not ws.assigned(page.rows[1])
+        option = page.value.findData(exact)
+        assert option > 1 and "live here" in page.value.itemText(option)
+        page.value.setCurrentIndex(option)
+        page.value.activated.emit(option)
+        assert page.rows[1]["pronounce"] == exact and not ws.assigned(page.rows[4])
+        assert "live here" in page.grid.item(1, 3).text()
+        assert page.assignAll.isVisible() and page.assignBtn.isHidden()
+        with patch.object(wl.setup_dialog, "require", return_value=True), \
+                patch.object(page.exampleJob, "start") as read:
+            page.preview.click()
+            assert read.call_args.args[0]["cut"]["pronounce"] == exact
+        page.assignAll.click()
+        assert page.rows[4]["pronounce"] == exact
+        page.undo()
+        assert not ws.assigned(page.rows[4])
+        page.select([4])
+        option = page.value.findData("spelling")
+        page.value.setCurrentIndex(option)
+        page.value.activated.emit(option)
+        assert page.spelling.isVisible() and not page.assignAll.isEnabled()
+        QTest.keyClicks(page.spelling, "lyve")
+        assert page.assignAll.isEnabled() and page.preview.isEnabled()
+        page.select([1])
+        assert page.rows[4]["pronounce"] == "lyve"
+        assert page.rows[1]["pronounce"] == exact
+        page.reviewBtn.click()
+        assert page.review and page.result() == 1 and page.resultText == song
+        saved = ws.read_draft(root, "Generated")
+        assert saved == (song, page.assignments)
+        assert len(we.plans(song, song, parts, samples=saved[1])) == 2
+        page = make(saved[1])
+        assert page.value.currentData() == exact
+        page.value.setCurrentIndex(0)
+        page.value.activated.emit(0)
+        assert not ws.assigned(page.rows[1])
+        page.select([4])
+        assert page.spelling.text() == "lyve"
+        page.autoBtn.click()
+        page.applyBtn.click()
+        assert ws.read_draft(root, "Generated") == (song, [])
+        assert page.result() == 1 and not page.assignments
+    edit = SingAs(exact)
+    assert edit.value() == exact and "live here" in edit.text()
+    edit.setText("liv")
+    assert edit.value() == "liv"
+    edit.clear()
+    assert not edit.value()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         root = Path(name)
         os.environ["XDG_CONFIG_HOME"] = str(root / "settings")
         check(root, *samples(root))
+        readings(root)
     print(
         "Offscreen input, preview, recording library, draft, assignment and swap passed"
     )

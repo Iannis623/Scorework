@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from word_dialog import button, note, table
+import word_phones
 from word_wave import time_text
 import setup_dialog
 import studio_ui as ui
@@ -226,7 +227,7 @@ class EditReport(QDialog):
         if p.get("pitch_only"):
             status.append("Same words" if p.get("applied_ms") else "Lead pitch only")
         elif p.get("pronounce"):
-            status.append("Sing as “" + p["pronounce"] + "”")
+            status.append("Sing " + word_phones.display(p["pronounce"]))
         if not p.get("pitch_only"):
             if p.get("mix_balance") in word_edits.BALANCES:
                 status.append(word_edits.BALANCES[p["mix_balance"]])
@@ -250,6 +251,8 @@ class EditReport(QDialog):
                 status.append(
                     word_edits.DICTION[word_edits.diction(p)] + " pronunciation"
                 )
+            if p.get("letter_choice"):
+                status.append("The letter check helped choose between similar takes")
             if not word_edits.check_english(p):
                 status.append("English word check skipped")
             sample = p.get("sample_info")
@@ -281,7 +284,10 @@ class EditReport(QDialog):
                 status.append(f"Auto take {p['guide_take']}")
             elif p.get("take", 1) != 1:
                 status.append(f"Take {p['take']}")
-            if p.get("voicing", "auto") != "auto":
+            if p.get("delivery_used") in word_edits.TECHNIQUES:
+                prefix = "Auto · " if word_edits.voicing(p) == "auto" else ""
+                status.append(prefix + word_edits.TECHNIQUES[p["delivery_used"]])
+            elif p.get("voicing", "auto") != "auto":
                 status.append(word_edits.VOICINGS.get(p["voicing"], "Custom blend"))
         if p.get("full_release"):
             status.append("Extended consonant")

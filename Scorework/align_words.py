@@ -9,7 +9,8 @@ import lyric_rhythm
 LABELS = "-|ETAONIHSRDLUMWCFGYPBVK'XJQZ"
 
 
-def emissions(path, model):
+def letter_model(model):
+    """Load the local recognizer once per job that needs frame-level letters."""
     import torch, torchaudio
 
     torch.set_num_threads(5)
@@ -18,7 +19,13 @@ def emissions(path, model):
     for k in ["aux.weight", "aux.bias"]:
         state[k] = torch.cat([state[k][:1], state[k][4:]])
     net.load_state_dict(state)
-    net.eval()
+    return net.eval()
+
+
+def emissions(path, model):
+    import torch
+
+    net = letter_model(model)
     audio, sr = sf.read(path, dtype="float32", always_2d=True)
     x = (
         signal.resample_poly(audio.mean(axis=1), 160, sr // 100)

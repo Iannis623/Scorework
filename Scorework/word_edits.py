@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import unicodedata
+from vocal_activity import TECHNIQUES
 
 TOKEN = re.compile(r"[^\W_]+(?:[’'][^\W_]+)*")
 TIMED = re.compile(r"^(\s*\[\d+:\d+(?:\.\d+)?\]\s*)(.*)$")
@@ -27,7 +28,9 @@ VOICINGS = {
     "front": "Lead forward",
     "harmony": "Full harmonies",
     "plain": "Light backing",
+    "clear": "Clear consonants",
     "shout": "Shouted",
+    **TECHNIQUES,
 }
 GUIDES = {
     "auto": "Auto guide",
@@ -38,7 +41,9 @@ GUIDES = {
     "ensemble": "Ensemble guide",
     "octaves": "Octave guide",
     "notes": "Note guide",
+    "hold": "Hold last syllable",
 }
+NOTE_GUIDES = ("notes", "hold")
 DICTION = {
     "en": "English",
     "nl": "Dutch",
@@ -74,17 +79,14 @@ def check_english(patch):
     )
 
 
+def requires_phrase_voice(method):
+    return method not in (None, "", "auto", *NOTE_GUIDES)
+
+
 def has_phrase_voice(assets):
-    base = Path(assets) / "YingMusic-Singer-Plus"
-    return all(
-        (base / p).is_file()
-        for p in (
-            "installed.json",
-            "model.safetensors",
-            "runtime/src/YingMusicSinger/models/dit.py",
-            "packages/x_transformers/x_transformers.py",
-        )
-    )
+    import model_store
+
+    return model_store.ready(Path(assets).parent.parent, "guide")
 
 
 def guide(patch):
@@ -99,6 +101,28 @@ def voicing(patch):
     if not isinstance(value, str) or value not in VOICINGS:
         raise ValueError("Choose an available vocal blend.")
     return value
+
+
+def delivery(patch):
+    """Choose one performance per occurrence, independently of its spelling."""
+    if patch.get("pitch_only") or (patch.get("sample") or {}).get("mode") == "voice":
+        return ""
+    blend = voicing(patch)
+    if blend in TECHNIQUES:
+        return blend
+    if blend == "auto" and guide(patch) in ("auto", *NOTE_GUIDES):
+        kind = patch.get("detected_delivery")
+        if kind in TECHNIQUES:
+            return kind
+    return ""
+
+
+def delivery_label(patch):
+    kind = delivery(patch)
+    if kind:
+        prefix = "Auto · " if voicing(patch) == "auto" else ""
+        return prefix + TECHNIQUES[kind]
+    return ""
 
 
 def balance(patch):
@@ -282,6 +306,9 @@ def audible_span(cut):
 
 def minimum_ms(text):
     """Make the dialog and the 512-sample singing worker agree on short cuts."""
+    if text.strip().startswith("[") and text.strip().endswith("]"):
+        # A dictionary selection is one word, even if it has many sounds.
+        return (9 * 5120 + 440) // 441
     frames = max(9, 7 * len(TOKEN.findall(text)))
     return max(100, (frames * 5120 + 440) // 441)
 
@@ -686,7 +713,7 @@ def previous(root, base, patches, selected=None, *, restore_phrasing=True):
             if "reference" in cut:
                 p["reference"] = cut["reference"]
             if clean(cut["new"]) == clean(p["new"]):
-                if cut.get("pronounce"):
+                if cut.get("pronounce") and not p.get("pronounce") and not p.get("sample"):
                     p["pronounce"] = cut["pronounce"]
                 if "take" in cut:
                     p["take"] = take_number(cut)
@@ -698,7 +725,7 @@ def previous(root, base, patches, selected=None, *, restore_phrasing=True):
                     p["vocal_controls"] = fine(cut)
                 if "guide" in cut:
                     p["guide"] = guide(cut)
-                if "diction" in cut:
+                if "diction" in cut and ("pronounce" not in p or p["pronounce"] == cut.get("pronounce")):
                     p["diction"] = diction(cut)
                 # Rephrasing is a creative edit, not a cut correction.
                 # Only recall it when a user explicitly loads that take.

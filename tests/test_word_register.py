@@ -44,6 +44,12 @@ def register(folder):
     else:
         raise AssertionError
     assert np.isfinite(word_register.describe(x[:6000])["tone"]).all()
+    # Reversed polarity must not hide a clear reference from the selector.
+    opposite = x.copy()
+    opposite[:, 1] = -opposite[:, 0]
+    assert word_register.describe(opposite)["level"] > -30
+    sf.write(file, opposite, RATE)
+    assert sorted(word_studio.prompt_indices(file, phrases)) == [0, 1]
 
 
 def compact():

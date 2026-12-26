@@ -165,7 +165,7 @@ class SheetEditor(QWidget):
             else:
                 header.addStretch()
         root.addLayout(header)
-        self.guide = LyricGuide()
+        self.guide = LyricGuide(self.config)
         self.guide.jump.connect(self.jump_to_lyric)
         self.guide.closeRequested.connect(lambda: self.enable_guide(False))
         root.addWidget(self.guide)

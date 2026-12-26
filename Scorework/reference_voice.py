@@ -5,7 +5,8 @@ import numpy as np
 from scipy import signal
 import soundfile as sf
 import word_phones
-from singing import FPS, HOP, RATE
+import model_audio
+from singing import cached_phrase, save_wave, FPS, HOP, RATE
 
 
 def anchor(phrases, path):
@@ -14,7 +15,7 @@ def anchor(phrases, path):
         with sf.SoundFile(path) as f:
             f.seek(round(q["start"] * RATE))
             x = f.read(round(q["times"][-1] * RATE), dtype="float32", always_2d=True)
-        mid = x.mean(1)
+        mid = model_audio.mono(x)
         level = np.sqrt(np.mean(mid**2))
         side = np.sqrt(np.mean((x[:, 0] - mid) ** 2))
         return (
@@ -34,6 +35,45 @@ def anchor(phrases, path):
     return min(choices or phrases, key=cost)
 
 
+def _mapped_singer(make, checkpoint):
+    """Use the installed CPU weights directly, without a second 2.6 GiB copy.
+
+    SoulX builds its large trainable weights with torch.empty. Defer those
+    allocations only. Full meta-device construction also discards rotary
+    frequencies that are computed at startup and absent from the checkpoint.
+    """
+    import torch
+
+    class WeightShapes(torch.overrides.TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            kwargs = kwargs or {}
+            if func is torch.empty and kwargs.get("device") is None:
+                kwargs = {**kwargs, "device": "meta"}
+            return func(*args, **kwargs)
+
+    weights = torch.load(
+        checkpoint, weights_only=True, map_location="cpu", mmap=True
+    )["state_dict"]
+    with WeightShapes():
+        model = make()
+    # assign=True preserves the checkpoint dtype. Fall back to a normal
+    # copy if a different release needs casting or an extra runtime buffer.
+    cast = any(
+        name in weights and weights[name].dtype != tensor.dtype
+        for name, tensor in model.state_dict().items()
+    )
+    if not cast:
+        model.load_state_dict(weights, strict=True, assign=True)
+        if not any(t.is_meta for t in model.buffers()) and not any(
+            t.is_meta for t in model.parameters()
+        ):
+            return model.eval()
+    del model
+    model = make()
+    model.load_state_dict(weights, strict=True)
+    return model.eval()
+
+
 class ReferenceVoice:
     def __init__(self, assets, path, prompt, cache, *, shared=None):
         self.home = assets / "SoulX"
@@ -50,19 +90,26 @@ class ReferenceVoice:
                     dictionary.setdefault(tokens[0], tokens[1:])
             self.shared["dictionary"]=dictionary
         self.dictionary = self.shared["dictionary"]
+        if "weights" not in self.shared:
+            import model_store
+
+            self.shared["weights"] = model_store.fingerprint(assets.parent.parent, "studio")
         self.cache = cache
         self.cache.mkdir(exist_ok=True)
         self.prompt = prompt
         self.model = None
         n = round((sum(f for w, f in prompt["units"]) / FPS + 0.44) * RATE)
         a = round((prompt["start"] - 0.18) * RATE)
-        x = sf.read(path, start=max(0, a), frames=n, dtype="float32", always_2d=True)[
-            0
-        ].mean(1)
+        audio, rate = sf.read(path, start=max(0, a), frames=n, dtype="float32", always_2d=True)
+        if rate != RATE or audio.shape[1] not in (1, 2):
+            raise ValueError("The reference needs mono or stereo vocals at 44.1 kHz.")
+        x = model_audio.mono(audio)
         x = np.pad(x, (max(0, -a), n))
         self.clip = signal.resample_poly(x[:n], 80, 147)
         self.identity = hashlib.sha256(
-            self.clip.tobytes() + json.dumps(prompt, sort_keys=True).encode()
+            self.clip.tobytes() + json.dumps(
+                [self.shared["weights"], prompt, list(self.units(prompt))], sort_keys=True
+            ).encode()
         ).hexdigest()
 
     def condition(self):
@@ -98,26 +145,18 @@ class ReferenceVoice:
         )
         self.condition()
         cfg = OmegaConf.load(self.home / "config.yaml")
-        self.model = SoulXSinger(cfg)
-        state = torch.load(
-            self.home / "model.pt", weights_only=True, map_location="cpu", mmap=True
-        )
-        self.model.load_state_dict(state["state_dict"], strict=True)
-        self.model.eval()
+        self.model = _mapped_singer(lambda: SoulXSinger(cfg), self.home / "model.pt")
         self.shared.update(processor=self.processor,model=self.model)
 
     def units(self, phrase):
-        for word, frames in phrase["units"]:
-            ph = word_phones.english(word, self.dictionary)
+        for i, (word, frames) in enumerate(phrase["units"]):
+            left, right = word_phones.neighbors(phrase["units"], i, i + 1)
+            ph = word_phones.english(word, self.dictionary, left=left, right=right)
             # Give sustained multisyllabic words separate consonant attacks.
             vowels = [i for i, p in enumerate(ph) if p[-1].isdigit()]
             duration = frames / FPS
             if len(vowels) >= 2 and duration > 1.45:
-                cuts = (
-                    [0]
-                    + [max(a + 1, b - 1) for a, b in zip(vowels, vowels[1:])]
-                    + [len(ph)]
-                )
+                cuts = word_phones.syllable_cuts(ph, vowels)
                 hold = min(0.59, duration / len(vowels))
                 for i, (a, b) in enumerate(zip(cuts, cuts[1:])):
                     yield (
@@ -144,7 +183,7 @@ class ReferenceVoice:
 
     def key(self, q):
         digest = hashlib.sha256(
-            ("v1" + self.identity + json.dumps(q, sort_keys=True)).encode()
+            (self.identity + json.dumps([q, list(self.units(q))], sort_keys=True)).encode()
         ).hexdigest()
         return self.cache / (digest + ".wav")
 
@@ -152,13 +191,9 @@ class ReferenceVoice:
         import torch
 
         dest = self.key(q)
-        if dest.is_file():
-            try:
-                y, sr = sf.read(dest, dtype="float32")
-                if sr == RATE and y.ndim == 1 and len(y) > 0 and np.all(np.isfinite(y)):
-                    return y
-            except (OSError, RuntimeError):
-                pass
+        y = cached_phrase(dest, q)
+        if y is not None:
+            return y
         if self.model is None:
             self.load()
         with torch.inference_mode():
@@ -168,7 +203,5 @@ class ReferenceVoice:
         if not np.all(np.isfinite(y)) or np.std(y) < 0.00001:
             raise ValueError("Reference singer produced an invalid phrase.")
         y = signal.resample_poly(y, 147, 80)[round(0.18 * RATE) - 15 * HOP :]
-        temp = dest.with_suffix("." + str(os.getpid()) + ".tmp")
-        sf.write(temp, y, RATE, format="WAV", subtype="FLOAT")
-        temp.replace(dest)
+        save_wave(dest, y)
         return y

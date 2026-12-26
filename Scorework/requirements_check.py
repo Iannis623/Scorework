@@ -322,11 +322,13 @@ def needs(opts, data, *, has_stems=False):
         if voice in ("studio", "clear", "hybrid", "rvc_ensemble", "rvc_parallel"):
             packs.append("nishiren")
     if mode == "LyricEdit" and opts.get("singer") == "word_studio":
+        import word_edits
+
         if opts.get("match_tone"):
             packs.append("tone")
         if opts.get("check_words"):
             packs.append("turbo")
-        if any(c.get("guide") not in (None, "", "auto", "notes") for c in opts.get("cuts", ())):
+        if any(word_edits.requires_phrase_voice(c.get("guide")) for c in opts.get("cuts", ())):
             packs.append("guide")
     return missing(packs, data)
 

@@ -18,7 +18,7 @@ import numpy as np
 from singing import RATE
 
 MAGIC = b"Scorework word pass 1\n"
-FILE = re.compile(r"(tone|words)-[a-f0-9]{64}\.swc")
+FILE = re.compile(r"(tone|words|mix)-[a-f0-9]{64}\.swc")
 BUDGET = 96 * 1024**2
 RECORDS = 640
 
@@ -30,6 +30,12 @@ def fingerprint(files):
         for name in ("torch", "scipy", "whisper", "transformers"):
             keys.append(str(getattr(sys.modules.get(name), "__version__", None)))
         for path in files:
+            # Installing a release copies unchanged code to new inodes.
+            # Only count actual changes to the inference source. Keep
+            # identity checks for the much larger model and audio files.
+            if path.suffix == ".py":
+                keys.append([path.name, hashlib.sha256(path.read_bytes()).hexdigest()])
+                continue
             stat = path.stat()
             keys.append(
                 [
@@ -58,9 +64,11 @@ def key(kind, signature, params, sources):
     return f"{kind}-{h.hexdigest()}.swc"
 
 
-def valid(info, tone):
+def valid(info, tone, *, mix_only=False):
     if not isinstance(info, dict):
         return False
+    if mix_only:
+        return not tone and set(info) == {"mix"} and isinstance(info["mix"], bool)
     if not tone:
         return set(info) == {"vocal", "mix", "alone"} and all(
             isinstance(v, bool) for v in info.values()
@@ -88,6 +96,7 @@ class Passes:
             [
                 assets / "WavLM/pytorch_model.bin",
                 assets / "WavLM/config.json",
+                src / "model_audio.py",
                 src / "vocal_review.py",
                 src / "word_tone.py",
             ]
@@ -95,7 +104,9 @@ class Passes:
         self.words = fingerprint(
             [
                 home / "models/large-v3-turbo.pt",
+                src / "model_audio.py",
                 src / "word_review.py",
+                src / "whisper_local.py",
                 src / "word_edits.py",
             ]
         )
@@ -122,7 +133,9 @@ class Passes:
                 return None
             meta, audio = body.split(b"\n", 1)
             item = json.loads(meta)
-            if not valid(item, frames > 0) or len(audio) != size:
+            if len(audio) != size or not valid(
+                item, frames > 0, mix_only=name.startswith("mix-")
+            ):
                 return None
             if not frames:
                 return item
@@ -134,7 +147,9 @@ class Passes:
             return None
 
     def put(self, name, data, audio=None):
-        if not name or not FILE.fullmatch(name) or not valid(data, audio is not None):
+        if not name or not FILE.fullmatch(name) or not valid(
+            data, audio is not None, mix_only=name.startswith("mix-")
+        ):
             return
         try:
             self.folder.mkdir(exist_ok=True, mode=0o700)
@@ -182,6 +197,18 @@ class Passes:
         if info and wet.shape == (n, 2):
             self.put(name, info, wet)
         return (wet, info), False
+
+    def mix_check(self, checker, pcm, target):
+        """Reuse only the playback check, never stand in for a vocal audit."""
+        import word_review
+
+        name = key("mix", self.words, ["balanced mix", target], [pcm])
+        prior = self.get(name)
+        if prior is not None:
+            return prior["mix"]
+        heard = word_review.found(checker.decode(pcm), target)
+        self.put(name, {"mix": heard})
+        return heard
 
     def listen(self, checker, voice, mix, left, right, target):
         name = key("words", self.words, ["whole cut", left, right, target], [voice, mix])

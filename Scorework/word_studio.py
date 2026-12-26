@@ -3,6 +3,7 @@
 import numpy as np
 from scipy import ndimage
 import singing
+import model_audio
 import lyric_rhythm
 import word_phones
 from singing import FPS, RATE
@@ -21,10 +22,11 @@ def prompt_indices(path, phrases):
         if not (1.7 < duration < 5.4) or q.get("response"):
             continue
         x = extract(path, q["start"], q["start"] + duration)
-        mid = rms(x.mean(1))
+        lead = model_audio.mono(x)
+        mid = rms(lead)
         if mid < 0.003:
             continue
-        side = rms(x[:, 0] - x.mean(1)) / mid
+        side = rms(x[:, 0] - lead) / mid
         cost = (
             side
             + 0.10 * abs(duration - 4.1)
@@ -43,29 +45,54 @@ class WordSinger(ReferenceVoice):
     """Make syllables distinct even in a short slot. Keep the prompt intact."""
 
     def key(self, q):
-        file = super().key({**q, "pronunciations": list(self.units(q))})
+        file = super().key(q)
         return file.with_name("words-v1-" + file.name)
 
     def units(self, phrase):
         if phrase is self.prompt:
             yield from super().units(phrase)
             return
-        for word, n in phrase["units"]:
-            seq = word_phones.english(word, self.dictionary)
+        for index, (word, n) in enumerate(phrase["units"]):
+            left, right = word_phones.neighbors(phrase["units"], index, index + 1)
+            seq = word_phones.english(word, self.dictionary, left=left, right=right)
             vowels = [i for i, p in enumerate(seq) if p[-1].isdigit()]
             duration = n / FPS
             if len(vowels) > 1 and duration >= 0.118 * len(vowels):
-                cuts = (
-                    [0]
-                    + [max(a + 1, b - 1) for a, b in zip(vowels, vowels[1:])]
-                    + [len(seq)]
-                )
-                for l, r in zip(cuts, cuts[1:]):
-                    # A second nucleus may otherwise disappear under the first.
-                    part = [ph if ph[-1] != "0" else ph[:-1] + "1" for ph in seq[l:r]]
-                    yield "en_" + "-".join(part), duration / len(vowels)
+                cuts = word_phones.syllable_cuts(seq, vowels)
+                # Let the main vowel carry more of a long note. Keep the
+                # total exact, leave short notes evenly spaced and cap any
+                # shift so a long sustain cannot swallow the next attack.
+                average = duration / len(vowels)
+                room = min(1., max(0., (average - .26) / .062), .338 / average)
+                weights = [{"1": 1.32, "2": 1., "0": .80}[seq[i][-1]] for i in vowels]
+                mean = sum(weights) / len(weights)
+                saved = 0.
+                for l, r, weight in zip(cuts, cuts[1:], weights):
+                    span = average * (1 + room * (weight / mean - 1))
+                    if phrase.get("hold_final"):
+                        # Shorten long lead-in syllables only. Give all
+                        # that time to this word's final vowel. The pitch
+                        # curve, word edges and subsequent attacks stay put.
+                        if r == len(seq):
+                            span += saved
+                        elif span > .29:
+                            saved += span - .29
+                            span = .29
+                    # An isolated weak note can disappear under a long
+                    # neighbouring vowel. Keep it audible, with less time.
+                    part = seq[l:r]
+                    if room > 0:
+                        part = [ph[:-1] + "1" if ph.endswith("0") else ph for ph in part]
+                    yield "en_" + "-".join(part), span
             else:
                 yield "en_" + "-".join(seq), duration
+
+
+def release(singers):
+    """Drop all references to the note weights shared by different prompts."""
+    for singer in singers:
+        singer.model = None
+        singer.shared.pop("model", None)
 
 
 def approximate(word, lex):
@@ -88,7 +115,7 @@ def register_pronunciations(singer, dictionary, edits):
 
 def melody(tracker, path, st, end, phrase, short=False):
     a = max(0, st - 0.25)
-    x = extract(path, a, end + 0.25).mean(1)
+    x = model_audio.mono(extract(path, a, end + 0.25))
     if not len(x) or np.max(abs(x)) < 0.00015:
         raise ValueError("This cut is silent. Check the start and end times.")
     _, f0 = tracker.pitch(x / np.max(abs(x)) * 0.8)

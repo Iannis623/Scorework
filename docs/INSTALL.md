@@ -28,9 +28,9 @@ Long songs, cold caches, source separation and synthesis can cost considerably m
 
 Download the **.deb** from [GitHub Releases](https://github.com/Iannis623/Scorework/releases/latest). Open it with Discover or your package installer on Ubuntu or Kubuntu x86-64. Launch **Scorework** from the application menu. A setup window shows the audio runtime downloading into your home directory. Allow 4 GiB or more. Click **Try the 16-second demo** and **Transcribe** to test it.
 
-If your desktop cannot open a local package, run `sudo apt install ./scorework_0.4.1_amd64.deb` in the download directory and then launch Scorework. The Debian package installs the system dependencies, the menu entry and a small first-run launcher. Audio processing runs as your normal user.
+If your desktop cannot open a local package, run `sudo apt install ./scorework_0.5.0_amd64.deb` in the download directory and then launch Scorework. The Debian package installs the system dependencies, the menu entry and a small first-run launcher. Audio processing runs as your normal user.
 
-For a per-user install you can instead download the **.run** file and run `python3 Scorework-0.4.1-Linux-x86_64.run`. The installer can ask your package manager to add missing system libraries on Ubuntu and Kubuntu. On other distributions, install the equivalent system packages first. Use `--dry-run` to preview requirements or `--install-only` for terminal setup without launching the desktop.
+For a per-user install you can instead download the **.run** file and run `python3 Scorework-0.5.0-Linux-x86_64.run`. The installer can ask your package manager to add missing system libraries on Ubuntu and Kubuntu. On other distributions, install the equivalent system packages first. Use `--dry-run` to preview requirements or `--install-only` for terminal setup without launching the desktop.
 
 ## Install from source
 
@@ -60,7 +60,7 @@ The base install includes Single instrument and a small playback sound bank. Bas
 
 ## Packs and workflows
 
-Open **Models → This computer → Run checks** to test the worker and media tools. Choose a quick setup or an individual pack on the left. **Install** shows prerequisites and links to the terms before you confirm. **Verify** reads the local files and checks their catalogued SHA-256 hashes. **Refresh** checks presence and size without rehashing large files.
+Open **Models → This computer → Run checks** to test the worker and media tools. Choose a quick setup or an individual pack on the left. **Install** shows prerequisites and links to the terms before you confirm. **Verify** reads the local files and checks their catalogued SHA-256 hashes. **This computer → Verify installed models** runs the offline check across installed packs and their requirements. It opens the first problem and leaves repairs up to you. On a read-only installation the result lasts for this session. **Refresh** checks presence and size without rehashing large files.
 
 | Quick setup | CLI name | Approximate combined asset size |
 | --- | --- | ---: |
@@ -82,6 +82,7 @@ With **Cross-check lyrics** on, the optional Qwen3 `reader` supplies words and W
 ./install --verify piano
 ./install --verify all
 ./install --verify all --json
+./install --repair lyrics
 ```
 
 On a fresh system, `./install --models piano,stems` prepares the app, worker, playback bank and selected packs together. After installation, the model command works outside the checkout.
@@ -119,7 +120,7 @@ In the desktop, choose **Models → On disk** to see packs and sizes. Select a p
 The app and private worker are in `~/.local/share/scorework/app` and `env`. The same parent contains `python`, `song-libs`, `models`, `receipts`, `backups` and `retired`. Downloads and test environments can occupy space under `~/.cache/scorework/setup` or your XDG cache location. Songs and their numbered takes live separately under `~/Music/Scorework` unless you change the output directory.
 
 - **Missing worker or interrupted install.** Retry `./install`. For a damaged environment use `./install --rebuild-worker`. Rebuilding and retiring keep backups and therefore require extra space.
-- **Damaged pack.** In Models, run Verify, then **Move aside** for a managed pack and install it again. The old files remain in `retired`. For manually installed or shared assets, inspect the reported folder and keep a backup before moving anything yourself.
+- **Damaged pack.** In Models, select a pack and run **Verify**. Use **Repair…** to replace missing or damaged files. The command-line equivalent for the English lyric model is `./install --repair lyrics`. Add `--offline --cache DIRECTORY` to use only cached downloads. Some providers stage the full pack and supporting libraries need to be replaced together. Scorework backs up previous files under `repair-backups`. It keeps failed verification records in `checks`. A standalone SheetSage2 installation must be managed separately.
 - **No network on the target machine.** Use `--app-only` to update an existing installation. For bulk model staging, `--offline --cache DIRECTORY` accepts a folder of original download blobs named by the SHA-256 strings in the [catalog](../Scorework/setup/catalog.json). The optional speech, phrase and lyric installers have separate cache layouts documented in [development notes](../CONTRIBUTING.md). The worker and extra Python libraries need to be present or cached too. Source alone cannot supply the models.
 - **No desktop entry.** Use `~/.local/bin/scorework`. Setup preserves a conflicting launcher or custom desktop entry and prints its location. Check the existing file before retrying.
 

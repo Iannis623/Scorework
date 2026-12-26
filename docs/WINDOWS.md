@@ -60,6 +60,7 @@ Run these commands in **Command Prompt** in the extracted source folder. In Powe
 | Preview the stereo workflow and its terms | `Install.cmd --dry-run --models reconstruct` |
 | Add piano and stem separation | `Install.cmd --models-only --models piano,stems` |
 | Verify all installed model files | `Install.cmd --verify all` |
+| Repair the English lyric model | `Install.cmd --repair lyrics` |
 | Preview removal of a pack | `Install.cmd --remove piano --dry-run` |
 | Permanently remove the installed pack | `Install.cmd --remove piano --yes` |
 | Delete only the latest copy kept by Move aside | `Install.cmd --remove-saved piano --yes` |
@@ -74,6 +75,8 @@ Install.cmd --offline --cache "D:\Scorework downloads"
 ```
 
 The offline flag never falls back to a network download. If a file is missing or fails verification, check the message and obtain the exact archive from its pinned source. Keep software and models from different releases in their matching caches.
+
+**Repair a model.** Select the pack in **Models** and run **Verify** offline. If files are damaged, choose **Repair…**. Scorework checks replacements before applying them and keeps the previous files in `%LOCALAPPDATA%\Scorework\repair-backups`. Close other programs using the pack before repair.
 
 **Remove a model.** Choose **Models → On disk**, select a pack, and use **Remove…** to review its size and remove it offline. If another pack needs it, Scorework shows which one to remove first. **Move aside** keeps a local copy. Use **Restore…** to use that copy again or **Delete saved copy…** to free space. You can reinstall removed models from **Models**.
 

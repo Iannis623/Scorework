@@ -528,6 +528,106 @@ def harmony(source, guide, phones):
     return np.column_stack((mid + air, mid - air)).astype("f")
 
 
+def clear_lead(source, guide, band, phones):
+    """Keep the new consonants and the gaps between them in the centre.
+
+    A time-varying chorus can bring the old word back, particularly when
+    replacing multiple syllables with one. Learn a broad vowel colour once,
+    then match width with reflections of the new take. No samples from the
+    old articulation or instruments enter this guide.
+    """
+    x = guide.copy() if guide.ndim == 1 else guide.mean(axis=1)
+    strength = rms(x)
+    if strength < 1e-5 or len(x) != len(source) or not phones:
+        raise ValueError("The singer did not produce a clear guide for this word.")
+    center = source.mean(1)
+    sides = source[:, 0] - center
+    mid = max(1e-5, rms(center))
+    width = min(rms(sides) / mid, 1.)
+    n = min(len(x), 1792)
+    params = dict(fs=RATE, nperseg=n, noverlap=n - n // 8)
+    freq, clock, spec = signal.stft(np.vstack((center, x)).astype("f"), **params)
+    t = np.arange(len(x)) / RATE
+    # Keep sharp transients and unvoiced releases out of the vowel EQ.
+    power = np.abs(spec[1]) ** 2
+    air = np.sqrt(power[freq > 3800].sum(0)) / (.006 * strength + np.sqrt(power.sum(0)))
+    edge = np.interp(t, clock, smoothstep(air, .13, .53))
+    hold = smoothstep(envelope(x, .012) / strength, .14, .56) * (1 - edge)
+    hold *= smoothstep(t, min(.05, t[-1] * .18), min(.15, t[-1] * .47))
+    hold *= smoothstep(t, t[-1] - min(.02, t[-1] * .1), t[-1] - min(.116, t[-1] * .36))
+
+    def average(z):
+        shape = ndimage.gaussian_filter1d((np.abs(z) ** 2).sum(1), 200 * n / RATE)
+        return shape / (np.mean(shape) + 1e-10)
+
+    delta = np.clip(10 * np.log10((average(spec[0]) + .008) / (average(spec[1]) + .008)), -7, 7)
+    weight = np.interp(
+        freq, [0, 100, 330, 880, 1450, 2100, 3850, 6700, 10500],
+        [0, .54, 1, .6, .35, .47, .71, .96, 0],
+    )
+    shaped = signal.istft(spec[1] * np.exp((np.log(10) / 40) * (delta * weight)[:, None]),
+                          **params)[1][:len(x)]
+    x += (shaped * strength / max(1e-8, rms(shaped)) - x) * hold
+    # Let the singer's own attack and release through a busy arrangement.
+    # Limit support to quiet consonants. Never turn down the band.
+    from singing import VOWELS
+
+    if phones[0] not in VOWELS:
+        edge = np.maximum(edge, smoothstep(t, min(.145, t[-1] * .45), min(.067, t[-1] * .24)))
+    if phones[-1] not in VOWELS:
+        edge = np.maximum(edge, smoothstep(t, t[-1] - min(.12, t[-1] * .33),
+                                          t[-1] - min(.065, t[-1] * .18)))
+    cover = envelope(band, .022) / (envelope(source, .026) + .4 * mid)
+    quiet = smoothstep(envelope(x, .009) / strength, 1.04, .20)
+    x *= 1 + .62 * edge * quiet * np.clip(cover, 0, 1)
+    x *= mid / (rms(x) + 1e-7)
+    direct = reflections(x, width * .15).mean(1)
+    room = reflections(x, width * 1.35)
+    side = room[:, 0] - room.mean(1)
+    side *= min(3., rms(sides) / max(rms(side), 1e-6))
+    return np.column_stack((direct + side, direct - side)).astype("f")
+
+
+def articulation(voice, band, phones, mask):
+    """Support a masked stop or fricative without raising the whole word.
+
+    Follow the first vowel of this take. Only the centre voice changes,
+    with a short taper at the splice. The accompaniment sets the amount
+    of help and never enters the output.
+    """
+    stop = phones and phones[0] in ("b", "p", "d", "t", "k", "g", "ch", "jh")
+    ending = phones and phones[-1] in ("th", "s", "sh", "f", "v", "z", "zh")
+    if len(voice) < .16 * RATE or not (stop or ending):
+        return voice
+    x = voice.mean(1)
+    strength = rms(x)
+    if strength < 1e-5:
+        return voice
+    seconds = np.arange(len(x)) / RATE
+    filt = signal.butter(4, 2400, fs=RATE, output="sos")
+    level = envelope(signal.sosfiltfilt(filt, x), .008)
+    coverage = envelope(band, .026) / strength
+    amount = np.zeros_like(x)
+    if stop:
+        window = min(len(x) // 3, round(.154 * RATE))
+        rise = np.flatnonzero(level[:window] > .48 * np.percentile(level, 86))
+        if len(rise):
+            start = rise[0] / RATE
+            amount += 1.52 * smoothstep(seconds, .001, max(.006, start * .35)) * smoothstep(
+                seconds, start + .042, start + .004
+            )
+    if ending:
+        span = min(.138, seconds[-1] * .26)
+        amount += .67 * smoothstep(seconds, seconds[-1] - span, seconds[-1] - span * .6)
+    amount *= smoothstep(coverage, .23, 1.25) * smoothstep(envelope(x, .014) / strength, 2.1, .2)
+    if not np.any(amount):
+        return voice
+    high = signal.butter(4, 2400, fs=RATE, btype="high", output="sos")
+    y = x + amount * (x + .37 * signal.sosfiltfilt(high, x))
+    y *= strength / max(1e-8, rms(y))
+    return (voice + ((y - x) * mask)[:, None]).astype("f")
+
+
 def ensemble(source, guide, phones, style):
     if style == "harmony":
         return harmony(source, guide, phones)
@@ -642,7 +742,7 @@ def render(
 
     def fitted(x):
         if rehearsal:
-            return fit_fast_word(x, rehearsal * 512, length)
+            return fit_fast_word(x, rehearsal * 512, length, phones)
         if full_release:
             return release_crop(x, length)
         return word_crop(x, length, phones, attack=speed)

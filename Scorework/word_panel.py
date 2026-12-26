@@ -6,12 +6,14 @@ import io
 import json
 import math
 from pathlib import Path
+import platform_support as host
 import setup_dialog
 import studio_ui as ui
 import sys
 import wave
 
-from PyQt6.QtCore import QIODevice, QProcess, Qt, QRectF, QSaveFile, QTimer, pyqtSignal
+from PyQt6.QtCore import (QIODevice, QProcess, QProcessEnvironment, Qt, QRectF,
+                          QSaveFile, QTemporaryDir, QTimer, pyqtSignal)
 from PyQt6.QtGui import QColor, QPainter, QPen, QShortcut, QKeySequence
 from PyQt6.QtWidgets import (
     QDialog,
@@ -20,6 +22,8 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QHBoxLayout,
+    QGridLayout,
+    QScrollArea,
     QLabel,
     QWidget,
     QButtonGroup,
@@ -221,6 +225,7 @@ class ClipPlayer(QDialog):
         navigation=None,
         preferences=None,
         mix_balance=None,
+        backend="auto",
     ):
         super().__init__(parent)
         self.session_folder = Path(getattr(parent, "session", Path.home()))
@@ -234,6 +239,7 @@ class ClipPlayer(QDialog):
         """)
         self.data = data
         self.interpreter = str(interpreter)
+        self.backend = backend
         self.audit_worker = str(Path(worker).with_name("word_clip_audit.py"))
         self.checking = None
         self.takes = takes
@@ -945,20 +951,22 @@ class ClipPlayer(QDialog):
             lines = ["   ·   ".join(fields)]
             hint = listening_hint(hit_main)
             extra = listening_hint(test.get("recognized"))
-            if hint and hint != extra:
-                lines.append("First reader   ·   " + hint)
+            if hint and hint != extra and not summary.get("qwen"):
+                lines.append("During generation   ·   " + hint)
             if extra:
-                notes = [
-                    ("Both readers" if hint == extra else "Clip reader")
-                    + "   ·   "
-                    + extra
-                ]
+                notes = ["Whisper   ·   " + extra]
                 if summary.get("line"):
                     group = summary["line"]
                     notes.append(
                         f"{group['mix_hits']}/{group['count']} edits heard in mix"
                     )
                 lines.append("   ·   ".join(notes))
+            if summary.get("qwen"):
+                answer = summary["qwen"]
+                other = answer["items"][self.focus] if answer.get("items") else answer
+                clue = listening_hint(other.get("recognized"))
+                if clue:
+                    lines.append("Qwen3   ·   " + clue)
             if test.get("word") is None:
                 lines.append(
                     "A dash means the voice check had too little audio or was unavailable."
@@ -974,7 +982,7 @@ class ClipPlayer(QDialog):
             self.audit.setEnabled(can_read)
             if can_read:
                 self.audit.setToolTip(
-                    "Show the English clip reader’s exact transcript of the mix, vocals and word alone."
+                    "Compare the words heard in the mix, vocals and word alone. Loop any passage to check it."
                 )
             return
         fields = []
@@ -985,6 +993,8 @@ class ClipPlayer(QDialog):
                 + " · "
                 + item["name"][:26]
             )
+        if check.get("letter_choice"):
+            fields.append("Letter check helped choose this take")
         if check.get("voice_fit") is not None:
             fields.append(f"EQ fit {check['voice_fit']:.3f}")
         if check.get("balance_fit"):
@@ -1033,6 +1043,70 @@ class ClipPlayer(QDialog):
             "Verify the final clip with a separate local speaker model and an English lyric reader."
         )
 
+    @staticmethod
+    def audit_payload(data):
+        params = dict(data["audit_request"])
+        for key in ("before", "before_voice", "mix", "voice", "isolated"):
+            params[key] = base64.b64encode(data[key]).decode("ascii")
+        return params
+
+    def reading_loops(self, box, item):
+        """Audition the exact clips sent to both readers on the existing mixer."""
+        spans = item.get("listening_frames")
+        if not spans or not self.ready:
+            return lambda: None
+        left, right, start, end = spans
+        position = self.timeline.current
+        selected = self.selected
+        group = self.versions["C" if selected == "C" else "B"]
+        active = None
+        actions = QHBoxLayout()
+        actions.addWidget(QLabel("Loop"))
+        box.addLayout(actions)
+
+        def stop():
+            nonlocal active
+            if active is not None:
+                active.setChecked(False)
+                ui.decorate(active, "play")
+                active = None
+                self.send(play=False, loop=None, seek=position)
+                self.choose(selected)
+                self.repeat()
+
+        def toggle(control, name, first, last):
+            nonlocal active
+            if active is control:
+                stop()
+                return
+            if active is not None:
+                active.setChecked(False)
+                ui.decorate(active, "play")
+            active = control
+            active.setChecked(True)
+            ui.decorate(active, "pause")
+            gain = self.listen_gain.get(name, 1.0)
+            # Pause before routing to avoid crossfading a previous take into
+            # the attack of a very short word. Leave master volume untouched.
+            self.send(play=False, blend=1.0, faders=[
+                gain if key == name else 0. for key in self.names[1:]
+            ])
+            self.send(seek=first / RATE, loop=first / RATE,
+                      loop_seconds=(last - first) / RATE, play=True)
+
+        def add(text, name, first, last):
+            control = button(text, lambda: toggle(control, name, first, last))
+            control.setCheckable(True)
+            control.setAccessibleName("Loop " + text.lower() + " from the lyric check")
+            control.setToolTip("Click again to stop. Closing the check returns to the preview.")
+            actions.addWidget(ui.decorate(control, "play"))
+
+        add("Edited mix", group[0], left, right)
+        add("Edited vocals", group[1], left, right)
+        add("Word alone", group[1], start, end)
+        actions.addStretch()
+        return stop
+
     def show_readings(self, data):
         summary = data["audit"]
         item = summary["items"][self.focus] if summary.get("items") else summary
@@ -1042,7 +1116,7 @@ class ClipPlayer(QDialog):
             self.send(play=False)
         report = QDialog(self)
         report.setWindowTitle("Scorework  ·  Clip readings")
-        report.resize(504, 328)
+        report.resize(672, 476)
         box = QVBoxLayout(report)
         box.setContentsMargins(19, 16, 19, 16)
         box.setSpacing(7)
@@ -1069,26 +1143,145 @@ class ClipPlayer(QDialog):
             else ""
         )
         line(prefix + "Listening for “" + target + "”").setObjectName("clipTitle")
-        for key, text in (
-            ("mix", "Edited mix"),
-            ("vocal", "Edited vocals"),
-            ("alone", "Word alone"),
-        ):
-            found = item["recognized"].get(key)
-            box.addSpacing(4)
-            extra = item.get("extra_words", {}).get(key, 0)
-            suffix = f"   ·   {extra} extra in transcript" if extra else ""
-            line(text + "   ·   " + ("Heard" if found else "Review") + suffix, True)
-            line(item["readings"].get(key) or "No words detected")
-        box.addStretch()
+        stop_listening = self.reading_loops(box, item)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        grid = QGridLayout()
+        grid.setContentsMargins(8, 8, 8, 8)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(7)
+        body = QWidget()
+        body.setLayout(grid)
+        scroll.setWidget(body)
+        box.addWidget(scroll, 1)
+
+        def cell(row, column, text, role=""):
+            field = QLabel()
+            field.setWordWrap(True)
+            field.setObjectName(role)
+            field.setTextFormat(Qt.TextFormat.PlainText)
+            field.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+                | Qt.TextInteractionFlag.TextSelectableByKeyboard
+            )
+            field.setText(text)
+            grid.addWidget(field, row, column, Qt.AlignmentFlag.AlignTop)
+
+        def column(index, name, result):
+            grid.setColumnStretch(index, 1)
+            cell(0, index, name, "head")
+            for row, (key, text) in enumerate((
+                ("mix", "Edited mix"), ("vocal", "Edited vocals"), ("alone", "Word alone")
+            )):
+                found = result["recognized"].get(key)
+                extra = result.get("extra_words", {}).get(key, 0)
+                suffix = f"   ·   {extra} extra" if extra else ""
+                title = text + "   ·   " + ("Heard" if found else "Review") + suffix
+                cell(row * 2 + 1, index, title, "sub")
+                cell(row * 2 + 2, index, result["readings"].get(key) or "No words detected")
+            grid.setRowStretch(7, 1)
+
+        column(0, "Whisper  ·  CPU", item)
         line(
-            "The local English reader heard the audio without a lyric prompt. Check the word alone for extra syllables. Echoes and nearby words can affect the result.",
+            "Each reader hears the audio without a lyric prompt. Compare the word alone with the mix. "
+            "Echoes, screams and nearby words can confuse either reader.",
             True,
         )
-        done = button("Close", report.accept)
-        box.addWidget(done, 0, Qt.AlignmentFlag.AlignRight)
-        ui.present(report, "Lyric checks")
-        report.deleteLater()
+        status = line("", True)
+        status.hide()
+        worker = None
+        scratch = None
+
+        def display_answer():
+            answer = summary["qwen"]
+            result = answer["items"][self.focus] if answer.get("items") else answer
+            processor = {"cpu": "CPU", "vulkan": "GPU"}.get(answer.get("backend"))
+            column(1, "Qwen3" + (f"  ·  {processor}" if processor else ""), result)
+            compare.hide()
+            status.hide()
+
+        def stop():
+            nonlocal worker, scratch
+            task, worker = worker, None
+            if task is not None:
+                if task.state() != QProcess.ProcessState.NotRunning:
+                    host.stop_group(task)
+                    if not task.waitForFinished(1200):
+                        host.stop_group(task, force=True)
+                        task.waitForFinished(600)
+                task.deleteLater()
+            if scratch is not None:
+                scratch.remove()
+                scratch = None
+            compare.setText("Compare with Qwen3")
+            clock.end()
+
+        def run():
+            nonlocal worker, scratch
+            if worker is not None:
+                stop()
+                status.hide()
+                return
+            stop_listening()
+            packs = ["reader", "song"] if self.backend == "vulkan" else ["reader"]
+            if not setup_dialog.require(report, "Compare clip readings", packs):
+                return
+            status.show()
+            scratch = QTemporaryDir()
+            if not scratch.isValid():
+                status.setText("Could not create a temporary folder for this clip.")
+                return
+            params = dict(self.audit_payload(data), reader="qwen", backend=self.backend)
+            status.setText("Listening to the same clip with the local Qwen3 reader…")
+            compare.setText("Stop comparison")
+            clock.begin()
+            task = worker = QProcess(report)
+            env = QProcessEnvironment.systemEnvironment()
+            for key in ("TMPDIR", "TEMP", "TMP"):
+                env.insert(key, scratch.path())
+            task.setProcessEnvironment(env)
+
+            def finish(*_):
+                if task is not worker:
+                    return
+                try:
+                    answer = json.loads(bytes(task.readAllStandardOutput()).splitlines()[-1])
+                    if answer.get("error"):
+                        status.setText(str(answer["error"])[:180])
+                    else:
+                        summary["qwen"] = answer
+                        display_answer()
+                except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+                    summary.pop("qwen", None)
+                    status.setText("Qwen3 could not read this clip. Check the lyric reader in Models.")
+                finally:
+                    stop()
+
+            task.finished.connect(finish)
+            task.errorOccurred.connect(finish)
+            host.start_group(task, self.interpreter, ["-B", "-u", self.audit_worker])
+            task.write(json.dumps(params).encode())
+            task.closeWriteChannel()
+
+        actions = QHBoxLayout()
+        compare = button("Compare with Qwen3", run)
+        compare.setToolTip("Use an optional second local reader. This never changes the audio or scores.")
+        actions.addWidget(compare)
+        clock = ui.Elapsed("Second reading")
+        actions.addWidget(clock)
+        actions.addStretch()
+        actions.addWidget(button("Close", report.accept))
+        box.addLayout(actions)
+        if summary.get("qwen"):
+            display_answer()
+        try:
+            ui.present(report, "Lyric checks")
+        finally:
+            stop_listening()
+            stop()
+            report.deleteLater()
+            if summary.get("qwen") and self.checked_data() is data:
+                self.show_check()
 
     def cancel_check(self):
         worker, self.checking = self.checking, None
@@ -1113,9 +1306,7 @@ class ClipPlayer(QDialog):
             packs.append("lyrics")
         if not setup_dialog.require(self, "Check the voice and lyrics", packs):
             return
-        params = dict(data["audit_request"])
-        for key in ("before", "before_voice", "mix", "voice", "isolated"):
-            params[key] = base64.b64encode(data[key]).decode("ascii")
+        params = self.audit_payload(data)
         self.audit.setText("Stop check")
         self.audit_clock.begin()
         what = f"take {self.active_take()}" if self.takes else "the clip"

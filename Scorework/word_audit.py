@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import tempfile
 
+import model_store
 import stem_audio
 import word_edits as we
 
@@ -47,19 +48,18 @@ def identity(session, name, app):
     _, before, after, reference = paths(session, name)
     digest = hashlib.sha256(VERSION.encode())
     digest.update(after[0].with_suffix(".json").read_bytes())
+    digest.update(model_store.fingerprint(app, "lyrics", "review").encode())
     for path in [
         *before,
         *after,
         reference,
-        app / "models/medium.en.pt",
-        app / "models/performance" / SPEAKER,
     ]:
         try:
             s = path.stat()
         except FileNotFoundError:
             digest.update(b"missing")
             continue
-        digest.update(f"{s.st_size}:{s.st_mtime_ns};".encode())
+        digest.update(repr((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)).encode())
     return digest.hexdigest()
 
 
@@ -219,12 +219,12 @@ def assess(session, name, app, emit=lambda **message: None, *, persist=True):
     reader = None
     model = None
     speaker = app / "models/performance" / SPEAKER
-    if speaker.is_file() and reference.is_file():
+    if model_store.ready(app, "review") and reference.is_file():
         f = sf.info(reference)
         if (f.samplerate, f.channels, f.frames) != (RATE, 2, audio["frames"]):
             raise ValueError("The isolated reference has changed length.")
         model = singing.onnx(speaker)
-    if (app / "models/medium.en.pt").is_file() and any(
+    if model_store.ready(app, "lyrics") and any(
         we.check_english(c) for c in changes
     ):
         reader = word_review.Reader(app, "medium.en")

@@ -325,12 +325,15 @@ def contextual_retry(model, x, start, stop, words, last_gap):
 def retry(path, app, holes, tell, words=()):
     import whisper
     import second_pass
+    import model_store
 
     model_path = app / "models/large-v3-turbo.pt"
-    if not model_path.is_file():
+    if not model_store.ready(app, "turbo"):
         return []
     x = whisper.load_audio(str(path))
-    model = whisper.load_model(str(model_path), device="cpu")
+    import whisper_local
+
+    model = whisper_local.load(model_path)
     extra = []
     for i, (a, b) in enumerate(holes):
         tell(17, f"Listening for missing lines  ·  {i + 1} of {len(holes)}")

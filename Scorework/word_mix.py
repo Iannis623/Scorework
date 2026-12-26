@@ -11,11 +11,13 @@ import numpy as np
 from scipy import ndimage, signal
 import soundfile as sf
 
+import model_store
 import singing
 from singing import RATE
 import stem_audio
 import word_edits
 import word_fit
+import word_phones
 import word_studio
 import word_timing
 import word_voice
@@ -27,6 +29,7 @@ import word_register
 import word_pitch
 import word_rhythm
 import word_texture
+import word_harsh
 import word_echo
 import word_context
 import word_prosody
@@ -230,7 +233,27 @@ def build_patch(
         and insert.get("origin") in ("isolated", "generated")
         and style == "plain"
     )
-    if contextual and not echo:
+    harsh = style in word_edits.TECHNIQUES and insert.get("mode") != "voice"
+    if harsh:
+        voice, mask = word_harsh.render(
+            old, wave, phones, left, right, style,
+            reference=source[left:right], band=band[left:right] / master_gain,
+        )
+        patch["delivery_used"] = style
+        extra = 0
+    elif style == "clear":
+        n = right - left
+        if not contextual:
+            rehearsal = patch.get("rehearsal_frames", 0)
+            wave = (word_voice.fit_fast_word(wave, rehearsal * 512, n, phones) if rehearsal
+                    else word_voice.word_crop(wave, n, phones, attack=.86))
+        lead_guide = word_texture.clear_lead(
+            old[left:right], wave, band[left:right] / master_gain, phones
+        )
+        voice, mask = word_context.arrange(
+            old, lead_guide, phones, left, right, extra, "plain"
+        )
+    elif contextual and not echo:
         if style == "shout" and word_context.has_grit(old[left:right], wave):
             patch["projected"] = True
         if song_voice:
@@ -289,14 +312,15 @@ def build_patch(
         voice[left:right] = segment + (fitted - segment) * mask[left:right, None]
     strength = (
         0.83
-        if style in ("plain", "close")
+        if style in ("plain", "close", "clear")
         else 0.89
         if style in ("rasp", "shout") and not patch.get("projected")
         else 0.86
     )
-    voice = word_flow.fill(
-        old, voice, mask, band / master_gain, 0.20 if song_voice else strength
-    )
+    if not harsh:
+        voice = word_flow.fill(
+            old, voice, mask, band / master_gain, 0.20 if song_voice else strength
+        )
     patch["style"] = style
     if model is not None and not song_voice:
         import word_tone
@@ -305,18 +329,20 @@ def build_patch(
             (46, 7.4)
             if style in ("rasp", "shout")
             else (43, 7.2)
-            if style in ("plain", "close")
+            if style in ("plain", "close", "clear")
             else (42, 6.9)
         )
         if echo:
             steps, db = (46 if style == "echo" else 58), 7.5
         if contextual:
             steps, db = 40, 5.85
+        if style == "clear":
+            steps, db = 30, 5.8
         settings = dict(
             steps=steps,
             limit=db,
             direct=int(echo[0]) if echo else None,
-            aim=0.928 if contextual else None,
+            aim=0.947 if style == "clear" else 0.928 if contextual else None,
         )
 
         def equalize():
@@ -335,6 +361,10 @@ def build_patch(
             voice[left:right] = wet
             patch["tone"] = fit
             voice = word_flow.fill(old, voice, mask, band / master_gain, 0.19)
+    if style == "clear" and recording is None:
+        voice[left:right] = word_texture.articulation(
+            voice[left:right], band[left:right] / master_gain, phones, mask[left:right]
+        )
     voice = limit(band, voice, old, master_gain, mask)
     changed = np.flatnonzero(mask > 0)
     lo, hi = int(changed[0]), int(changed[-1] + 1)
@@ -603,7 +633,13 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
     for i, (l, r) in enumerate(zip(mapped, mapped[1:])):
         if l["end"] <= r["start"]:
             continue
-        if not l.get("reviewed") and not r.get("reviewed"):
+        if not l.get("reviewed") and not r.get("reviewed") and r.get("detected_delivery"):
+            # Late recognition can make the preceding lyric borrow most of
+            # the scream. Keep the audible attack on the new word.
+            l["end"] = r["start"]
+        elif not l.get("reviewed") and not r.get("reviewed") and l.get("detected_delivery"):
+            r["start"] = l["end"]
+        elif not l.get("reviewed") and not r.get("reviewed"):
             boundary = (patches[i]["end"] + patches[i + 1]["start"]) * 0.5
             l["end"] = min(l["end"], boundary)
             r["start"] = max(r["start"], boundary)
@@ -615,12 +651,30 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
     phrasing = word_edits.phrasing_plan(
         patches, sf.info(source).frames, opts.get("_preview_neighbors")
     )
+    # Adjacent replacements can change which reading of a word is sung.
+    # Record only revised context so unchanged confirmed takes remain reusable.
+    others = opts.get("_preview_neighbors") or []
+    for i, patch in enumerate(patches):
+        patch.pop("reading_context", None)
+        if patch.get("pitch_only") or patch.get("pronounce") or patch.get("sample"):
+            continue
+        units = phrases[patch["phrase"]]["units"]
+        context = word_phones.edited_neighbors(
+            units, patch, [*others, *patches[max(0, i - 1):i + 2]]
+        )
+        if context != word_phones.neighbors(units, patch["first"], patch["last"]):
+            patch["reading_context"] = list(context)
     kept = word_reuse.retained(root, paths, opts, patches, gain, phrasing)
     prompt = None
     reader = None
+    letters = None
     model = None
     guides = None
-    if any(i not in kept and not p.get("pitch_only") for i, p in enumerate(patches)):
+    last_sung = max(
+        (i for i, p in enumerate(patches) if i not in kept and not p.get("pitch_only")),
+        default=-1,
+    )
+    if last_sung >= 0:
         from local_rvc import Pitch
         import torch
 
@@ -658,7 +712,10 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
                     # spellings out of the text-only singer's pronunciation checks.
                     alias = "ah"
             if not alias:
-                alias = word_diction.spelling(patch, singer.dictionary, dictionary)
+                context = patch.get("reading_context") or word_phones.neighbors(
+                    phrases[patch["phrase"]]["units"], patch["first"], patch["last"]
+                )
+                alias = word_diction.spelling(patch, singer.dictionary, dictionary, neighbors=context)
             pronunciations[i] = dict(patch, pronounce=alias) if alias else patch
         word_studio.register_pronunciations(singer, dictionary, pronunciations.values())
         if word_edits.has_phrase_voice(assets):
@@ -680,7 +737,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
 
         if (
             opts.get("match_tone", True)
-            and (assets / "WavLM/pytorch_model.bin").is_file()
+            and model_store.ready(engine.APP, "tone")
         ):
             import vocal_review
 
@@ -692,10 +749,13 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
             and (i not in kept or p.get("pitch_steps") or i in phrasing)
             for i, p in enumerate(patches)
         )
-        and (engine.APP / "models/large-v3-turbo.pt").is_file()
+        and model_store.ready(engine.APP, "turbo")
     ):
         engine.tell(7, "Loading local pronunciation check")
         reader = word_review.Reader(engine.APP)
+        import word_verify
+
+        letters = word_verify.TakeLetters(assets / "align.pth")
     passes = (
         word_cache.Passes(root, assets, engine.APP)
         if until is None or opts.get("_final_preview")
@@ -742,6 +802,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
             word_context.measure_melody(tracker, reference) if checker else None
         )
         blend = word_edits.voicing(p)
+        delivery = word_edits.delivery(p)
         if (
             recording is not None
             and not direct_voice
@@ -750,7 +811,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
         ):
             blend = "shout"
         layered = (
-            blend not in ("plain", "shout")
+            not delivery and blend not in ("plain", "shout", "clear")
             and opts.get("harmonies", True)
             and word_studio.octave_layer(reference, q)
         )
@@ -766,6 +827,9 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
         if take != 1:
             guide_phrase = dict(guide_phrase, take_seed=word_edits.TAKES[take - 1])
         method = word_edits.guide(p)
+        note_guide = "hold" if method == "hold" else "notes"
+        if method == "hold":
+            guide_phrase = dict(guide_phrase, hold_final=True)
         if not guides and method in word_context.CONTEXT_GUIDES and not direct_voice:
             raise ValueError(
                 "The phrase voice is unavailable. Try Auto guide or Note guide."
@@ -796,6 +860,22 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
         # same melody. Preserve each occurrence's own timing and ensemble.
         if until is not None:
             next_time = min(next_time, until)
+        if "next_call" in p:
+            next_time = min(next_time, max(p["end"], p["next_call"]))
+        if delivery and method in ("auto", *word_edits.NOTE_GUIDES):
+            # A rough call has no reliable note to retune. Use a short
+            # pronunciation, then fit its vowels to this occurrence only.
+            label = word_edits.TECHNIQUES[delivery]
+            engine.tell(8 + int(82 * (i + .43) / count), label + "  ·  " + message)
+            p.pop("rehearsal_frames", None)
+            p.update(guide_used=note_guide, guide_phrase=chosen_reference)
+            sung = word_harsh.guide(lead, guide_phrase, phones)
+            rendered.append(build_patch(
+                paths, source, p, next_time, model, sung, phones, gain,
+                style=delivery, checker=checker, passes=passes,
+                rhythm=space, recording=recording,
+            ))
+            continue
         result = []
         prior_key = (
             word_edits.clean(p["old"]),
@@ -820,6 +900,8 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
         )
         if repeat and not layered and not share:
             rapid, lag = repeat
+            if method == "hold":
+                rapid = dict(rapid, hold_final=True)
             if take != 1:
                 rapid = dict(rapid, take_seed=word_edits.TAKES[take - 1])
             span = rapid["units"][0][1]
@@ -837,7 +919,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
             if checker and blend == "auto":
                 contextual.insert(1, "direct")
         if method == "auto" and (
-            styles[0].startswith("echo") or (share and blend == "auto")
+            blend == "clear" or styles[0].startswith("echo") or (share and blend == "auto")
         ):
             contextual = []
         if (
@@ -911,7 +993,8 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
             sung = recording.voice(
                 placed[: span * 512] if direct_echo else placed, tracker, cut
             )
-            target_style = "plain" if blend == "auto" else blend
+            # A direct voice assignment includes the user's own performance.
+            target_style = "plain" if blend == "auto" or blend in word_edits.TECHNIQUES else blend
             check = (
                 word_context.measure_melody(tracker, placed)
                 if space and checker
@@ -1079,7 +1162,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
                     blend == "auto" and rough and word_context.has_grit(reference, sung)
                 ):
                     voicing = "shout"
-                if not layered and voicing not in ("harmony", "shout"):
+                if not layered and not delivery and voicing not in ("harmony", "shout"):
                     sung = word_context.match_register(tracker, placed, sung, cut)
                 if curve is not None and not space:
                     gap = word_prosody.syllable_gap(
@@ -1098,7 +1181,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
                     sung,
                     phones,
                     gain,
-                    style=voicing,
+                    style=delivery or voicing,
                     checker=checker,
                     melody_check=word_context.measure_melody(tracker, placed)
                     if space and checker
@@ -1158,6 +1241,12 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
         if method in word_context.CONTEXT_GUIDES:
             styles = []
         if styles:
+            # Keep each singer warm across a series of edits. On the last
+            # word, make room for the note model before opening its weights.
+            # An optional final retry can still reopen the phrase voice.
+            if i == last_sung and guides:
+                guides.release()
+            primary_style = styles[0]
             wave = lead.sing(guide_phrase)
             if layered:
                 upper = dict(
@@ -1172,6 +1261,13 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
             elif not checker:
                 styles = styles[:1]
             else:
+                if (
+                    not layered and not rough and not repeat and not share and not space
+                    and not recording and not delivery and method in ("auto", *word_edits.NOTE_GUIDES)
+                    and .21 <= p["end"] - p["start"] <= 2.4
+                    and not any(c.get("recognized", {}).get("mix") for _, c, _ in result)
+                ):
+                    styles.insert(0, "clear")
                 span_samples = round(RATE * p["end"]) - round(RATE * p["start"])
                 if not repeat and word_voice.delayed_release(
                     wave, span_samples, phones
@@ -1185,7 +1281,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
                     styles.append("alternate")
         alternate_wave = None
         for index, style in enumerate(styles):
-            cut = dict(p, guide_phrase=chosen_reference, guide_used="notes")
+            cut = dict(p, guide_phrase=chosen_reference, guide_used=note_guide)
             guide, upper = wave, double
             if style == "release":
                 if any(c.get("recognized", {}).get("mix") for _, c, _ in result):
@@ -1193,7 +1289,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
                 cut["full_release"] = True
                 style = (
                     "plain"
-                    if styles[0] == "close"
+                    if primary_style == "close"
                     else ("rasp" if "rasp" in styles else "front")
                 )
             if style == "alternate":
@@ -1208,10 +1304,10 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
                     break
                 cut["guide_phrase"] = nearby
                 cut["alternate_reference"] = True
-            if index:
+            if index or style == "clear":
                 engine.tell(
                     8 + int(82 * (i + 0.49 + 0.11 * index) / count),
-                    "Checking another vocal take  ·  " + message,
+                    ("Checking consonants  ·  " if style == "clear" else "Checking another vocal take  ·  ") + message,
                 )
             if share and style == "front" and not cut.get("full_release"):
                 guide, upper = prior[1], prior[2]
@@ -1260,6 +1356,11 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
                 "No usable vocal take for this edit. Check the word timing."
             )
         def finish(candidate, rendered):
+            # A consonant-led take already has its attack shaped around
+            # the new syllables. Reapplying the old word's accent here can
+            # suppress the opening stop, especially across a syllable change.
+            if candidate.get("delivery_used") or candidate.get("style") == "clear":
+                return rendered
             if (checker or model is not None) and not candidate.get("sample_info", {}).get("kept_tone"):
                 rendered = refine_delivery(
                     paths, candidate, rendered, placed, gain, model, checker, passes,
@@ -1270,11 +1371,17 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
                 melody_check, limit,
             )
 
-        _, chosen, audio = max(result, key=lambda item: item[0])
+        if i == last_sung:
+            word_studio.release(singers.values())
+        best = max(result, key=lambda item: item[0])
+        if checker and letters is not None and not recording and not delivery and not share:
+            best = letters.choose(result, best)
+        _, chosen, audio = best
         audio = finish(chosen, audio)
         if (
             checker and guides and not layered and not recording and not space
             and not share and "word" in contextual and not gap_take
+            and not chosen.get("letter_choice")
             and word_review.retry_word(chosen)
         ):
             # Keep a successful performance and every explicit voice choice.
@@ -1348,12 +1455,19 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
         heard = p.get("recognized", {})
         if (
             not share
-            and p.get("guide_used") == "notes"
+            and p.get("guide_used") in word_edits.NOTE_GUIDES
             and (heard.get("mix") or heard.get("vocal"))
         ):
             saved_wave = alternate_wave if p.get("alternate_reference") else wave
             repeats[prior_key] = (q, saved_wave, double, i, p["guide_phrase"])
         rendered.append(audio)
+    # Balancing and line checks need only the audio, tone and lyric readers.
+    # This also handles a final scream or recorded word that skipped ranking.
+    if last_sung >= 0:
+        word_studio.release(singers.values())
+        if guides:
+            guides.release()
+        letters = None
     for i, cut in enumerate(patches):
         checker = reader if word_edits.check_english(cut) else None
         if i in phrasing and not cut.get("sung_span"):
@@ -1387,7 +1501,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
             mode = word_edits.balance(cut)
             passage = word_balance.Passage(paths, gain, cut, rendered[i])
             if mode == "smooth":
-                passage.protect_words(checker, model)
+                passage.protect_words(checker, model, passes=passes)
             if not opts.get("_finish_balance"):
                 continue
             rendered[i], report = passage.make(mode)
@@ -1396,7 +1510,7 @@ def perform(opts, engine, root, latest, assets, phrases, patches, *, until=None)
                 import word_fine
                 rendered[i] = word_fine.apply(cut, gain, rendered[i])
             if report or cut.get("control_fit"):
-                word_balance.verify(paths, cut, rendered[i], model, checker)
+                word_balance.verify(paths, cut, rendered[i], model, checker, passes=passes)
     word_line.audit(paths, patches, rendered, reader, engine.tell)
     return paths, gain, prompt, len(kept), patches, rendered
 
@@ -1446,7 +1560,7 @@ def render(opts, engine, root, latest, assets, phrases):
             + (
                 ["SoulX-Singer"]
                 if any(
-                    not p.get("pitch_only") and p.get("guide_used", "notes") == "notes"
+                    not p.get("pitch_only") and p.get("guide_used", "notes") in word_edits.NOTE_GUIDES
                     for p in patches
                 )
                 else []

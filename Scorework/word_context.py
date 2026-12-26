@@ -90,7 +90,7 @@ def neighbors(phrase, patch, duration):
 def choices(patch, phones):
     selected = we.guide(patch)
     if selected != "auto":
-        return [] if selected == "notes" else [selected]
+        return [] if selected in we.NOTE_GUIDES else [selected]
     length = patch["end"] - patch["start"]
     if length > 7.5:
         return []
@@ -269,6 +269,9 @@ class Guides:
         self.source = path
         self.duration = sf.info(path).duration
         self.cache = Path(cache)
+        import model_store
+
+        self.weights = model_store.fingerprint(self.assets.parent.parent, "guide")
         self.lex = lex
         self.net = None
 
@@ -279,8 +282,17 @@ class Guides:
             self.net = SingerModel(self.assets, self.lex)
         return self.net
 
+    def release(self):
+        """Keep the request and its cache, release the mapped phrase voice."""
+        if self.net is not None:
+            import gc
+            self.net = None
+            gc.collect()
+
     def cached(self, digest, size, render):
         """Only keep validated synthesized samples of the changed word."""
+        digest = digest.copy()
+        digest.update(self.weights.encode())
         file = self.cache / ("phrase-" + digest.hexdigest() + ".npy")
         if (
             file.is_file()

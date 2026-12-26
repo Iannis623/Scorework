@@ -234,6 +234,7 @@ def flow():
 
             with (
                 patch.dict(sys.modules, whisper=fake, second_pass=SimpleNamespace(check=second)),
+                patch.object(fusion.model_store, "ready", return_value=True),
                 patch.object(lyrics, "recognize", recognize),
                 patch.object(align_words, "emissions", return_value=probs),
                 patch.object(word_listen, "available", return_value=installed),
@@ -277,6 +278,7 @@ def fallback_and_caps():
         warnings = []
         with (
             patch.dict(sys.modules, whisper=fake),
+            patch.object(fusion.model_store, "ready", return_value=True),
             patch.object(lyrics, "recognize", side_effect=[
                 RuntimeError("Turbo unavailable"), (reference, [(0, 8)])
             ]) as recognize,
@@ -290,6 +292,16 @@ def fallback_and_caps():
             "large-v3-turbo.pt", "medium.en.pt"
         ]
         assert words == timed and len(warnings) == 1 and "Turbo unavailable" in warnings[0]
+        # File presence alone must not overrule an incomplete pack on new jobs.
+        warnings.clear()
+        with (
+            patch.dict(sys.modules, whisper=fake),
+            patch.object(lyrics, "recognize", return_value=([], [])) as recognize,
+            patch.object(word_listen, "available", return_value=False),
+        ):
+            assert not fusion.read(None, "", app, True, lambda *_: None, warnings, "cpu")
+            assert recognize.call_args.args[1].name == "medium.en.pt"
+            assert len(warnings) == 1 and "Whisper Turbo" in warnings[0]
 
 
 def short_and_fast():

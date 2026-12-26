@@ -362,8 +362,10 @@ def reconcile(words, groups, proposal):
 
 
 def reduce_errors(words, groups, app, voice, tell):
+    import model_store
+
     blocks = list(islice(candidates(words, groups), 6))
-    if not blocks or not (app / "models/large-v3-turbo.pt").is_file():
+    if not blocks or not model_store.ready(app, "turbo"):
         return words, 0
     from word_review import Reader
 

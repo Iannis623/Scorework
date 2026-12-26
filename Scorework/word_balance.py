@@ -458,6 +458,10 @@ class Passage:
                 attack = guard.get("attack", False)
             if amount is None:
                 amount = guard.get("amount", 1.0)
+            # The harsh renderer has already matched the singer's changing
+            # level and the band. Full smoothing softens the new consonants.
+            if self.cut.get("delivery_used"):
+                amount *= .38
             if not amount:
                 return self.audio, {}
             if attack:
@@ -567,7 +571,7 @@ class Passage:
 
         return check
 
-    def protect_words(self, reader, model=None):
+    def protect_words(self, reader, model=None, *, passes=None):
         """Check words and singer after smoothing, while models are loaded.
 
         Save only the decision in the dry preview. Reopening or switching a
@@ -635,7 +639,10 @@ class Passage:
             mix[left - start : right - start] = adjusted[2][0][left - lo : right - lo]
             # Match the audition WAV's PCM16 conversion.
             pcm = np.clip(np.floor(mix * 32768), -32768, 32767).astype("f") / 32768
-            heard = word_review.found(reader.decode(pcm), cut["new"])
+            heard = (
+                passes.mix_check(reader, pcm, cut["new"]) if passes is not None
+                else word_review.found(reader.decode(pcm), cut["new"])
+            )
             if heard or not was_clear:
                 cut["smooth_heard"] = heard
                 if score is not None:
@@ -665,7 +672,7 @@ def finish(cut, profile, report):
         cut["voice_fit"] = fit
 
 
-def verify(paths, cut, audio, model, checker):
+def verify(paths, cut, audio, model, checker, *, passes=None):
     """Measure the final adjusted audio in saved renders."""
     a, b = (round(t * RATE) for t in word_edits.audible_span(cut))
     lo, hi, tracks = audio
@@ -680,9 +687,11 @@ def verify(paths, cut, audio, model, checker):
     region = slice(lo - start, hi - start)
     final[region], voice[region] = tracks[0], sum(tracks[1:])
     if checker is not None:
-        cut["recognized"] = checker.audit(
-            voice, final, a - start, b - start, cut["new"]
-        )
+        args = (voice, final, a - start, b - start, cut["new"])
+        if passes is None:
+            cut["recognized"] = checker.audit(*args)
+        else:
+            cut["recognized"], _ = passes.listen(checker, *args)
     if not cut.get("sung_span"):
         ref = read(paths[0].parent.parent / "vocals.flac")[a - start : b - start]
         wet = voice[a - start : b - start]
